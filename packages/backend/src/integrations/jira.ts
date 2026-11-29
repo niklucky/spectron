@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
 import { historyChanges } from "../history-changes";
+import { recordLinkChange } from "../link-history";
 import {
   createCipheriv,
   createDecipheriv,
@@ -739,13 +740,17 @@ export function createJiraService(
       await api.checkpoint();
       await issueAccess(tx, userId, c.projectId, true, true);
       // Links that reached this issue before it was imported now point at it.
-      await tx.update(s.issueLink)
-        .set({ targetIssueId: localId, externalTarget: null })
-        .where(and(
-          eq(s.issueLink.projectId, c.projectId),
-          sql`${s.issueLink.externalTarget}->>'id' = ${remote.id}`,
-          sql`${s.issueLink.issueId} <> ${localId}`,
-        ));
+      const resolved = await tx.select().from(s.issueLink).where(and(
+        eq(s.issueLink.projectId, c.projectId),
+        sql`${s.issueLink.externalTarget}->>'id' = ${remote.id}`,
+        sql`${s.issueLink.issueId} <> ${localId}`,
+      ));
+      if (resolved.length)
+        await tx.update(s.issueLink)
+          .set({ targetIssueId: localId, externalTarget: null })
+          .where(inArray(s.issueLink.id, resolved.map(row => row.id)));
+      for (const row of resolved)
+        await recordLinkChange(tx, userId, row.id, row, { ...row, targetIssueId: localId, externalTarget: null });
       // Without the field we can't tell removed links from an incomplete response.
       if (!Array.isArray(remote.fields.issuelinks)) return;
       const remoteLinks = remote.fields.issuelinks
@@ -786,15 +791,18 @@ export function createJiraService(
           ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
           : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
-        if (!existing)
+        if (!existing) {
           [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
-        else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
+          await recordLinkChange(tx, userId, id!, null, values);
+        } else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel })) {
           await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
+          await recordLinkChange(tx, userId, existing.id, existing, values);
+        }
         await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
         kept.add(id!);
       }
       // Jira lists every link of an issue, so a Jira link of ours that is missing was removed there.
-      const stale = await tx.select({ id: s.issueLink.id }).from(s.issueLink)
+      const stale = await tx.select({ id: s.issueLink.id, link: s.issueLink }).from(s.issueLink)
         .innerJoin(s.integrationRecord, and(
           eq(s.integrationRecord.integrationId, c.id),
           eq(s.integrationRecord.kind, "link"),
@@ -812,6 +820,8 @@ export function createJiraService(
           inArray(s.integrationRecord.localId, removed),
         ));
         await tx.delete(s.issueLink).where(inArray(s.issueLink.id, removed));
+        for (const { link } of stale.filter(row => !kept.has(row.id)))
+          await recordLinkChange(tx, userId, link.id, link, null);
       }
     });
   }

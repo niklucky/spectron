@@ -1,4 +1,5 @@
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS } from "@spectron/shared";
+import { recordLinkChange } from "./link-history";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, linkHistoryText } from "@spectron/shared";
 import { enqueueExport } from "./integrations/export-events";
 import {
   historyChanges as changes,
@@ -238,6 +239,10 @@ async function validate(
   }
 }
 function activityPreview(entry: typeof issueHistory.$inferSelect): string {
+  if (entry.entityType === "link") {
+    const text = linkHistoryText(entry);
+    return (text[0]!.toUpperCase() + text.slice(1)).slice(0, 240);
+  }
   if (entry.action === "deleted")
     return `${entry.entityType === "issue" ? "Issue" : entry.entityType === "comment" ? "Comment" : entry.entityType === "worklog" ? "Worklog" : "Attachment"} deleted`;
   const changes = normalizeHistoryChanges(entry.changes);
@@ -515,6 +520,7 @@ export function createIssueService(db: Database) {
         const [row] = await tx.insert(issueLink)
           .values({ projectId, issueId: id, targetIssueId: targetId, createdBy: userId })
           .returning();
+        await recordLinkChange(tx, userId, row!.id, null, row!);
         return { id: row!.id, issueId: targetId, external: null, label: null, fromJira: false };
       });
     },
@@ -523,7 +529,7 @@ export function createIssueService(db: Database) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, projectId, true);
         const { issueLink, integrationRecord } = schema;
-        const [row] = await tx.select({ id: issueLink.id, record: integrationRecord.id }).from(issueLink)
+        const [row] = await tx.select({ link: issueLink, record: integrationRecord.id }).from(issueLink)
           .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
           .where(and(eq(issueLink.id, linkId), eq(issueLink.projectId, projectId)));
         if (!row) throw new ProjectAccessError("Link not found.");
@@ -532,6 +538,7 @@ export function createIssueService(db: Database) {
         if (ends.some(end => end.deletedAt)) throw new IssueInputError("Restore the issue before changing its links.");
         if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
         await tx.delete(issueLink).where(eq(issueLink.id, linkId));
+        await recordLinkChange(tx, userId, linkId, row.link, null);
       });
     },
     async unsnooze(userId: string, projectId: string, id: string) {

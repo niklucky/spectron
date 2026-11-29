@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
 import { eq } from "drizzle-orm";
+import { linkHistoryText } from "@spectron/shared";
 import { createFileService, createIssueService, createJiraService, createProjectService } from "@spectron/backend";
 import type { JiraIssue, JiraIssueLink } from "../../backend/src/integrations/jira-client";
 
@@ -42,6 +43,12 @@ test("Issue links: local linking and Jira link import", async (t) => {
   await db.insert(s.projectMember).values({ projectId: p.id, userId: "member", role: "member" });
   const linksOf = async (id: string, projectId = p.id) =>
     (await issues.list("owner", projectId)).find(i => i.id === id)!.links;
+  // Link history as each end reads it: "action: text".
+  const linkHistory = async (id: string) =>
+    (await issues.history("owner", p.id, id)).filter(e => e.entityType === "link").map(e => `${e.action}: ${linkHistoryText(e)}`);
+  const keyOf = async (id: string) => (await issues.list("owner", p.id)).find(i => i.id === id)!.key;
+  const preview = async (id: string) =>
+    (await issues.list("owner", p.id)).find(i => i.id === id)!.lastActivity?.preview;
 
   await t.test("local links read as Related from both ends and can be removed", async () => {
     const a = await issues.create("owner", { projectId: p.id, title: "A" });
@@ -55,6 +62,12 @@ test("Issue links: local linking and Jira link import", async (t) => {
     assert.deepEqual(await linksOf(a.id), [{ id: link.id, issueId: b.id, external: null, label: null, fromJira: false }]);
     assert.deepEqual(await linksOf(b.id), [{ id: link.id, issueId: a.id, external: null, label: null, fromJira: false }]);
     await assert.rejects(issues.link("owner", p.id, b.id, a.id), /already linked/);
+    assert.deepEqual(await linkHistory(a.id), [`created: linked ${b.key} B`]);
+    assert.deepEqual(await linkHistory(b.id), [`created: linked ${a.key} A`]);
+    assert.equal(await preview(b.id), `Linked ${a.key} A`);
+    const [entry] = (await issues.history("owner", p.id, a.id)).filter(e => e.entityType === "link");
+    assert.equal(entry!.entityId, link.id);
+    assert.equal(entry!.actorUserId, "member");
 
     await assert.rejects(issues.unlink("outsider", p.id, link.id), /not found/i);
     await assert.rejects(issues.unlink("owner", other.id, link.id), /not found/i);
@@ -64,6 +77,10 @@ test("Issue links: local linking and Jira link import", async (t) => {
     await issues.unlink("member", p.id, link.id);
     assert.deepEqual(await linksOf(a.id), []);
     assert.deepEqual(await linksOf(b.id), []);
+    // The entries still name the other issue after the link row is gone.
+    assert.deepEqual(await linkHistory(a.id), [`created: linked ${b.key} B`, `deleted: unlinked ${b.key} B`]);
+    assert.deepEqual(await linkHistory(b.id), [`created: linked ${a.key} A`, `deleted: unlinked ${a.key} A`]);
+    assert.equal(await preview(a.id), `Unlinked ${b.key} B`);
   });
 
   await t.test("Jira links import with their wording and resolve when both ends arrive", async () => {
@@ -111,8 +128,12 @@ test("Issue links: local linking and Jira link import", async (t) => {
       { issueId: null, external: { key: "OPS-7", title: null, status: null, done: false }, label: "relates to", fromJira: true },
     ]);
     assert.ok(!JSON.stringify(await db.select().from(s.issueLink)).includes("Elsewhere"), "other Jira projects keep only the key");
+    // Entries written in one transaction share a timestamp, so compare them unordered.
+    const firstLinks = [`created: linked OPS-7 (relates to)`, `created: linked TEAM-2 Real work (blocks)`];
+    assert.deepEqual((await linkHistory(first.id)).sort(), firstLinks);
     await jira.import("owner", p.id, "100");
     assert.equal((await linksOf(first.id))!.length, 2, "re-importing doesn't duplicate links");
+    assert.deepEqual((await linkHistory(first.id)).sort(), firstLinks, "an unchanged re-import records nothing");
     // A link row removed behind the sync's back (its record left over) is recreated.
     await db.delete(s.issueLink).where(eq(s.issueLink.id, (await linksOf(first.id))![0]!.id));
     await jira.import("owner", p.id, "100");
@@ -136,7 +157,16 @@ test("Issue links: local linking and Jira link import", async (t) => {
     await db.delete(s.integrationRecord).where(eq(s.integrationRecord.kind, "link"));
     await jira.import("owner", p.id, "100");
 
+    const before = (await linkHistory(first.id)).sort();
     const second = await jira.import("owner", p.id, "101");
+    const [firstKey, secondKey] = [await keyOf(first.id), await keyOf(second.id)];
+    // The new end hears about the link; TEAM-2 becoming its imported issue changes nothing for the first.
+    assert.deepEqual(await linkHistory(second.id), [`created: linked ${firstKey} Empty ticket (is blocked by)`]);
+    assert.deepEqual((await linkHistory(first.id)).sort(), before);
+    await jira.import("owner", p.id, "101");
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual(await linkHistory(second.id), [`created: linked ${firstKey} Empty ticket (is blocked by)`]);
+    assert.deepEqual((await linkHistory(first.id)).sort(), before, "re-importing either end records nothing");
     const fromFirst = (await linksOf(first.id))!;
     const fromSecond = (await linksOf(second.id))!;
     assert.deepEqual(fromFirst.find(l => l.label === "blocks"), { id: fromFirst[0]!.id, issueId: second.id, external: null, label: "blocks", fromJira: true });
@@ -158,6 +188,9 @@ test("Issue links: local linking and Jira link import", async (t) => {
     remote.get("101")!.fields.issuelinks = [];
     await jira.import("owner", p.id, "101");
     assert.deepEqual(await linksOf(second.id), []);
+    assert.equal((await linkHistory(second.id)).at(-1), `deleted: unlinked ${firstKey} Empty ticket (is blocked by)`);
+    assert.equal((await linkHistory(first.id)).at(-1), `deleted: unlinked ${secondKey} Real work (blocks)`);
+    assert.equal(await preview(first.id), `Unlinked ${secondKey} Real work (blocks)`);
     assert.deepEqual((await linksOf(first.id))!.map(l => l.external?.key ?? l.issueId), ["OPS-7", local.id]);
     // An issue imported without its links still picks up links that point at it.
     remote.get("100")!.fields.issuelinks!.push({ id: "9003", type: blocks, outwardIssue: ref("102", "TEAM-3", "Later") });
@@ -171,6 +204,8 @@ test("Issue links: local linking and Jira link import", async (t) => {
     remote.get("100")!.fields.issuelinks!.find(l => l.id === "9003")!.outwardIssue = ref("102", "OPS-9", "Moved");
     await jira.import("owner", p.id, "100");
     assert.deepEqual(await linksOf(third.id), []);
+    assert.equal((await linkHistory(third.id)).at(-1), `deleted: unlinked ${firstKey} Empty ticket (is blocked by)`);
+    assert.equal((await linkHistory(first.id)).at(-1), `updated: updated the link to OPS-9 (blocks)`);
     assert.ok((await linksOf(first.id))!.some(l => l.label === "blocks" && JSON.stringify(l.external) === JSON.stringify({ key: "OPS-9", title: null, status: null, done: false })));
   });
 });
