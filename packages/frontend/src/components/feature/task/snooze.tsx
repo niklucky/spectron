@@ -89,7 +89,9 @@ export function SnoozeMenu({
       separator: index === 0,
       onSelect: () => {
         const fresh = snoozePresets().find((p) => p.label === preset.label) ?? preset;
-        onSnooze(fresh.until.toISOString());
+        // "This evening" can lapse while the menu is open: let the user pick a time.
+        if (fresh.until.getTime() <= Date.now()) setCustom(true);
+        else onSnooze(fresh.until.toISOString());
       },
     })),
     { label: "Custom…", separator: true, onSelect: () => setCustom(true) },

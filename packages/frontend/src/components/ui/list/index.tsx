@@ -94,7 +94,8 @@ export function IssueRow({
           <time
             className={cn(
               "ml-auto inline-flex shrink-0 items-center gap-1",
-              !!actions && "group-hover/row:invisible group-focus-within/row:invisible group-has-[[aria-expanded=true]]/row:invisible",
+              // Hide the time only while the action over it is shown.
+              !!actions && "group-hover/row:invisible group-has-[[data-row-actions]:focus-within]/row:invisible group-has-[[aria-expanded=true]]/row:invisible",
             )}
             title={timeTitle}
           >
@@ -131,7 +132,7 @@ export function IssueRow({
     <div className="group/row relative">
       {row}
       {/* Without hover (touch) the row keeps its time; the issue header carries the same action. */}
-      <div className="pointer-events-none absolute top-1.5 right-2 flex items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:hidden">
+      <div data-row-actions className="pointer-events-none absolute top-1.5 right-2 flex items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:hidden">
         {actions}
       </div>
     </div>

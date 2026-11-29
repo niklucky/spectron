@@ -197,6 +197,9 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
   const [showSnoozed, setShowSnoozed] = useState(false);
+  // Mutations resolve later; refresh with the project set current at that time.
+  const latestRefreshSnapshot = useRef(refreshSnapshot);
+  latestRefreshSnapshot.current = refreshSnapshot;
   const snooze = useCallback(async (projectId: string, id: string, until: string | null) => {
     try {
       const saved = await trpc.issues.snooze.mutate({ projectId, id, until });
@@ -204,21 +207,21 @@ export function useWorkspace(projects: Project[], userId: string) {
       setSnoozeClock(Date.now());
       setNotice(`Snoozed ${snoozeUntilLabel(saved.until)}`);
       // A new snapshot generation discards any list read before the mutation.
-      void refreshSnapshot();
+      void latestRefreshSnapshot.current();
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "Could not snooze issue.");
     }
-  }, [refreshSnapshot]);
+  }, []);
   const unsnooze = useCallback(async (projectId: string, id: string) => {
     try {
       await trpc.issues.unsnooze.mutate({ projectId, id });
       setIssues(previous => previous.map(i => i.id === id ? { ...i, snooze: null } : i));
       setNotice("Back in Flow");
-      void refreshSnapshot();
+      void latestRefreshSnapshot.current();
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "Could not unsnooze issue.");
     }
-  }, [refreshSnapshot]);
+  }, []);
   const snoozeActions = useMemo(() => ({ snooze, unsnooze }), [snooze, unsnooze]);
 
   const markRead = useCallback(async (projectId: string, id: string, seenThrough: string) => {

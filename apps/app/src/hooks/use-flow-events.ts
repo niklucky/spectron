@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import type { FlowChange, FlowMessage, SubscribeToFlow } from "@spectron/shared";
 
-// Changes that move list fields (activity time, snooze wake) reload the list first.
+// Changes that move list fields (activity time, snooze wake) reload the list.
 const listKinds = new Set<FlowChange["kind"]>(["issue", "handoffs"]);
 
 export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProjects: () => Promise<boolean>) {
@@ -48,7 +48,11 @@ export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProj
             return;
           }
           snapshotDelay = 1000;
-          deliver(message);
+          if (message.type === "ready") deliver(message);
+          else {
+            const changes = message.changes.filter(change => change.kind === "issue");
+            if (changes.length) deliver({ type: "changes", changes });
+          }
         }
       } finally {
         refreshing = false;
@@ -71,7 +75,8 @@ export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProj
           delay = 500;
           needsSnapshot = true;
         } else {
-          const detail = message.changes.filter(change => !listKinds.has(change.kind));
+          // Handoff cards update at once; the list reload only refreshes the snooze watermark.
+          const detail = message.changes.filter(change => change.kind !== "issue");
           if (detail.length) deliver({ type: "changes", changes: detail });
           for (const change of message.changes) {
             if (listKinds.has(change.kind)) issues.set(`${change.kind}:${change.issueId}`, change);
