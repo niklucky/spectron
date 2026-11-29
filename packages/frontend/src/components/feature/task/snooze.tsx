@@ -70,14 +70,18 @@ export function SnoozeMenu({
   onUnsnooze,
   className,
   align = "end",
+  onCustom,
 }: {
   snooze: IssueSnooze | null;
   onSnooze: (until: string | null) => void;
   onUnsnooze: () => void;
+  /** Opens a Custom dialog owned by a parent that outlives this control (list rows). */
+  onCustom?: (() => void) | undefined;
   className?: string | undefined;
   align?: "start" | "end";
 }) {
   const [custom, setCustom] = useState(false);
+  const openCustom = onCustom ?? (() => setCustom(true));
   // Hints follow the time the menu opened; deadlines follow the time of the click.
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   const now = new Date(openedAt);
@@ -88,13 +92,16 @@ export function SnoozeMenu({
       hint: preset.label === "Next week" ? `${weekday(preset.until)} ${clock(preset.until)}` : clock(preset.until),
       separator: index === 0,
       onSelect: () => {
-        const fresh = snoozePresets().find((p) => p.label === preset.label) ?? preset;
-        // "This evening" can lapse while the menu is open: let the user pick a time.
-        if (fresh.until.getTime() <= Date.now()) setCustom(true);
-        else onSnooze(fresh.until.toISOString());
+        // "In N hours" counts from the click; calendar presets keep the time shown.
+        const until = preset.label.startsWith("In ")
+          ? snoozePresets().find((p) => p.label === preset.label)!.until
+          : preset.until;
+        // A calendar preset can lapse while the menu is open: let the user pick a time.
+        if (until.getTime() <= Date.now()) openCustom();
+        else onSnooze(until.toISOString());
       },
     })),
-    { label: "Custom…", separator: true, onSelect: () => setCustom(true) },
+    { label: "Custom…", separator: true, onSelect: openCustom },
     ...(snooze ? [{ label: "Unsnooze", icon: "close" as const, separator: true, onSelect: onUnsnooze }] : []),
   ];
   return (
@@ -150,11 +157,17 @@ export function CustomSnoozeDialog({
     const [y, m, d] = date.split("-").map(Number);
     const [hh, mm] = time.split(":").map(Number);
     if (!y || !m || !d || hh === undefined || mm === undefined || Number.isNaN(hh) || Number.isNaN(mm)) return null;
-    return new Date(y, m - 1, d, hh, mm);
+    const local = new Date(y, m - 1, d, hh, mm);
+    // A time skipped by a clock change normalizes to another hour; reject it.
+    const exists = local.getFullYear() === y && local.getMonth() === m - 1 && local.getDate() === d &&
+      local.getHours() === hh && local.getMinutes() === mm;
+    return exists ? local : "skipped" as const;
   };
-  const until = resolve();
+  const resolved = resolve();
+  const until = resolved instanceof Date ? resolved : null;
   const submit = () => {
     const until = resolve();
+    if (until === "skipped") return setError("That time is skipped by a clock change. Pick another.");
     if (!until || Number.isNaN(until.getTime())) return setError("Enter a date and time.");
     if (until.getTime() <= Date.now()) return setError("Choose a time in the future.");
     if (until.getTime() > Date.now() + ISSUE_SNOOZE_MAX_DAYS * units.days) return setError("Snooze for at most a year.");

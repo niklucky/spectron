@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
@@ -7,7 +8,7 @@ import { ListGroup } from "../../ui/list";
 import { cn } from "../../ui/cn";
 import { TaskItem, taskActivityTime } from "./task-item";
 import type { Project, TaskListItem } from "./types";
-import type { SnoozeActions } from "./snooze";
+import { CustomSnoozeDialog, type SnoozeActions } from "./snooze";
 
 type TaskListProps = {
   loading?: boolean;
@@ -86,6 +87,8 @@ export function TaskList({
     !!filter.projectIds?.length ||
     !!filter.dateFrom ||
     !!filter.dateTo;
+  // Lives here, not in the row: a row can leave the list (its snooze ends) while the form is open.
+  const [customSnooze, setCustomSnooze] = useState<TaskListItem | null>(null);
   let lastGroup = "";
   return (
     <section
@@ -179,6 +182,7 @@ export function TaskList({
                 onSelect={onSelectTask}
                 now={now}
                 snoozeActions={isFlow ? snoozeActions : undefined}
+                onCustomSnooze={() => setCustomSnooze(item)}
               />
             </div>
           );
@@ -203,6 +207,15 @@ export function TaskList({
           </div>
         )}
       </div>
+      {customSnooze && snoozeActions && (
+        <CustomSnoozeDialog
+          onClose={() => setCustomSnooze(null)}
+          onSnooze={(until) => {
+            setCustomSnooze(null);
+            void snoozeActions.snooze(customSnooze.projectId, customSnooze.id, until);
+          }}
+        />
+      )}
     </section>
   );
 }

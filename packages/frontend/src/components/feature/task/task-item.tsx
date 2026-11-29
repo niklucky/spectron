@@ -34,6 +34,7 @@ export function TaskItem({
   onSelect,
   now = Date.now(),
   snoozeActions,
+  onCustomSnooze,
 }: {
   item: TaskListItem;
   project: Project;
@@ -43,6 +44,7 @@ export function TaskItem({
   now?: number | undefined;
   /** Shows the hover snooze control (Flow only). */
   snoozeActions?: SnoozeActions | undefined;
+  onCustomSnooze?: (() => void) | undefined;
 }) {
   // Snoozes only shape Flow; project lists keep activity times.
   const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
@@ -77,6 +79,7 @@ export function TaskItem({
           className={snooze ? undefined : "bg-surface hairline"}
           onSnooze={(until) => void snoozeActions.snooze(item.projectId, item.id, until)}
           onUnsnooze={() => void snoozeActions.unsnooze(item.projectId, item.id)}
+          onCustom={onCustomSnooze}
         />
       ) : undefined}
       title={item.title}
