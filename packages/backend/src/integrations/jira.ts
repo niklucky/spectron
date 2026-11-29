@@ -1,6 +1,7 @@
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
+import { removedLinkHash } from "./export-events";
 import { historyChanges } from "../history-changes";
 import {
   createCipheriv,
@@ -732,7 +733,8 @@ export function createJiraService(
    * Mirrors the issue's Jira links. Jira's link type stays as a read-only label
    * from each side. A link to an issue that isn't imported keeps its Jira key
    * and becomes a local link when that issue is imported. Links removed in
-   * Jira are removed here. Local links are never touched.
+   * Jira are removed here, including Spectron links that were sent to Jira.
+   * Spectron links that were never sent are not touched.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
     await db.transaction(async (tx) => {
@@ -776,6 +778,8 @@ export function createJiraService(
           done: inProject && other.fields?.status?.statusCategory?.key === "done",
         };
         const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+        // Removed in Spectron; the export deletes it in Jira.
+        if (rec?.localHash === removedLinkHash) continue;
         const [existing] = rec
           ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
           : [];
@@ -787,7 +791,7 @@ export function createJiraService(
           : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
         if (!existing)
-          [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
+          [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, source: "jira", createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
         else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
           await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
         await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
@@ -1895,6 +1899,78 @@ export function createJiraService(
           .where(eq(s.issueComment.id, id));
         await remember(db, c, "comment", id, remote.id, row.body, remote.body);
         return { sent: true };
+      });
+    },
+    /**
+     * Sends a Spectron link to Jira as "Relates" when both issues are in Jira, or
+     * adopts a "Relates" link Jira already has between them. Jira returns no id
+     * for a new link, so it is read back from the issue; a retry after a lost
+     * response finds and adopts it instead of creating a duplicate.
+     */
+    async pushLink(userId: string, projectId: string, id: string) {
+      return locked(userId, projectId, async (c, api) => {
+        const [link] = await db.select().from(s.issueLink).where(and(eq(s.issueLink.id, id), eq(s.issueLink.projectId, projectId)));
+        // Removed before the queue reached it, or already in Jira.
+        if (!link?.targetIssueId || link.source !== "spectron" || (await record(db, c.id, "link", "localId", id)))
+          return { sent: false };
+        const ends: string[] = [];
+        for (const issueId of [link.issueId, link.targetIssueId]) {
+          const rec = await record(db, c.id, "issue", "localId", issueId);
+          // An issue that isn't in Jira keeps the link in Spectron only.
+          if (!rec?.externalId || rec.pendingCreate) return { sent: false };
+          ends.push(rec.externalId);
+        }
+        const deleted = await db.select({ id: s.issue.id }).from(s.issue)
+          .where(and(inArray(s.issue.id, [link.issueId, link.targetIssueId]), sql`${s.issue.deletedAt} is not null`));
+        if (deleted.length) throw new IssueInputError("Restore the issue first.");
+        const [from, to] = ends as [string, string];
+        const types = await api.getIssueLinkTypes();
+        const type = types.find(t => t.name.toLowerCase() === "relates") ?? types[0];
+        if (!type) throw new IssueInputError("Jira has no issue link types.");
+        const find = async () => (await api.getIssueLinks(from)).find(l =>
+          !!l?.id && (l.type?.id ? l.type.id === type.id : l.type?.name === type.name) && (l.outwardIssue ?? l.inwardIssue)?.id === to);
+        let remote = await find();
+        const created = !remote;
+        if (!remote) {
+          await api.createIssueLink(type.id, from, to);
+          remote = await find();
+          if (!remote) throw new IssueConflictError("Jira accepted the link but doesn't list it yet. Retry the export.");
+        }
+        // Read from `from`, as the import does: it reads the outward wording when Jira lists `to` as outward.
+        const outward = !!remote.outwardIssue;
+        const name = remote.type?.name || type.name;
+        const label = (outward ? remote.type?.outward : remote.type?.inward) || name;
+        const targetLabel = (outward ? remote.type?.inward : remote.type?.outward) || name;
+        const remoteId = remote.id;
+        const outcome = await db.transaction(async (tx) => {
+          await issueAccess(tx, userId, projectId, true, true);
+          const [current] = await tx.select({ id: s.issueLink.id }).from(s.issueLink).where(eq(s.issueLink.id, id)).for("update");
+          const owner = await record(tx, c.id, "link", "externalId", remoteId);
+          if (!current) return owner ? "kept" : "orphaned";
+          // Jira already relates the two through a link another row tracks: this one stays in Spectron only.
+          if (owner && owner.localId !== id) return "kept";
+          const values = { issueId: link.issueId, targetIssueId: link.targetIssueId, externalTarget: null, label, targetLabel };
+          await tx.update(s.issueLink).set({ label, targetLabel }).where(eq(s.issueLink.id, id));
+          await remember(tx, c, "link", id, remoteId, values, name);
+          return "sent";
+        });
+        // Unlinked while it was being sent: take back the Jira link this export created.
+        if (outcome === "orphaned" && created) await api.deleteIssueLink(remoteId);
+        return { sent: outcome === "sent" };
+      });
+    },
+    /** Deletes the Jira link of a Spectron link that was sent to Jira and then removed here. */
+    async deleteLink(userId: string, projectId: string, id: string) {
+      return locked(userId, projectId, async (c, api) => {
+        const rec = await record(db, c.id, "link", "localId", id);
+        if (!rec?.externalId || rec.localHash !== removedLinkHash) return;
+        try {
+          await api.deleteIssueLink(rec.externalId);
+        } catch (error) {
+          // Already removed in Jira.
+          if (!(error instanceof JiraApiError && error.status === 404)) throw error;
+        }
+        await db.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
       });
     },
     async pending(userId: string, projectId: string) {

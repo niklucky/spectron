@@ -601,7 +601,7 @@ export function ProjectIntegrationSettings({
           {error}
         </p>
       )}
-      {config.hasToken && <ExportSettings actions={exports} disabled={busy} onBusyChange={value => { setExportBusy(value); onBusyChange(value); }} />}
+      {config.hasToken && <ExportSettings provider="tracker" actions={exports} disabled={busy} onBusyChange={value => { setExportBusy(value); onBusyChange(value); }} />}
       <IntegrationSyncLog active feedback={feedback} error={error} />
     </div>
   );

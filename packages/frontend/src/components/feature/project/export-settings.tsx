@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { exportActions, type ExportAction, type ExportConfig, type ExportStatus } from "@spectron/shared";
+import { providerExportActions, type ExportAction, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
 import { Button } from "../../ui/button";
 import { Field, Input, Select } from "../../ui/input";
 import { Pill, type Tone } from "../../ui/pill";
@@ -15,11 +15,12 @@ const names: Record<ExportAction, string> = {
   "issue.create": "Create issue", "issue.update": "Update issue",
   "comment.create": "Create comment", "comment.update": "Update comment",
   "worklog.create": "Create worklog", "worklog.delete": "Delete worklog",
+  "link.create": "Create link", "link.delete": "Delete link",
 };
 const tone = (status: string): Tone =>
   status === "succeeded" ? "ok" : status === "failed" ? "bad" : status === "running" ? "accent" : status === "cancelled" ? "neutral" : "warn";
 
-export function ExportSettings({ actions, onBusyChange, disabled = false }: { actions: ExportActions; onBusyChange: (busy: boolean) => void; disabled?: boolean }) {
+export function ExportSettings({ provider, actions, onBusyChange, disabled = false }: { provider: ExportProvider; actions: ExportActions; onBusyChange: (busy: boolean) => void; disabled?: boolean }) {
   const [status, setStatus] = useState<ExportStatus | null>(null);
   const [draft, setDraft] = useState<ExportConfig | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,7 +82,7 @@ export function ExportSettings({ actions, onBusyChange, disabled = false }: { ac
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium text-ink-2">What to export</span>
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-            {exportActions.map(action => (
+            {providerExportActions(provider).map(action => (
               <label key={action} className="flex items-center gap-2 text-sm text-ink">
                 <input type="checkbox" checked={config.actions.includes(action)} onChange={e => setDraft({ ...config, actions: e.target.checked ? [...config.actions, action] : config.actions.filter(a => a !== action) })} />
                 {names[action]}
@@ -91,7 +92,7 @@ export function ExportSettings({ actions, onBusyChange, disabled = false }: { ac
         </div>
       </fieldset>
       <Note>
-        On save queues changes immediately; a schedule runs on the server. Turning export off cancels queued jobs, though a request already being sent may finish. Issue creation must be on to export comments or worklogs on an unlinked issue. Worklog updates are not exported.
+        On save queues changes immediately; a schedule runs on the server. Turning export off cancels queued jobs, though a request already being sent may finish. Issue creation must be on to export comments or worklogs on an unlinked issue. Worklog updates are not exported.{provider === "jira" && " Links are sent as “Relates” once both issues are in Jira."}
         {status.nextRunAt && <> Next export {formatDateTime(status.nextRunAt)}.</>}
       </Note>
       <Feedback error={error} feedback={feedback} />

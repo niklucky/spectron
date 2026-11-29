@@ -61,6 +61,12 @@ export interface JiraIssueLink {
   inwardIssue?: JiraLinkedIssue;
   outwardIssue?: JiraLinkedIssue;
 }
+export interface JiraIssueLinkType {
+  id: string;
+  name: string;
+  inward: string;
+  outward: string;
+}
 export interface JiraLinkedIssue {
   id: string;
   key: string;
@@ -228,8 +234,9 @@ export class JiraClient {
     if (response.status === 204) {
       return undefined as T;
     }
-
-    return response.json() as Promise<T>;
+    // Some creates (issue links) answer 201 without a body.
+    const text = await response.text();
+    return (text ? JSON.parse(text) : undefined) as T;
   }
 
   async testConnection(
@@ -314,6 +321,39 @@ export class JiraClient {
         fields: "*all",
       },
     );
+  }
+
+  /** Only the issue's links: the cheap way to check a link before and after sending it. */
+  async getIssueLinks(issueId: string): Promise<JiraIssueLink[]> {
+    const issue = await this.request<JiraIssue>(
+      "GET",
+      `/rest/api/3/issue/${encodeURIComponent(issueId)}`,
+      undefined,
+      { fields: "issuelinks" },
+    );
+    return issue.fields?.issuelinks ?? [];
+  }
+
+  async getIssueLinkTypes(): Promise<JiraIssueLinkType[]> {
+    const result = await this.request<{ issueLinkTypes?: JiraIssueLinkType[] }>("GET", "/rest/api/3/issueLinkType");
+    return result.issueLinkTypes ?? [];
+  }
+
+  /**
+   * Links `fromId` to `toId` so `fromId` reads the type's outward wording ("blocks").
+   * Jira names that issue `inwardIssue` here. It answers 201 without the new
+   * link's id; read it back with `getIssueLinks`.
+   */
+  async createIssueLink(typeId: string, fromId: string, toId: string): Promise<void> {
+    await this.request<void>("POST", "/rest/api/3/issueLink", {
+      type: { id: typeId },
+      inwardIssue: { id: fromId },
+      outwardIssue: { id: toId },
+    });
+  }
+
+  async deleteIssueLink(id: string): Promise<void> {
+    await this.request<void>("DELETE", `/rest/api/3/issueLink/${encodeURIComponent(id)}`);
   }
 
   async getComments(issueKey: string): Promise<JiraComment[]> {

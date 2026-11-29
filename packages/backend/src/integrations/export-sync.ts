@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
-import { exportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
+import { exportActions, providerExportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import type { JiraService } from "./jira";
 import type { TrackerService } from "./tracker";
@@ -32,6 +32,13 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
   }
   async function dispatch(c: Setting, job: Job, reconcileId?: string) {
     await access(c.actorId, c.projectId, true);
+    // A link is sent only when both issues are already in Jira; it never exports an issue.
+    if (job.action.startsWith("link.")) {
+      if (c.provider !== "jira") return;
+      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId);
+      else await jira.deleteLink(c.actorId, c.projectId, job.entityId);
+      return;
+    }
     const [parent] = await db.select().from(s.issue).where(and(eq(s.issue.id, job.issueId), eq(s.issue.projectId, c.projectId)));
     if (!parent || parent.deletedAt) return;
     if (job.action.startsWith("comment.")) {
@@ -120,7 +127,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       await access(actor, projectId);
       const c = await setting(projectId, provider);
       const counts: ExportStatus["counts"] = { pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
-      if (!c) return { config: defaultExportConfig, nextRunAt: null, counts, entries: [] };
+      if (!c) return { config: { ...defaultExportConfig, actions: [...providerExportActions(provider)] }, nextRunAt: null, counts, entries: [] };
       const grouped = await db.select({ status: s.exportJob.status, count: sql<number>`count(*)::int` }).from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).groupBy(s.exportJob.status);
       for (const row of grouped) counts[row.status] = row.count;
       const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${s.exportJob.status} = 'failed' then 0 when ${s.exportJob.status} in ('pending','running') then 1 else 2 end`, desc(s.exportJob.createdAt)).limit(50);
@@ -130,6 +137,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       await access(actor, projectId, true);
       await connected(projectId, provider);
       if (!["off", "on_save", "scheduled"].includes(config.mode) || ![15,60,1440].includes(config.intervalMinutes) || config.actions.some(a => !exportActions.includes(a)) || new Set(config.actions).size !== config.actions.length) throw new IssueInputError("Invalid export settings.");
+      config = { ...config, actions: config.actions.filter(a => providerExportActions(provider).includes(a)) };
       await db.transaction(async tx => {
         await issueAccess(tx, actor, projectId, true, true);
         const values = { actorId: actor, config, nextRunAt: config.mode === "scheduled" ? new Date(Date.now() + config.intervalMinutes * 60_000) : null, updatedAt: new Date() };

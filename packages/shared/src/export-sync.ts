@@ -1,6 +1,9 @@
-export const exportActions = ["issue.create", "issue.update", "comment.create", "comment.update", "worklog.create", "worklog.delete"] as const;
+export const exportActions = ["issue.create", "issue.update", "comment.create", "comment.update", "worklog.create", "worklog.delete", "link.create", "link.delete"] as const;
 export type ExportAction = typeof exportActions[number];
 export type ExportProvider = "jira" | "tracker";
+/** Issue links are sent to Jira only. */
+export const providerExportActions = (provider: ExportProvider): readonly ExportAction[] =>
+  provider === "jira" ? exportActions : exportActions.filter(action => !action.startsWith("link."));
 export type ExportConfig = {
   mode: "off" | "on_save" | "scheduled";
   intervalMinutes: 15 | 60 | 1440;

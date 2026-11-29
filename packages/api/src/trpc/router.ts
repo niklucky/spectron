@@ -317,7 +317,7 @@ export const appRouter = t.router({
   }),
   exports: t.router({
     get: authenticated.input(exportScope).query(({ ctx, input }) => ctx.exports.get(ctx.userId, input.projectId, input.provider)),
-    save: authenticated.input(exportScope.extend({ config: z.object({ mode: z.enum(["off", "on_save", "scheduled"]), intervalMinutes: z.union([z.literal(15), z.literal(60), z.literal(1440)]), actions: z.array(z.enum(exportActions)).max(6) }) })).mutation(({ ctx, input }) => ctx.exports.save(ctx.userId, input.projectId, input.provider, input.config)),
+    save: authenticated.input(exportScope.extend({ config: z.object({ mode: z.enum(["off", "on_save", "scheduled"]), intervalMinutes: z.union([z.literal(15), z.literal(60), z.literal(1440)]), actions: z.array(z.enum(exportActions)).max(exportActions.length) }) })).mutation(({ ctx, input }) => ctx.exports.save(ctx.userId, input.projectId, input.provider, input.config)),
     retry: authenticated.input(exportScope.extend({ id: applicationId })).mutation(({ ctx, input }) => ctx.exports.retry(ctx.userId, input.projectId, input.provider, input.id)),
     reconcile: authenticated.input(exportScope.extend({ id: applicationId, remoteId: z.string().trim().min(1).max(200) })).mutation(({ ctx, input }) => ctx.exports.reconcile(ctx.userId, input.projectId, input.provider, input.id, input.remoteId)),
   }),
