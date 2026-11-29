@@ -670,6 +670,12 @@ export const appRouter = t.router({
     unsnooze: authenticated
       .input(issueRef)
       .mutation(({ ctx, input }) => ctx.issues.unsnooze(ctx.userId, input.projectId, input.id)),
+    link: authenticated
+      .input(issueRef.extend({ targetId: applicationId }))
+      .mutation(({ ctx, input }) => ctx.issues.link(ctx.userId, input.projectId, input.id, input.targetId)),
+    unlink: authenticated
+      .input(issueScope.extend({ linkId: applicationId }))
+      .mutation(({ ctx, input }) => ctx.issues.unlink(ctx.userId, input.projectId, input.linkId)),
     settings: authenticated
       .input(issueScope)
       .query(({ ctx, input }) =>

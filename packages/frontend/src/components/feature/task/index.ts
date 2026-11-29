@@ -12,3 +12,4 @@ export { NewIssueChat } from "./new-issue-chat";
 export { matchesDatePeriod, matchesResolvedDatePeriod, resolveDatePeriod, refreshDateClock } from "./date-period";
 export { SnoozeMenu, CustomSnoozeDialog, snoozeUntilLabel } from "./snooze";
 export type { SnoozeActions } from "./snooze";
+export type { IssueLinkActions } from "./issue-links";

@@ -77,8 +77,23 @@ export function issueSnoozed(
   return true;
 }
 
+/**
+ * A link as seen from one issue. `issueId` is the other local issue, or null
+ * when the other end is a Jira issue that isn't imported (`external`).
+ * `label` is Jira's read-only wording from this side ("blocks"); local links
+ * have none and read as "Related". `fromJira` links are managed in Jira.
+ */
+export type IssueLink = {
+  id: string;
+  issueId: string | null;
+  external: { key: string; title: string; status: string | null; done: boolean } | null;
+  label: string | null;
+  fromJira: boolean;
+};
+
 export type IssueSummary = {
   readState?: IssueReadState;
+  links?: IssueLink[];
   snooze?: IssueSnooze | null;
   issueTypeId?: string | null;
   tagIds?: string[];

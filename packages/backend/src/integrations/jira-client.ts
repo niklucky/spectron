@@ -12,6 +12,7 @@ export interface JiraUser {
 export interface JiraStatusRef {
   id: string;
   name: string;
+  statusCategory?: { key?: string };
 }
 
 export interface JiraPriorityRef {
@@ -53,10 +54,24 @@ export interface JiraAttachment {
   created?: string;
 }
 
+/** An entry of `fields.issuelinks`: the other issue is `outwardIssue` when this issue reads `type.outward`. */
+export interface JiraIssueLink {
+  id: string;
+  type: { id?: string; name: string; inward: string; outward: string };
+  inwardIssue?: JiraLinkedIssue;
+  outwardIssue?: JiraLinkedIssue;
+}
+export interface JiraLinkedIssue {
+  id: string;
+  key: string;
+  fields?: { summary?: string; status?: JiraStatusRef | null };
+}
+
 export interface JiraIssue {
   id: string;
   key: string;
   fields: {
+    issuelinks?: JiraIssueLink[];
     summary?: string;
     description?: unknown;
     status?: JiraStatusRef | null;

@@ -8,7 +8,7 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
-import { and, eq, isNull, or, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, lt, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import {
   builtInIssueField,
@@ -36,6 +36,7 @@ import {
   adfToText,
   textToAdf,
   type JiraIssue,
+  type JiraIssueLink,
   type JiraUser,
 } from "./jira-client";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -727,6 +728,77 @@ export function createJiraService(
     });
   }
 
+  /**
+   * Mirrors the issue's Jira links. Jira's link type stays as a read-only label
+   * from each side. A link to an issue that isn't imported keeps its Jira key
+   * and becomes a local link when that issue is imported. Links removed in
+   * Jira are removed here. Local links are never touched.
+   */
+  async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
+    const remoteLinks = (Array.isArray(remote.fields.issuelinks) ? remote.fields.issuelinks : [])
+      .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
+    await db.transaction(async (tx) => {
+      await api.checkpoint();
+      await issueAccess(tx, userId, c.projectId, true, true);
+      const kept = new Set<string>();
+      for (const remoteLink of remoteLinks) {
+        // This issue reads `outward` ("blocks") when Jira lists the other issue as outward.
+        const outward = !!remoteLink.outwardIssue;
+        const other = (remoteLink.outwardIssue ?? remoteLink.inwardIssue)!;
+        const name = remoteLink.type?.name || "Related";
+        const label = (outward ? remoteLink.type?.outward : remoteLink.type?.inward) || name;
+        const otherLabel = (outward ? remoteLink.type?.inward : remoteLink.type?.outward) || name;
+        const otherRecord = await record(tx, c.id, "issue", "externalId", other.id);
+        const [otherLocal] = otherRecord
+          ? await tx.select({ id: s.issue.id }).from(s.issue)
+              .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
+          : [];
+        if (otherLocal?.id === localId) continue;
+        const external = otherLocal ? null : {
+          key: other.key,
+          title: other.fields?.summary ?? other.key,
+          status: other.fields?.status?.name ?? null,
+          done: other.fields?.status?.statusCategory?.key === "done",
+        };
+        const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+        const [existing] = rec
+          ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
+          : [];
+        // Keep the stored orientation when this issue is already one end of the row.
+        const values = existing?.targetIssueId === localId
+          ? { issueId: existing.issueId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
+          : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
+        let id = existing?.id;
+        if (!existing)
+          [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
+        else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
+          await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
+        await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
+        kept.add(id!);
+      }
+      // Jira lists every link of an issue, so a Jira link of ours that is missing was removed there.
+      const stale = await tx.select({ id: s.issueLink.id }).from(s.issueLink)
+        .innerJoin(s.integrationRecord, and(
+          eq(s.integrationRecord.integrationId, c.id),
+          eq(s.integrationRecord.kind, "link"),
+          eq(s.integrationRecord.localId, s.issueLink.id),
+        ))
+        .where(and(
+          eq(s.issueLink.projectId, c.projectId),
+          or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)),
+        ));
+      const removed = stale.map(row => row.id).filter(id => !kept.has(id));
+      if (removed.length) {
+        await tx.delete(s.integrationRecord).where(and(
+          eq(s.integrationRecord.integrationId, c.id),
+          eq(s.integrationRecord.kind, "link"),
+          inArray(s.integrationRecord.localId, removed),
+        ));
+        await tx.delete(s.issueLink).where(inArray(s.issueLink.id, removed));
+      }
+    });
+  }
+
   async function importIssue(
     userId: string,
     c: Connection,
@@ -741,6 +813,7 @@ export function createJiraService(
       pendingProjectFields(c, api),
     ]);
     const local = await importIssueFields(userId, c, api, remote, pendingFields, { overwriteLocal });
+    await importLinks(userId, c, api, local.id, remote);
     for (const remoteComment of comments)
       await db.transaction(async (tx) => {
         await api.checkpoint();
@@ -1466,6 +1539,7 @@ export function createJiraService(
           overwriteLocal: true,
           linkedIssue: { id, expectedUpdatedAt },
         });
+        await importLinks(userId, c, api, local.id, remote);
         return { id: local.id, key: remote.key };
       });
     },

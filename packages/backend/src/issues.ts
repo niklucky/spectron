@@ -13,6 +13,7 @@ import {
 } from "@spectron/shared";
 import type {
   IssueFields,
+  IssueLink,
   IssueOptionInput,
   IssueSettings,
   IssueSnooze,
@@ -63,6 +64,28 @@ export async function seedIssueSettings(tx: Tx, projectId: string) {
       position,
     })),
   );
+}
+/** Every issue's links in the project, as seen from each end. */
+async function projectLinks(tx: Tx, projectId: string): Promise<Map<string, IssueLink[]>> {
+  const { issueLink, integrationRecord } = schema;
+  const rows = await tx
+    .select({ link: issueLink, record: integrationRecord.id })
+    .from(issueLink)
+    .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
+    .where(eq(issueLink.projectId, projectId))
+    .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
+  const byIssue = new Map<string, IssueLink[]>();
+  const add = (issueId: string, link: IssueLink) => byIssue.set(issueId, [...(byIssue.get(issueId) ?? []), link]);
+  for (const { link, record } of rows) {
+    const fromJira = !!record;
+    add(link.issueId, { id: link.id, issueId: link.targetIssueId, external: link.externalTarget, label: link.label, fromJira });
+    if (link.targetIssueId)
+      add(link.targetIssueId, { id: link.id, issueId: link.issueId, external: null, label: link.targetLabel, fromJira });
+  }
+  // Jira links group by their wording; local links follow in the order they were made.
+  for (const list of byIssue.values())
+    list.sort((a, b) => Number(!a.fromJira) - Number(!b.fromJira) || (a.label ?? "").localeCompare(b.label ?? ""));
+  return byIssue;
 }
 const summary = (
   row: typeof issue.$inferSelect,
@@ -408,6 +431,7 @@ export function createIssueService(db: Database) {
           .innerJoin(schema.projectIntegration, eq(schema.projectIntegration.id, schema.integrationEntity.integrationId))
           .where(and(eq(schema.projectIntegration.projectId, projectId), eq(schema.integrationEntity.entityType, "issue")));
         const trackerKeys = new Map(trackerLinks.map(link => [link.localId, link.key]));
+        const issueLinks = await projectLinks(tx, projectId);
         return rows.map(({ seenThrough, snoozeUntil, snoozedAt, ...row }) => {
           const lastActivity = activity.get(row.id) ?? null;
           const mention = mentionedAt.get(row.id) ?? null;
@@ -416,6 +440,7 @@ export function createIssueService(db: Database) {
           if (mention && mention > activityAt) activityAt = mention;
           return {
             tagIds: links.filter(link => link.issueId === row.id).map(link => link.tagId).sort(),
+            links: issueLinks.get(row.id) ?? [],
             ...summary(row, p.key),
             authorId: row.authorId ?? external.find(person => person.id === row.externalAuthorId)?.localUserId ?? row.externalAuthorId!,
             trackerKey: trackerKeys.get(row.id) ?? null,
@@ -465,6 +490,41 @@ export function createIssueService(db: Database) {
           .onConflictDoUpdate({ target: [snooze.userId, snooze.issueId], set: value })
           .returning();
         return { until: saved!.until?.toISOString() ?? null, snoozedAt: saved!.snoozedAt.toISOString() };
+      });
+    },
+    /** Links two issues of the project. Links have no type: they read as "Related" from both sides. */
+    async link(userId: string, projectId: string, id: string, targetId: string): Promise<IssueLink> {
+      if (id === targetId) throw new IssueInputError("An issue can't link to itself.");
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, projectId, true);
+        const found = await tx.select({ id: issue.id, deletedAt: issue.deletedAt }).from(issue)
+          .where(and(eq(issue.projectId, projectId), inArray(issue.id, [id, targetId])));
+        if (found.length !== 2) throw new ProjectAccessError("Issue not found.");
+        if (found.some(row => row.deletedAt)) throw new IssueInputError("Restore the issue before linking it.");
+        const { issueLink } = schema;
+        const [existing] = await tx.select({ id: issueLink.id }).from(issueLink).where(and(
+          eq(issueLink.projectId, projectId),
+          sql`least(${issueLink.issueId}, ${issueLink.targetIssueId}) = least(${id}::text, ${targetId}::text)`,
+          sql`greatest(${issueLink.issueId}, ${issueLink.targetIssueId}) = greatest(${id}::text, ${targetId}::text)`,
+        ));
+        if (existing) throw new IssueInputError("These issues are already linked.");
+        const [row] = await tx.insert(issueLink)
+          .values({ projectId, issueId: id, targetIssueId: targetId, createdBy: userId })
+          .returning();
+        return { id: row!.id, issueId: targetId, external: null, label: null, fromJira: false };
+      });
+    },
+    /** Removes a local link. Links imported from Jira change only in Jira. */
+    async unlink(userId: string, projectId: string, linkId: string) {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, projectId, true);
+        const { issueLink, integrationRecord } = schema;
+        const [row] = await tx.select({ id: issueLink.id, record: integrationRecord.id }).from(issueLink)
+          .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
+          .where(and(eq(issueLink.id, linkId), eq(issueLink.projectId, projectId)));
+        if (!row) throw new ProjectAccessError("Link not found.");
+        if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
+        await tx.delete(issueLink).where(eq(issueLink.id, linkId));
       });
     },
     async unsnooze(userId: string, projectId: string, id: string) {

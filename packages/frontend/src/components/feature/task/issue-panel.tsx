@@ -29,12 +29,14 @@ import { IssueWorklogs, type WorklogActions } from "./issue-worklogs";
 import { formatWorklogDuration } from "@spectron/shared";
 import type { CommentActions } from "./issue-comments";
 import { SnoozeMenu, type SnoozeActions } from "./snooze";
+import { IssueLinks, type IssueLinkActions } from "./issue-links";
 import { issueSnoozed } from "@spectron/shared";
 import { commentText, type CommentBody } from "@spectron/shared";
 
 export type IssuePanelActions = {
   markRead?: (projectId: string, id: string, seenThrough: string) => Promise<void>;
   snooze?: SnoozeActions;
+  links?: IssueLinkActions;
   handoffs?: import('@spectron/shared').LocalHandoffActions;
   runs?: import('@spectron/shared').AgentRunActions;
   gitWorkflow?: import('@spectron/shared').GitWorkflowActions;
@@ -557,6 +559,7 @@ export function IssuePanel({
                   </ul>
                 </section>
               )}
+              <IssueLinks issue={issue} issues={issues} settings={settings} actions={actions.links} onSelect={onSelect} />
               {(issue.externalKey || issue.trackerKey) && (
                 <section className="px-4 py-4 hairline-t">
                   <div className="label-caps mb-2.5">Synced</div>

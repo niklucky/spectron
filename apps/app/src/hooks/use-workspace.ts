@@ -322,12 +322,12 @@ export function useWorkspace(projects: Project[], userId: string) {
     generation.current++;
     setLoading(false);
     setError("");
-    // Mutations return the issue without the caller's read and snooze state.
+    // Mutations return the issue without the caller's read and snooze state, or its links.
     setIssues((previous) => {
       const old = previous.find((i) => i.id === row.id);
       return [
         ...previous.filter((i) => i.id !== row.id),
-        { ...(old?.readState && { readState: old.readState }), ...row, snooze: row.snooze ?? old?.snooze ?? null },
+        { ...(old?.readState && { readState: old.readState }), ...row, snooze: row.snooze ?? old?.snooze ?? null, links: row.links ?? old?.links ?? [] },
       ];
     });
   }, []);
