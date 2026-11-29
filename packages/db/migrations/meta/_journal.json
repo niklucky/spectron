@@ -260,6 +260,13 @@
       "when": 1795812781586,
       "tag": "0036_profile_avatars",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1795854920491,
+      "tag": "0037_issue_snoozes",
+      "breakpoints": true
     }
   ]
 }

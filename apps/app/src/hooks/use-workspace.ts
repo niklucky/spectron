@@ -1,10 +1,11 @@
-import { equalJson, firstMessageFields } from "@spectron/shared";
+import { equalJson, firstMessageFields, issueSnoozed } from "@spectron/shared";
 import {
   defaultTaskFiltersForView,
   matchesResolvedDatePeriod,
   refreshDateClock,
   resolveDatePeriod,
   type TaskFilters,
+  snoozeUntilLabel,
 } from "@spectron/frontend/components/feature/task";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -178,6 +179,51 @@ export function useWorkspace(projects: Project[], userId: string) {
     wasFlow.current = route.isFlow;
   }, [route.isFlow, refresh]);
 
+  // Re-render when the next timed snooze ends so the issue returns to Flow on time.
+  const [snoozeClock, setSnoozeClock] = useState(() => Date.now());
+  useEffect(() => {
+    const now = Date.now();
+    const deadlines = issues.map(i => i.snooze?.until ? Date.parse(i.snooze.until) : Infinity);
+    // A deadline can pass between the last render clock and this list arriving.
+    if (deadlines.some(t => t > snoozeClock && t <= now)) { setSnoozeClock(now); return; }
+    const next = Math.min(...deadlines.filter(t => t > now));
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => setSnoozeClock(Date.now()), Math.min(next - now + 250, 3_600_000));
+    return () => window.clearTimeout(timer);
+  }, [issues, snoozeClock]);
+  useEffect(() => {
+    const onFocus = () => setSnoozeClock(Date.now());
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  const [showSnoozed, setShowSnoozed] = useState(false);
+  // Mutations resolve later; refresh with the project set current at that time.
+  const latestRefreshSnapshot = useRef(refreshSnapshot);
+  latestRefreshSnapshot.current = refreshSnapshot;
+  const snooze = useCallback(async (projectId: string, id: string, until: string | null) => {
+    try {
+      const saved = await trpc.issues.snooze.mutate({ projectId, id, until });
+      setIssues(previous => previous.map(i => i.id === id ? { ...i, snooze: saved } : i));
+      setSnoozeClock(Date.now());
+      setNotice(`Snoozed ${snoozeUntilLabel(saved.until)}`);
+      // A new snapshot generation discards any list read before the mutation.
+      void latestRefreshSnapshot.current();
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : "Could not snooze issue.");
+    }
+  }, []);
+  const unsnooze = useCallback(async (projectId: string, id: string) => {
+    try {
+      await trpc.issues.unsnooze.mutate({ projectId, id });
+      setIssues(previous => previous.map(i => i.id === id ? { ...i, snooze: null } : i));
+      setNotice("Back in Flow");
+      void latestRefreshSnapshot.current();
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : "Could not unsnooze issue.");
+    }
+  }, []);
+  const snoozeActions = useMemo(() => ({ snooze, unsnooze }), [snooze, unsnooze]);
+
   const markRead = useCallback(async (projectId: string, id: string, seenThrough: string) => {
     const saved = await trpc.issues.markRead.mutate({ projectId, id, seenThrough });
     setIssues(previous => previous.map(i => i.id === id ? withReadReceipt(i, saved) : i));
@@ -237,7 +283,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       i.projectId === route.project &&
       (i.id === route.id || i.key === route.id),
   );
-  const tasks = allTasks
+  const matching = allTasks
     .filter(
       (i) =>
         (route.isFlow || i.projectId === route.project) &&
@@ -252,7 +298,14 @@ export function useWorkspace(projects: Project[], userId: string) {
         `${i.key} ${i.title} ${i.description}`
           .toLowerCase()
           .includes(query.toLowerCase()),
-    )
+    );
+  const snoozed = new Set(route.isFlow ? matching.filter(i => issueSnoozed(i, snoozeClock)).map(i => i.id) : []);
+  const listingSnoozed = route.isFlow && showSnoozed && snoozed.size > 0;
+  useEffect(() => {
+    if (!snoozed.size) setShowSnoozed(false);
+  }, [snoozed.size]);
+  const tasks = matching
+    .filter((i) => !route.isFlow || snoozed.has(i.id) === listingSnoozed)
     .sort(
       (a, b) =>
         (b.lastActivity?.createdAt && b.lastActivity.createdAt > b.updatedAt
@@ -269,7 +322,14 @@ export function useWorkspace(projects: Project[], userId: string) {
     generation.current++;
     setLoading(false);
     setError("");
-    setIssues((previous) => [...previous.filter((i) => i.id !== row.id), row]);
+    // Mutations return the issue without the caller's read and snooze state.
+    setIssues((previous) => {
+      const old = previous.find((i) => i.id === row.id);
+      return [
+        ...previous.filter((i) => i.id !== row.id),
+        { ...(old?.readState && { readState: old.readState }), ...row, snooze: row.snooze ?? old?.snooze ?? null },
+      ];
+    });
   }, []);
   const saveIssue = useCallback(
     async (row: IssueSummary, fields: Partial<IssueFields>) => {
@@ -334,6 +394,11 @@ export function useWorkspace(projects: Project[], userId: string) {
       setMobileChat(true);
     },
     tasks,
+    snoozedCount: snoozed.size,
+    showSnoozed: listingSnoozed,
+    setShowSnoozed,
+    snoozeActions,
+    snoozeClock,
     allIssues: issues,
     settings,
     loading,

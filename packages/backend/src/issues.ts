@@ -1,4 +1,4 @@
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS } from "@spectron/shared";
 import { enqueueExport } from "./integrations/export-events";
 import {
   historyChanges as changes,
@@ -15,6 +15,7 @@ import type {
   IssueFields,
   IssueOptionInput,
   IssueSettings,
+  IssueSnooze,
   IssueSummary,
 } from "@spectron/shared";
 import { findExternalIdentity } from "./external-identities";
@@ -280,11 +281,17 @@ export function createIssueService(db: Database) {
     async list(userId: string, projectId: string): Promise<IssueSummary[]> {
       return db.transaction(async (tx) => {
         const p = await issueAccess(tx, userId, projectId);
-        const { issueReadReceipt, issueComment, commentMention } = schema;
+        const { issueReadReceipt, issueSnooze, issueComment, commentMention } = schema;
         const rows = await tx
-          .select({ ...getTableColumns(issue), seenThrough: issueReadReceipt.seenThrough })
+          .select({
+            ...getTableColumns(issue),
+            seenThrough: issueReadReceipt.seenThrough,
+            snoozeUntil: issueSnooze.until,
+            snoozedAt: issueSnooze.snoozedAt,
+          })
           .from(issue)
           .leftJoin(issueReadReceipt, and(eq(issueReadReceipt.issueId, issue.id), eq(issueReadReceipt.userId, userId)))
+          .leftJoin(issueSnooze, and(eq(issueSnooze.issueId, issue.id), eq(issueSnooze.userId, userId)))
           .where(eq(issue.projectId, projectId))
           .orderBy(desc(issue.updatedAt), desc(issue.number));
         const mentions = await tx
@@ -401,7 +408,7 @@ export function createIssueService(db: Database) {
           .innerJoin(schema.projectIntegration, eq(schema.projectIntegration.id, schema.integrationEntity.integrationId))
           .where(and(eq(schema.projectIntegration.projectId, projectId), eq(schema.integrationEntity.entityType, "issue")));
         const trackerKeys = new Map(trackerLinks.map(link => [link.localId, link.key]));
-        return rows.map(({ seenThrough, ...row }) => {
+        return rows.map(({ seenThrough, snoozeUntil, snoozedAt, ...row }) => {
           const lastActivity = activity.get(row.id) ?? null;
           const mention = mentionedAt.get(row.id) ?? null;
           let activityAt = row.updatedAt.toISOString();
@@ -414,6 +421,7 @@ export function createIssueService(db: Database) {
             trackerKey: trackerKeys.get(row.id) ?? null,
             lastActivity,
             readState: { activityAt, seenThrough: seenThrough?.toISOString() ?? null, mentionedAt: mention },
+            snooze: snoozedAt ? { until: snoozeUntil?.toISOString() ?? null, snoozedAt: snoozedAt.toISOString() } : null,
             author:
               identities.get(row.authorId ?? row.externalAuthorId ?? "") ?? null,
             assignee:
@@ -437,6 +445,37 @@ export function createIssueService(db: Database) {
           })
           .returning({ seenThrough: receipt.seenThrough });
         return saved!.seenThrough.toISOString();
+      });
+    },
+    /** Hides the issue from the user's Flow until `until`, or until it changes when `until` is null. */
+    async snooze(userId: string, projectId: string, id: string, until: string | null): Promise<IssueSnooze> {
+      if (until !== null) {
+        const time = Date.parse(until);
+        if (!Number.isFinite(time) || time <= Date.now()) throw new IssueInputError("Choose a time in the future.");
+        if (time > Date.now() + ISSUE_SNOOZE_MAX_DAYS * 86_400_000) throw new IssueInputError("Snooze for at most a year.");
+      }
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, projectId);
+        const [row] = await tx.select({ id: issue.id }).from(issue)
+          .where(and(eq(issue.id, id), eq(issue.projectId, projectId)));
+        if (!row) throw new ProjectAccessError("Issue not found.");
+        const snooze = schema.issueSnooze;
+        const value = { until: until === null ? null : new Date(until), snoozedAt: sql`now()` };
+        const [saved] = await tx.insert(snooze).values({ issueId: id, userId, ...value })
+          .onConflictDoUpdate({ target: [snooze.userId, snooze.issueId], set: value })
+          .returning();
+        return { until: saved!.until?.toISOString() ?? null, snoozedAt: saved!.snoozedAt.toISOString() };
+      });
+    },
+    async unsnooze(userId: string, projectId: string, id: string) {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, projectId);
+        const snooze = schema.issueSnooze;
+        await tx.delete(snooze).where(and(
+          eq(snooze.issueId, id),
+          eq(snooze.userId, userId),
+          sql`exists (select 1 from ${issue} where ${issue.id} = ${id} and ${issue.projectId} = ${projectId})`,
+        ));
       });
     },
     async settings(userId: string, projectId: string): Promise<IssueSettings> {

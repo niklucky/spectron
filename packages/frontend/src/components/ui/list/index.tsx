@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../cn";
 import { Avatar } from "../avatar";
 import { Icon } from "../icon";
@@ -32,6 +32,8 @@ export function IssueRow({
   active = false,
   onClick,
   ariaCurrent,
+  actions,
+  timeIcon,
 }: {
   assignee?: { name: string; image?: string | null | undefined } | null | undefined;
   project: Pick<Project, "name" | "initial" | "logo">;
@@ -47,9 +49,12 @@ export function IssueRow({
   active?: boolean | undefined;
   onClick?: (() => void) | undefined;
   ariaCurrent?: boolean | undefined;
+  /** Hover controls over the time slot, e.g. snooze. Kept outside the row button. */
+  actions?: ReactNode;
+  timeIcon?: ComponentProps<typeof Icon>["name"] | undefined;
 }) {
   const hasUnread = unread > 0 || attention === "unread" || attention === "mention";
-  return (
+  const row = (
     <button
       type="button"
       onClick={onClick}
@@ -86,7 +91,15 @@ export function IssueRow({
             </span>
           )}
           {attention === "unread" && <span className="sr-only">Unread activity</span>}
-          <time className="ml-auto shrink-0" title={timeTitle}>
+          <time
+            className={cn(
+              "ml-auto inline-flex shrink-0 items-center gap-1",
+              // Hide the time only while the action over it is shown.
+              !!actions && "group-hover/row:invisible group-has-[[data-row-actions]:focus-within]/row:invisible group-has-[[aria-expanded=true]]/row:invisible",
+            )}
+            title={timeTitle}
+          >
+            {timeIcon && <Icon name={timeIcon} size={12} />}
             {time}
           </time>
         </span>
@@ -113,5 +126,15 @@ export function IssueRow({
         )}
       </span>
     </button>
+  );
+  if (!actions) return row;
+  return (
+    <div className="group/row relative">
+      {row}
+      {/* Without hover (touch) the row keeps its time; the issue header carries the same action. */}
+      <div data-row-actions className="pointer-events-none absolute top-1.5 right-2 flex items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:hidden">
+        {actions}
+      </div>
+    </div>
   );
 }

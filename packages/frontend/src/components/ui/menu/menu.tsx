@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
@@ -15,6 +16,8 @@ export type MenuItem = {
   icon?: ComponentProps<typeof Icon>["name"] | undefined;
   danger?: boolean | undefined;
   hint?: string | undefined;
+  /** Draws a divider above the item. */
+  separator?: boolean | undefined;
 };
 
 /**
@@ -31,6 +34,8 @@ export function Menu({
   trigger,
   align = "start",
   placement = "auto",
+  active = false,
+  onOpenChange,
 }: {
   label: string;
   icon?: ComponentProps<typeof Icon>["name"] | undefined;
@@ -42,6 +47,9 @@ export function Menu({
   align?: "start" | "end" | undefined;
   /** `top` opens above the trigger; `auto` does so only when there is no room below. */
   placement?: "auto" | "top" | "bottom" | undefined;
+  /** Highlights the default icon trigger, like `IconButton active`. */
+  active?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
@@ -57,8 +65,10 @@ export function Menu({
         ref={triggerRef}
         className={cn(
           !trigger &&
-            "inline-grid size-7 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:not-disabled:bg-surface-3 hover:not-disabled:text-ink disabled:opacity-40",
-          open && !trigger && "bg-surface-3 text-ink",
+            "inline-grid size-7 shrink-0 place-items-center rounded-md transition-colors disabled:opacity-40",
+          !trigger && !active && "text-ink-2 hover:not-disabled:bg-surface-3 hover:not-disabled:text-ink",
+          !trigger && active && "bg-accent-soft text-accent-ink",
+          open && !trigger && !active && "bg-surface-3 text-ink",
           className,
         )}
         aria-label={label}
@@ -68,7 +78,7 @@ export function Menu({
         aria-controls={id}
         onClick={() => {
           const rect = triggerRef.current!.getBoundingClientRect();
-          const height = items.length * 36 + 8;
+          const height = items.length * 36 + items.filter((item) => item.separator).length * 9 + 8;
           const above =
             placement === "top" ||
             (placement === "auto" &&
@@ -109,6 +119,7 @@ export function Menu({
         onToggle={(event) => {
           const shown = event.newState === "open";
           setOpen(shown);
+          onOpenChange?.(shown);
           if (shown)
             ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
         }}
@@ -137,9 +148,10 @@ export function Menu({
         }}
       >
         {items.map((item) => (
+          <Fragment key={item.label}>
+          {item.separator && <div role="separator" className="mx-2.5 my-1 h-px bg-line-soft" />}
           <button
             type="button"
-            key={item.label}
             role="menuitem"
             className={cn(
               "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
@@ -160,9 +172,10 @@ export function Menu({
             )}
             <span className="flex-1 truncate">{item.label}</span>
             {item.hint && (
-              <span className="text-xs text-ink-3">{item.hint}</span>
+              <span className="text-xs text-ink-3 tabular-nums">{item.hint}</span>
             )}
           </button>
+          </Fragment>
         ))}
       </div>
     </>
