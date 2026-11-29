@@ -786,14 +786,6 @@ export function createJiraService(
           ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
           : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
-        // A pair is linked once: a Jira link takes over an equivalent local link.
-        if (values.targetIssueId)
-          await tx.delete(s.issueLink).where(and(
-            eq(s.issueLink.projectId, c.projectId),
-            isNull(s.issueLink.label),
-            sql`least(${s.issueLink.issueId}, ${s.issueLink.targetIssueId}) = least(${values.issueId}::text, ${values.targetIssueId}::text)`,
-            sql`greatest(${s.issueLink.issueId}, ${s.issueLink.targetIssueId}) = greatest(${values.issueId}::text, ${values.targetIssueId}::text)`,
-          ));
         if (!existing)
           [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
         else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))

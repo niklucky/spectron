@@ -65,8 +65,8 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
                 jiraBase={jiraBase}
                 className={row}
                 onSelect={onSelect}
-                removing={removing.has(link.id)}
-                onRemove={editable && !link.fromJira ? () => void remove(link.id) : undefined}
+                removing={!!link.localId && removing.has(link.localId)}
+                onRemove={editable && link.localId ? () => void remove(link.localId!) : undefined}
               />
             </li>
           ))}
@@ -142,9 +142,10 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
 
 /**
  * One row per linked issue. Jira can relate a pair several ways ("blocks",
- * "relates to"): the row lists every label and stays managed in Jira.
+ * "relates to") next to a Spectron link: the row lists every Jira label, and
+ * only the Spectron link (`localId`) can be removed here.
  */
-function groupByIssue(links: IssueLink[]): IssueLink[] {
+function groupByIssue(links: IssueLink[]): (IssueLink & { localId: string | null })[] {
   const groups = new Map<string, IssueLink[]>();
   for (const link of links) {
     const key = link.issueId ?? `jira:${link.external?.key}`;
@@ -153,7 +154,8 @@ function groupByIssue(links: IssueLink[]): IssueLink[] {
   return [...groups.values()].map(group => {
     const labels = [...new Set(group.map(link => link.label).filter((label): label is string => !!label))];
     const fromJira = group.some(link => link.fromJira);
-    return { ...(group.find(link => link.fromJira === fromJira) ?? group[0]!), label: labels.join(" · ") || null, fromJira };
+    const localId = group.find(link => !link.fromJira)?.id ?? null;
+    return { ...group[0]!, label: labels.join(" · ") || null, fromJira, localId };
   });
 }
 

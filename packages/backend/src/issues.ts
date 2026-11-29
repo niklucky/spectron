@@ -504,8 +504,10 @@ export function createIssueService(db: Database) {
         if (found.length !== 2) throw new ProjectAccessError("Issue not found.");
         if (found.some(row => row.deletedAt)) throw new IssueInputError("Restore the issue before linking it.");
         const { issueLink } = schema;
+        // Jira links to the same issue can coexist: they come and go with Jira.
         const [existing] = await tx.select({ id: issueLink.id }).from(issueLink).where(and(
           eq(issueLink.projectId, projectId),
+          isNull(issueLink.label),
           sql`least(${issueLink.issueId}, ${issueLink.targetIssueId}) = least(${id}::text, ${targetId}::text)`,
           sql`greatest(${issueLink.issueId}, ${issueLink.targetIssueId}) = greatest(${id}::text, ${targetId}::text)`,
         ));

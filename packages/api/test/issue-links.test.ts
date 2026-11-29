@@ -118,13 +118,19 @@ test("Issue links: local linking and Jira link import", async (t) => {
     await jira.import("owner", p.id, "100");
     assert.equal((await linksOf(first.id))!.length, 2);
 
-    // A local link made before the Jira link arrives is folded into it.
+    // A Spectron link and a Jira link between the same issues coexist, in either order,
+    // and removing the Jira link keeps the Spectron one.
     const premade = await issues.create("owner", { projectId: p.id, title: "Premade" });
     await db.insert(s.integrationRecord).values({ integrationId: (await jira.get("owner", p.id))!.id, kind: "issue", localId: premade.id, externalId: "101" });
     await issues.link("owner", p.id, first.id, premade.id);
     await jira.import("owner", p.id, "100");
-    assert.deepEqual((await linksOf(first.id))!.filter(l => l.issueId === premade.id).map(l => l.label), ["blocks"]);
+    assert.deepEqual((await linksOf(first.id))!.filter(l => l.issueId === premade.id).map(l => [l.label, l.fromJira]), [["blocks", true], [null, false]]);
     await assert.rejects(issues.link("owner", p.id, premade.id, first.id), /already linked/);
+    const jiraOnly = remote.get("100")!.fields.issuelinks!;
+    remote.get("100")!.fields.issuelinks = jiraOnly.filter(l => l.id !== "9001");
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual((await linksOf(first.id))!.filter(l => l.issueId === premade.id).map(l => [l.label, l.fromJira]), [[null, false]]);
+    remote.get("100")!.fields.issuelinks = jiraOnly;
     await db.delete(s.integrationRecord).where(eq(s.integrationRecord.localId, premade.id));
     await db.delete(s.issueLink);
     await db.delete(s.integrationRecord).where(eq(s.integrationRecord.kind, "link"));
