@@ -4,7 +4,7 @@ import {
   historyChanges as changes,
   normalizeHistoryChanges,
 } from "./history-changes";
-import { and, asc, desc, eq, isNull, inArray, getTableColumns, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, inArray, getTableColumns, or, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
   formatWorklogDuration,
@@ -523,6 +523,9 @@ export function createIssueService(db: Database) {
           .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
           .where(and(eq(issueLink.id, linkId), eq(issueLink.projectId, projectId)));
         if (!row) throw new ProjectAccessError("Link not found.");
+        const ends = await tx.select({ deletedAt: issue.deletedAt }).from(issue)
+          .innerJoin(issueLink, and(eq(issueLink.id, linkId), or(eq(issueLink.issueId, issue.id), eq(issueLink.targetIssueId, issue.id))));
+        if (ends.some(end => end.deletedAt)) throw new IssueInputError("Restore the issue before changing its links.");
         if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
         await tx.delete(issueLink).where(eq(issueLink.id, linkId));
       });

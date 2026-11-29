@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { IssueLink, IssueSettings, IssueSummary } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { IconButton } from "../../ui/button";
@@ -118,7 +118,7 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
     <>
       {label}
       <span className="mono shrink-0 text-xs text-ink-3">{external.key}</span>
-      <span className={cn("truncate", external.done && "text-ink-3 line-through")}>{external.title}</span>
+      <span className={cn("truncate", external.done && "text-ink-3 line-through", !external.title && "text-ink-3")}>{external.title ?? "Jira issue"}</span>
       {external.status && <span className="ml-auto shrink-0 pl-1 text-xs text-ink-3">{external.status}</span>}
     </>
   );
@@ -152,9 +152,12 @@ function IssuePicker({ candidates, disabled, onPick, onClose }: {
     .sort((a, b) => Number(b.key.toLowerCase() === terms) - Number(a.key.toLowerCase() === terms) || b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 8);
   const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
+  // Hand focus back after a failed save so the picker keeps working.
+  useEffect(() => { if (!disabled) input.current?.focus(); }, [disabled]);
   const option = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-ink hover:bg-surface-2 aria-selected:bg-surface-2";
   return (
-    <div className="relative mt-1" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onClose(); }}>
+    // Disabling the focused input while saving blurs it; only a real focus move closes the picker.
+    <div className="relative mt-1" onBlur={event => { if (!disabled && !event.currentTarget.contains(event.relatedTarget)) onClose(); }}>
       <input
         ref={input}
         autoFocus

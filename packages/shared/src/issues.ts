@@ -86,7 +86,8 @@ export function issueSnoozed(
 export type IssueLink = {
   id: string;
   issueId: string | null;
-  external: { key: string; title: string; status: string | null; done: boolean } | null;
+  /** `title` and `status` are only kept for issues in the connected Jira project. */
+  external: { key: string; title: string | null; status: string | null; done: boolean } | null;
   label: string | null;
   fromJira: boolean;
 };

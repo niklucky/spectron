@@ -735,7 +735,9 @@ export function createJiraService(
    * Jira are removed here. Local links are never touched.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
-    const remoteLinks = (Array.isArray(remote.fields.issuelinks) ? remote.fields.issuelinks : [])
+    // Without the field we can't tell removed links from an incomplete response.
+    if (!Array.isArray(remote.fields.issuelinks)) return;
+    const remoteLinks = remote.fields.issuelinks
       .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
     await db.transaction(async (tx) => {
       await api.checkpoint();
@@ -754,21 +756,34 @@ export function createJiraService(
               .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
           : [];
         if (otherLocal?.id === localId) continue;
+        // The connection only authorizes sharing its own project. Issues elsewhere in
+        // Jira keep just their key: opening it in Jira applies Jira's permissions.
+        const inProject = other.key.startsWith(`${c.projectKey}-`);
         const external = otherLocal ? null : {
           key: other.key,
-          title: other.fields?.summary ?? other.key,
-          status: other.fields?.status?.name ?? null,
-          done: other.fields?.status?.statusCategory?.key === "done",
+          title: inProject ? (other.fields?.summary ?? null) : null,
+          status: inProject ? (other.fields?.status?.name ?? null) : null,
+          done: inProject && other.fields?.status?.statusCategory?.key === "done",
         };
         const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
         const [existing] = rec
           ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
           : [];
+        // The row can be gone while its record stays, e.g. after its issue was purged.
+        if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
         // Keep the stored orientation when this issue is already one end of the row.
         const values = existing?.targetIssueId === localId
           ? { issueId: existing.issueId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
           : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
+        // A pair is linked once: a Jira link takes over an equivalent local link.
+        if (values.targetIssueId)
+          await tx.delete(s.issueLink).where(and(
+            eq(s.issueLink.projectId, c.projectId),
+            isNull(s.issueLink.label),
+            sql`least(${s.issueLink.issueId}, ${s.issueLink.targetIssueId}) = least(${values.issueId}::text, ${values.targetIssueId}::text)`,
+            sql`greatest(${s.issueLink.issueId}, ${s.issueLink.targetIssueId}) = greatest(${values.issueId}::text, ${values.targetIssueId}::text)`,
+          ));
         if (!existing)
           [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
         else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))

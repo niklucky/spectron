@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
+import { eq } from "drizzle-orm";
 import { createFileService, createIssueService, createJiraService, createProjectService } from "@spectron/backend";
 import type { JiraIssue, JiraIssueLink } from "../../backend/src/integrations/jira-client";
 
@@ -57,6 +58,9 @@ test("Issue links: local linking and Jira link import", async (t) => {
 
     await assert.rejects(issues.unlink("outsider", p.id, link.id), /not found/i);
     await assert.rejects(issues.unlink("owner", other.id, link.id), /not found/i);
+    await db.update(s.issue).set({ deletedAt: new Date() }).where(eq(s.issue.id, b.id));
+    await assert.rejects(issues.unlink("owner", p.id, link.id), /Restore the issue/);
+    await db.update(s.issue).set({ deletedAt: null }).where(eq(s.issue.id, b.id));
     await issues.unlink("member", p.id, link.id);
     assert.deepEqual(await linksOf(a.id), []);
     assert.deepEqual(await linksOf(b.id), []);
@@ -104,10 +108,27 @@ test("Issue links: local linking and Jira link import", async (t) => {
     const first = await jira.import("owner", p.id, "100");
     assert.deepEqual((await linksOf(first.id))!.map(({ id: _, ...l }) => l), [
       { issueId: null, external: { key: "TEAM-2", title: "Real work", status: "Open", done: false }, label: "blocks", fromJira: true },
-      { issueId: null, external: { key: "OPS-7", title: "Elsewhere", status: "Done", done: true }, label: "relates to", fromJira: true },
+      { issueId: null, external: { key: "OPS-7", title: null, status: null, done: false }, label: "relates to", fromJira: true },
     ]);
+    assert.ok(!JSON.stringify(await db.select().from(s.issueLink)).includes("Elsewhere"), "other Jira projects keep only the key");
     await jira.import("owner", p.id, "100");
     assert.equal((await linksOf(first.id))!.length, 2, "re-importing doesn't duplicate links");
+    // A link row removed behind the sync's back (its record left over) is recreated.
+    await db.delete(s.issueLink).where(eq(s.issueLink.id, (await linksOf(first.id))![0]!.id));
+    await jira.import("owner", p.id, "100");
+    assert.equal((await linksOf(first.id))!.length, 2);
+
+    // A local link made before the Jira link arrives is folded into it.
+    const premade = await issues.create("owner", { projectId: p.id, title: "Premade" });
+    await db.insert(s.integrationRecord).values({ integrationId: (await jira.get("owner", p.id))!.id, kind: "issue", localId: premade.id, externalId: "101" });
+    await issues.link("owner", p.id, first.id, premade.id);
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual((await linksOf(first.id))!.filter(l => l.issueId === premade.id).map(l => l.label), ["blocks"]);
+    await assert.rejects(issues.link("owner", p.id, premade.id, first.id), /already linked/);
+    await db.delete(s.integrationRecord).where(eq(s.integrationRecord.localId, premade.id));
+    await db.delete(s.issueLink);
+    await db.delete(s.integrationRecord).where(eq(s.integrationRecord.kind, "link"));
+    await jira.import("owner", p.id, "100");
 
     const second = await jira.import("owner", p.id, "101");
     const fromFirst = (await linksOf(first.id))!;
@@ -117,6 +138,13 @@ test("Issue links: local linking and Jira link import", async (t) => {
     assert.equal((await db.select().from(s.issueLink)).length, 2, "the external end became the local issue");
 
     await assert.rejects(issues.unlink("owner", p.id, fromSecond[0]!.id), /comes from Jira/);
+
+    // A response without the field says nothing about removals.
+    const withLinks = remote.get("101")!.fields.issuelinks!;
+    delete remote.get("101")!.fields.issuelinks;
+    await jira.import("owner", p.id, "101");
+    assert.equal((await linksOf(second.id))!.length, 1);
+    remote.get("101")!.fields.issuelinks = withLinks;
     const local = await issues.create("owner", { projectId: p.id, title: "Local" });
     await issues.link("owner", p.id, local.id, first.id);
 
