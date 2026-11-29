@@ -21,24 +21,28 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   actions?: IssueLinkActions | undefined;
   onSelect: (id: string, projectId: string) => void;
 }) {
-  const links = (issue.links ?? []).filter(link => {
+  const links = groupByIssue((issue.links ?? []).filter(link => {
     if (!link.issueId) return true;
     const other = issues.find(i => i.id === link.issueId);
     return !!other && !other.deletedAt;
-  });
+  }));
   const editable = !!actions && !issue.deletedAt;
   const [adding, setAdding] = useState(false);
-  const [busy, setBusy] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState("");
   if (!links.length && !editable) return null;
   const jiraBase = settings.jiraBaseUrl?.replace(/\/$/, "");
 
-  async function run(key: string, fn: () => Promise<void>, failure: string) {
-    setBusy(key);
+  async function run(fn: () => Promise<void>, failure: string) {
     setError("");
     try { await fn(); return true; }
     catch (cause) { setError(cause instanceof Error ? cause.message : failure); return false; }
-    finally { setBusy(""); }
+  }
+  async function remove(linkId: string) {
+    setRemoving(previous => new Set(previous).add(linkId));
+    await run(() => actions!.remove(issue.projectId, linkId), "Could not remove link.");
+    setRemoving(previous => { const next = new Set(previous); next.delete(linkId); return next; });
   }
   const linked = new Set(links.map(link => link.issueId).filter(Boolean));
   const candidates = issues.filter(i => i.projectId === issue.projectId && i.id !== issue.id && !i.deletedAt && !linked.has(i.id));
@@ -61,8 +65,8 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
                 jiraBase={jiraBase}
                 className={row}
                 onSelect={onSelect}
-                removing={busy === link.id}
-                onRemove={editable && !link.fromJira ? () => void run(link.id, () => actions!.remove(issue.projectId, link.id), "Could not remove link.") : undefined}
+                removing={removing.has(link.id)}
+                onRemove={editable && !link.fromJira ? () => void remove(link.id) : undefined}
               />
             </li>
           ))}
@@ -71,10 +75,14 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
       {adding && (
         <IssuePicker
           candidates={candidates}
-          disabled={busy === "add"}
+          disabled={saving}
           onClose={() => setAdding(false)}
           onPick={async target => {
-            if (await run("add", () => actions!.add(issue.projectId, issue.id, target.id), "Could not link issue.")) setAdding(false);
+            if (saving) return;
+            setSaving(true);
+            const added = await run(() => actions!.add(issue.projectId, issue.id, target.id), "Could not link issue.");
+            setSaving(false);
+            if (added) setAdding(false);
           }}
         />
       )}
@@ -130,6 +138,23 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
   ) : (
     <div className={cn(className, "py-1")} title="Not imported">{content}</div>
   );
+}
+
+/**
+ * One row per linked issue. Jira can relate a pair several ways ("blocks",
+ * "relates to"): the row lists every label and stays managed in Jira.
+ */
+function groupByIssue(links: IssueLink[]): IssueLink[] {
+  const groups = new Map<string, IssueLink[]>();
+  for (const link of links) {
+    const key = link.issueId ?? `jira:${link.external?.key}`;
+    groups.set(key, [...(groups.get(key) ?? []), link]);
+  }
+  return [...groups.values()].map(group => {
+    const labels = [...new Set(group.map(link => link.label).filter((label): label is string => !!label))];
+    const fromJira = group.some(link => link.fromJira);
+    return { ...(group.find(link => link.fromJira === fromJira) ?? group[0]!), label: labels.join(" · ") || null, fromJira };
+  });
 }
 
 function JiraMark() {

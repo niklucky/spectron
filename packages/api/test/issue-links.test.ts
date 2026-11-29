@@ -153,5 +153,18 @@ test("Issue links: local linking and Jira link import", async (t) => {
     await jira.import("owner", p.id, "101");
     assert.deepEqual(await linksOf(second.id), []);
     assert.deepEqual((await linksOf(first.id))!.map(l => l.external?.key ?? l.issueId), ["OPS-7", local.id]);
+    // An issue imported without its links still picks up links that point at it.
+    remote.get("100")!.fields.issuelinks!.push({ id: "9003", type: blocks, outwardIssue: ref("102", "TEAM-3", "Later") });
+    remote.set("102", issue("102", "TEAM-3", "Later", []));
+    delete remote.get("102")!.fields.issuelinks;
+    await jira.import("owner", p.id, "100");
+    const third = await jira.import("owner", p.id, "102");
+    assert.deepEqual((await linksOf(third.id))!.map(l => [l.issueId, l.label]), [[first.id, "is blocked by"]]);
+
+    // A linked issue moved to another Jira project is no longer its old local copy.
+    remote.get("100")!.fields.issuelinks!.find(l => l.id === "9003")!.outwardIssue = ref("102", "OPS-9", "Moved");
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual(await linksOf(third.id), []);
+    assert.ok((await linksOf(first.id))!.some(l => l.label === "blocks" && JSON.stringify(l.external) === JSON.stringify({ key: "OPS-9", title: null, status: null, done: false })));
   });
 });

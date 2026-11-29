@@ -671,7 +671,7 @@ export const issueSnooze = pgTable(
 );
 
 /** A Jira issue on the far side of an imported link that has no local issue yet. */
-export type IssueLinkTarget = { key: string; title: string | null; status: string | null; done: boolean };
+export type IssueLinkTarget = { id?: string; key: string; title: string | null; status: string | null; done: boolean };
 
 /**
  * A link between two issues. Links read the same from both ends; `label` and

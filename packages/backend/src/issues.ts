@@ -78,7 +78,9 @@ async function projectLinks(tx: Tx, projectId: string): Promise<Map<string, Issu
   const add = (issueId: string, link: IssueLink) => byIssue.set(issueId, [...(byIssue.get(issueId) ?? []), link]);
   for (const { link, record } of rows) {
     const fromJira = !!record;
-    add(link.issueId, { id: link.id, issueId: link.targetIssueId, external: link.externalTarget, label: link.label, fromJira });
+    const target = link.externalTarget;
+    const external = target && { key: target.key, title: target.title, status: target.status, done: target.done };
+    add(link.issueId, { id: link.id, issueId: link.targetIssueId, external, label: link.label, fromJira });
     if (link.targetIssueId)
       add(link.targetIssueId, { id: link.id, issueId: link.issueId, external: null, label: link.targetLabel, fromJira });
   }

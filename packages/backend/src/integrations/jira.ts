@@ -735,13 +735,21 @@ export function createJiraService(
    * Jira are removed here. Local links are never touched.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
-    // Without the field we can't tell removed links from an incomplete response.
-    if (!Array.isArray(remote.fields.issuelinks)) return;
-    const remoteLinks = remote.fields.issuelinks
-      .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
     await db.transaction(async (tx) => {
       await api.checkpoint();
       await issueAccess(tx, userId, c.projectId, true, true);
+      // Links that reached this issue before it was imported now point at it.
+      await tx.update(s.issueLink)
+        .set({ targetIssueId: localId, externalTarget: null })
+        .where(and(
+          eq(s.issueLink.projectId, c.projectId),
+          sql`${s.issueLink.externalTarget}->>'id' = ${remote.id}`,
+          sql`${s.issueLink.issueId} <> ${localId}`,
+        ));
+      // Without the field we can't tell removed links from an incomplete response.
+      if (!Array.isArray(remote.fields.issuelinks)) return;
+      const remoteLinks = remote.fields.issuelinks
+        .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
       const kept = new Set<string>();
       for (const remoteLink of remoteLinks) {
         // This issue reads `outward` ("blocks") when Jira lists the other issue as outward.
@@ -750,16 +758,18 @@ export function createJiraService(
         const name = remoteLink.type?.name || "Related";
         const label = (outward ? remoteLink.type?.outward : remoteLink.type?.inward) || name;
         const otherLabel = (outward ? remoteLink.type?.inward : remoteLink.type?.outward) || name;
-        const otherRecord = await record(tx, c.id, "issue", "externalId", other.id);
+        // The connection only authorizes sharing its own project. Issues elsewhere in
+        // Jira keep just their key: opening it in Jira applies Jira's permissions.
+        // An issue moved out of the project is no longer its old local copy.
+        const inProject = other.key.startsWith(`${c.projectKey}-`);
+        const otherRecord = inProject ? await record(tx, c.id, "issue", "externalId", other.id) : undefined;
         const [otherLocal] = otherRecord
           ? await tx.select({ id: s.issue.id }).from(s.issue)
               .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
           : [];
         if (otherLocal?.id === localId) continue;
-        // The connection only authorizes sharing its own project. Issues elsewhere in
-        // Jira keep just their key: opening it in Jira applies Jira's permissions.
-        const inProject = other.key.startsWith(`${c.projectKey}-`);
         const external = otherLocal ? null : {
+          id: other.id,
           key: other.key,
           title: inProject ? (other.fields?.summary ?? null) : null,
           status: inProject ? (other.fields?.status?.name ?? null) : null,
@@ -772,8 +782,8 @@ export function createJiraService(
         // The row can be gone while its record stays, e.g. after its issue was purged.
         if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
         // Keep the stored orientation when this issue is already one end of the row.
-        const values = existing?.targetIssueId === localId
-          ? { issueId: existing.issueId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
+        const values = existing?.targetIssueId === localId && otherLocal
+          ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
           : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
         // A pair is linked once: a Jira link takes over an equivalent local link.
