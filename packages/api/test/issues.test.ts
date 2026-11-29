@@ -9,6 +9,7 @@ import {
   type IssueSettings,
   type ProjectSummary,
   type IssueHistoryEntry,
+  issueSnoozed,
 } from "@spectron/shared";
 import { createAPI } from "../src/index";
 
@@ -622,6 +623,40 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
     assert.deepEqual((await service.list(owner.id, p.id)).find(row => row.id === another.id)!.tagIds, [tag.id]);
     await assert.rejects(create("Deleted tag", { tagIds: [tag.id] }));
   });
+  await t.test("per-user snooze: until it changes, timed, validation and access", async () => {
+    const row = await create("Waiting for review");
+    const listed = async (actor = owner) =>
+      (await data<IssueSummary[]>(await call("issues.list", actor, { projectId: p.id }))).find((i) => i.id === row.id)!;
+    const snooze = (until: string | null, actor = owner) =>
+      call("issues.snooze", actor, { projectId: p.id, id: row.id, until }, true);
+    assert.equal((await listed()).snooze, null);
+    assert.equal((await snooze(null, outsider)).status, 404);
+    assert.equal((await snooze(new Date(Date.now() - 60_000).toISOString())).status, 400);
+    assert.equal((await snooze(new Date(Date.now() + 400 * 86_400_000).toISOString())).status, 400);
+
+    const untilChange = await data<{ until: string | null; snoozedAt: string }>(await snooze(null));
+    assert.equal(untilChange.until, null);
+    let mine = await listed();
+    assert.deepEqual(mine.snooze, untilChange);
+    assert.equal(issueSnoozed(mine), true);
+    assert.equal((await listed(member)).snooze, null, "snoozes are personal");
+    const changed = await update(mine, { title: "Waiting for review (answered)" }, member);
+    mine = await listed();
+    assert.equal(issueSnoozed(mine), false, "a change wakes an until-change snooze");
+
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const timed = await data<{ until: string | null; snoozedAt: string }>(await snooze(until));
+    assert.equal(timed.until, until);
+    await update(changed, { title: "Still moving" }, member);
+    mine = await listed();
+    assert.equal(issueSnoozed(mine), true, "activity does not wake a timed snooze");
+    assert.equal(issueSnoozed(mine, Date.parse(until) + 1), false);
+
+    await data(await call("issues.unsnooze", owner, { projectId: p.id, id: row.id }, true));
+    assert.equal((await listed()).snooze, null);
+  });
+
+
   await t.test(
     "archive retains readable issues and history but blocks writes",
     async () => {
@@ -668,4 +703,5 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
       );
     },
   );
+
 });

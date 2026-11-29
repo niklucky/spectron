@@ -28,10 +28,13 @@ import { IssueFiles, type IssueFileActions } from "./issue-files";
 import { IssueWorklogs, type WorklogActions } from "./issue-worklogs";
 import { formatWorklogDuration } from "@spectron/shared";
 import type { CommentActions } from "./issue-comments";
+import { SnoozeMenu, type SnoozeActions } from "./snooze";
+import { issueSnoozed } from "@spectron/shared";
 import { commentText, type CommentBody } from "@spectron/shared";
 
 export type IssuePanelActions = {
   markRead?: (projectId: string, id: string, seenThrough: string) => Promise<void>;
+  snooze?: SnoozeActions;
   handoffs?: import('@spectron/shared').LocalHandoffActions;
   runs?: import('@spectron/shared').AgentRunActions;
   gitWorkflow?: import('@spectron/shared').GitWorkflowActions;
@@ -401,6 +404,13 @@ export function IssuePanel({
             </label>
             <span className="mx-1 h-[18px] w-px bg-line max-[900px]:hidden" />
             <Segmented label="Conversation detail" size="sm" value={detail} onChange={setDetail} options={[{ value: "simple", label: "Simple", title: "People and agent summaries" }, { value: "dev", label: "Developer", title: "Requests, checks, branches and logs" }]} />
+            {actions.snooze && !issue.deletedAt && (
+              <SnoozeMenu
+                snooze={issue.snooze && issueSnoozed(issue) ? issue.snooze : null}
+                onSnooze={(until) => void actions.snooze!.snooze(issue.projectId, issue.id, until)}
+                onUnsnooze={() => void actions.snooze!.unsnooze(issue.projectId, issue.id)}
+              />
+            )}
             <IconButton icon="panel" label={drawer ? "Hide issue details" : "Show issue details"} active={drawer} onClick={() => toggleDrawer(!drawer)} />
             <Menu compact label="Issue actions" items={menuItems} align="end" disabled={busy} />
           </div>

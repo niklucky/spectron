@@ -664,6 +664,12 @@ export const appRouter = t.router({
     markRead: authenticated
       .input(issueRef.extend({ seenThrough: z.iso.datetime() }))
       .mutation(({ ctx, input }) => ctx.issues.markRead(ctx.userId, input.projectId, input.id, input.seenThrough)),
+    snooze: authenticated
+      .input(issueRef.extend({ until: z.iso.datetime({ offset: true }).nullable() }))
+      .mutation(({ ctx, input }) => ctx.issues.snooze(ctx.userId, input.projectId, input.id, input.until)),
+    unsnooze: authenticated
+      .input(issueRef)
+      .mutation(({ ctx, input }) => ctx.issues.unsnooze(ctx.userId, input.projectId, input.id)),
     settings: authenticated
       .input(issueScope)
       .query(({ ctx, input }) =>

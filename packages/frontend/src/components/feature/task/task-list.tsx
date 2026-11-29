@@ -7,6 +7,7 @@ import { ListGroup } from "../../ui/list";
 import { cn } from "../../ui/cn";
 import { TaskItem, taskActivityTime } from "./task-item";
 import type { Project, TaskListItem } from "./types";
+import type { SnoozeActions } from "./snooze";
 
 type TaskListProps = {
   loading?: boolean;
@@ -30,6 +31,12 @@ type TaskListProps = {
   onClearFilters: () => void;
   onSelectTask: (id: string, project: string) => void;
   onNewTask: () => void;
+  /** Flow: issues hidden by snooze that match the filters, and the toggle to list them. */
+  snoozedCount?: number | undefined;
+  showSnoozed?: boolean | undefined;
+  onShowSnoozedChange?: ((show: boolean) => void) | undefined;
+  snoozeActions?: SnoozeActions | undefined;
+  now?: number | undefined;
 };
 
 function groupLabel(value: string, now = new Date()): string {
@@ -63,6 +70,11 @@ export function TaskList({
   onClearFilters,
   onSelectTask,
   onNewTask,
+  snoozedCount = 0,
+  showSnoozed = false,
+  onShowSnoozedChange,
+  snoozeActions,
+  now,
 }: TaskListProps) {
   const current = projects.find((p) => p.id === project);
   const projectName = current?.name || "Project";
@@ -121,7 +133,22 @@ export function TaskList({
           projects={isFlow ? projects : projects.filter((p) => p.id === project)}
           settings={settings}
         />
-        <span className="ml-auto text-sm text-ink-3 tabular-nums">{tasks.length}</span>
+        {isFlow && onShowSnoozedChange && (showSnoozed || snoozedCount > 0) && (
+          <button
+            type="button"
+            aria-pressed={showSnoozed}
+            title={showSnoozed ? "Back to Flow" : "Show snoozed issues"}
+            className={cn(
+              "ml-auto inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink",
+              showSnoozed ? "font-medium text-accent-ink" : "text-ink-3",
+            )}
+            onClick={() => onShowSnoozedChange(!showSnoozed)}
+          >
+            <Icon name="clock" size={13} />
+            {showSnoozed ? "Snoozed" : `${snoozedCount} snoozed`}
+          </button>
+        )}
+        <span className={cn("text-sm text-ink-3 tabular-nums", !(isFlow && onShowSnoozedChange && (showSnoozed || snoozedCount > 0)) && "ml-auto")}>{tasks.length}</span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         {loading && (
@@ -150,6 +177,8 @@ export function TaskList({
                 project={projects.find((p) => p.id === item.project)!}
                 selectedId={selectedId}
                 onSelect={onSelectTask}
+                now={now}
+                snoozeActions={isFlow ? snoozeActions : undefined}
               />
             </div>
           );

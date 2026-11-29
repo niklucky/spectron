@@ -57,8 +57,30 @@ export function issueAttention({ activityAt, seenThrough, mentionedAt }: IssueRe
   return "read";
 }
 
+/** `until: null` keeps the issue snoozed until it changes after `snoozedAt`. */
+export type IssueSnooze = { until: string | null; snoozedAt: string };
+export const ISSUE_SNOOZE_MAX_DAYS = 366;
+
+/**
+ * Whether a snooze still hides the issue from Flow. A timed snooze ends at
+ * `until`; either kind ends early when someone mentions the user, and an
+ * "until it changes" snooze ends on any newer activity.
+ */
+export function issueSnoozed(
+  { snooze, readState }: { snooze?: IssueSnooze | null | undefined; readState?: IssueReadState | undefined },
+  now: Date | number = Date.now(),
+): boolean {
+  if (!snooze) return false;
+  const time = typeof now === "number" ? now : now.getTime();
+  if (snooze.until && Date.parse(snooze.until) <= time) return false;
+  if (readState?.mentionedAt && Date.parse(readState.mentionedAt) > Date.parse(snooze.snoozedAt)) return false;
+  if (!snooze.until && readState && Date.parse(readState.activityAt) > Date.parse(snooze.snoozedAt)) return false;
+  return true;
+}
+
 export type IssueSummary = {
   readState?: IssueReadState;
+  snooze?: IssueSnooze | null;
   issueTypeId?: string | null;
   tagIds?: string[];
   author?: { name: string; image: string | null } | null;

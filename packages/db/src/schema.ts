@@ -655,6 +655,21 @@ export const issueReadReceipt = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.issueId] })],
 );
 
+/**
+ * Per-user snooze: hides an issue from the user's Flow. `until` null means
+ * "until the issue changes": activity after `snoozedAt` wakes it.
+ */
+export const issueSnooze = pgTable(
+  "issue_snoozes",
+  {
+    issueId: text("issue_id").notNull().references(() => issue.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    until: timestamp("until", { withTimezone: true }),
+    snoozedAt: timestamp("snoozed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.issueId] })],
+);
+
 export const issueHistory = pgTable(
   "issue_history",
   {

@@ -496,11 +496,13 @@ function Workspace({
       history: (projectId: string, id: string, offset: number) =>
         trpc.issues.history.query({ projectId, id, offset }),
       markRead: workspace.markRead,
+      snooze: workspace.snoozeActions,
       save: workspace.saveIssue,
       setDeleted: workspace.setDeleted,
     }),
     [
       workspace.markRead,
+      workspace.snoozeActions,
       workspace.saveIssue,
       workspace.setDeleted,
       workspace.refresh,
@@ -555,6 +557,11 @@ function Workspace({
         onClearFilters={clearFilters}
         onSelectTask={workspace.selectTask}
         onNewTask={workspace.startNewIssue}
+        snoozedCount={workspace.snoozedCount}
+        showSnoozed={workspace.showSnoozed}
+        onShowSnoozedChange={workspace.setShowSnoozed}
+        snoozeActions={workspace.snoozeActions}
+        now={workspace.snoozeClock}
       />
       {workspace.creatingIssue ? (
         <NewIssueChat

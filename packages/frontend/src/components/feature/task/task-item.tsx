@@ -1,5 +1,6 @@
 import { formatDateTime } from "../../../lib/date-format";
-import { issueAttention, messagePlainText } from "@spectron/shared";
+import { issueAttention, issueSnoozed, messagePlainText } from "@spectron/shared";
+import { SnoozeMenu, snoozeShortLabel, snoozeUntilLabel, type SnoozeActions } from "./snooze";
 import { Avatar } from "../../ui/avatar";
 import { IssueRow } from "../../ui/list";
 import type { Project, TaskListItem } from "./types";
@@ -31,13 +32,19 @@ export function TaskItem({
   project,
   selectedId,
   onSelect,
+  now = Date.now(),
+  snoozeActions,
 }: {
   item: TaskListItem;
   project: Project;
   isFlow?: boolean;
   selectedId: string;
   onSelect: (id: string, project: string) => void;
+  now?: number | undefined;
+  /** Shows the hover snooze control (Flow only). */
+  snoozeActions?: SnoozeActions | undefined;
 }) {
+  const snooze = item.snooze && issueSnoozed(item, now) ? item.snooze : null;
   const activity = item.lastActivity;
   const updatedAt = taskActivityTime(item);
   const description = item.description.trim()
@@ -60,8 +67,17 @@ export function TaskItem({
       statusTrigger={item.statusTrigger}
       statusColor={item.stateColor}
       issueKey={item.deletedAt ? `${item.key} · deleted` : item.key}
-      time={formatIssueDate(updatedAt)}
-      timeTitle={formatDateTime(updatedAt)}
+      time={snooze ? snoozeShortLabel(snooze, new Date(now)) : formatIssueDate(updatedAt)}
+      timeTitle={snooze ? `Snoozed ${snoozeUntilLabel(snooze.until, new Date(now))}` : formatDateTime(updatedAt)}
+      timeIcon={snooze ? "clock" : undefined}
+      actions={snoozeActions && !item.deletedAt ? (
+        <SnoozeMenu
+          snooze={snooze}
+          className={snooze ? undefined : "bg-surface hairline"}
+          onSnooze={(until) => void snoozeActions.snooze(item.projectId, item.id, until)}
+          onUnsnooze={() => void snoozeActions.unsnooze(item.projectId, item.id)}
+        />
+      ) : undefined}
       title={item.title}
       preview={preview}
       attention={isFlow && item.readState ? issueAttention(item.readState) : undefined}
