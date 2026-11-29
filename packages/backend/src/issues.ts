@@ -65,29 +65,78 @@ export async function seedIssueSettings(tx: Tx, projectId: string) {
     })),
   );
 }
-/** Every issue's links in the project, as seen from each end. */
-async function projectLinks(tx: Tx, projectId: string): Promise<Map<string, IssueLink[]>> {
+/**
+ * Every issue's links in the project, as seen from each end. The other end can
+ * be in another project: links into projects the user isn't a member of are
+ * left out, except Jira links, which show only the other issue's Jira key.
+ */
+async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<Map<string, IssueLink[]>> {
   const { issueLink, integrationRecord } = schema;
   const rows = await tx
     .select({ link: issueLink, record: integrationRecord.id })
     .from(issueLink)
     .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
-    .where(eq(issueLink.projectId, projectId))
+    .where(or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId)))
     .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
+  const ends = [...new Set(rows.flatMap(({ link }) => [link.issueId, link.targetIssueId].filter((id): id is string => !!id)))];
+  const others = new Map((ends.length ? await tx
+    .select({
+      id: issue.id, projectId: issue.projectId, number: issue.number, title: issue.title,
+      externalKey: issue.externalKey, deletedAt: issue.deletedAt, projectKey: project.key,
+      stateName: issueState.name, trigger: issueState.trigger, color: issueState.color,
+    })
+    .from(issue)
+    .innerJoin(project, eq(project.id, issue.projectId))
+    .leftJoin(issueState, and(eq(issueState.projectId, issue.projectId), eq(issueState.id, issue.stateId)))
+    .where(inArray(issue.id, ends)) : []).map(row => [row.id, row]));
+  const memberOf = new Set((await tx.select({ projectId: projectMember.projectId }).from(projectMember)
+    .where(eq(projectMember.userId, userId))).map(row => row.projectId));
   const byIssue = new Map<string, IssueLink[]>();
   const add = (issueId: string, link: IssueLink) => byIssue.set(issueId, [...(byIssue.get(issueId) ?? []), link]);
+  // `issueId` is seen from `fromId`, an issue of this project.
+  const local = (id: string, fromId: string, otherId: string, label: string | null, fromJira: boolean) => {
+    const other = others.get(otherId);
+    if (!other || other.deletedAt) return;
+    if (other.projectId === projectId || memberOf.has(other.projectId)) {
+      const state = other.stateName ? { name: other.stateName, trigger: other.trigger!, color: other.color } : null;
+      const linked = { projectId: other.projectId, key: `${other.projectKey}-${other.number}`, title: other.title, state };
+      add(fromId, { id, issueId: other.id, issue: linked, external: null, label, fromJira });
+    } else if (fromJira && other.externalKey) {
+      add(fromId, { id, issueId: null, issue: null, external: { key: other.externalKey, title: null, status: null, done: false }, label, fromJira });
+    }
+  };
   for (const { link, record } of rows) {
     const fromJira = !!record;
-    const target = link.externalTarget;
-    const external = target && { key: target.key, title: target.title, status: target.status, done: target.done };
-    add(link.issueId, { id: link.id, issueId: link.targetIssueId, external, label: link.label, fromJira });
-    if (link.targetIssueId)
-      add(link.targetIssueId, { id: link.id, issueId: link.issueId, external: null, label: link.targetLabel, fromJira });
+    if (link.projectId === projectId) {
+      const target = link.externalTarget;
+      if (target)
+        add(link.issueId, { id: link.id, issueId: null, issue: null, external: { key: target.key, title: target.title, status: target.status, done: target.done }, label: link.label, fromJira });
+      else local(link.id, link.issueId, link.targetIssueId!, link.label, fromJira);
+    }
+    if (link.targetIssueId && link.targetProjectId === projectId)
+      local(link.id, link.targetIssueId, link.issueId, link.targetLabel, fromJira);
   }
   // Jira links group by their wording; local links follow in the order they were made.
   for (const list of byIssue.values())
     list.sort((a, b) => Number(!a.fromJira) - Number(!b.fromJira) || (a.label ?? "").localeCompare(b.label ?? ""));
   return byIssue;
+}
+/**
+ * Changing a link needs write access to the issue's project and read access to
+ * the other end's. Projects lock in id order so links made from both sides at
+ * once can't deadlock. Both projects must be active: a link shows on both ends.
+ */
+async function linkAccess(tx: Tx, userId: string, projectId: string, otherProjectId: string, missing: string) {
+  if (otherProjectId === projectId) return issueAccess(tx, userId, projectId, true);
+  // The other project's issues read as missing to non-members.
+  const readOther = () => issueAccess(tx, userId, otherProjectId).catch((error: unknown) => {
+    throw error instanceof ProjectAccessError ? new ProjectAccessError(missing) : error;
+  });
+  const other = otherProjectId < projectId ? await readOther() : undefined;
+  const own = await issueAccess(tx, userId, projectId, true);
+  const target = other ?? await readOther();
+  if (target.state !== "active") throw new IssueInputError("Archived projects are read-only.");
+  return own;
 }
 const summary = (
   row: typeof issue.$inferSelect,
@@ -433,7 +482,7 @@ export function createIssueService(db: Database) {
           .innerJoin(schema.projectIntegration, eq(schema.projectIntegration.id, schema.integrationEntity.integrationId))
           .where(and(eq(schema.projectIntegration.projectId, projectId), eq(schema.integrationEntity.entityType, "issue")));
         const trackerKeys = new Map(trackerLinks.map(link => [link.localId, link.key]));
-        const issueLinks = await projectLinks(tx, projectId);
+        const issueLinks = await projectLinks(tx, userId, projectId);
         return rows.map(({ seenThrough, snoozeUntil, snoozedAt, ...row }) => {
           const lastActivity = activity.get(row.id) ?? null;
           const mention = mentionedAt.get(row.id) ?? null;
@@ -494,38 +543,52 @@ export function createIssueService(db: Database) {
         return { until: saved!.until?.toISOString() ?? null, snoozedAt: saved!.snoozedAt.toISOString() };
       });
     },
-    /** Links two issues of the project. Links have no type: they read as "Related" from both sides. */
+    /**
+     * Links an issue of the project to another issue, in this project or any
+     * other the user can read. Links have no type: they read as "Related" from both sides.
+     */
     async link(userId: string, projectId: string, id: string, targetId: string): Promise<IssueLink> {
       if (id === targetId) throw new IssueInputError("An issue can't link to itself.");
       return db.transaction(async (tx) => {
-        await issueAccess(tx, userId, projectId, true);
-        const found = await tx.select({ id: issue.id, deletedAt: issue.deletedAt }).from(issue)
-          .where(and(eq(issue.projectId, projectId), inArray(issue.id, [id, targetId])));
+        const [located] = await tx.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, targetId));
+        // A target the user can't read reads as missing, like any other issue.
+        const targetProjectId = located?.projectId ?? projectId;
+        await linkAccess(tx, userId, projectId, targetProjectId, "Issue not found.");
+        const found = await tx.select({ id: issue.id, deletedAt: issue.deletedAt }).from(issue).where(or(
+          and(eq(issue.projectId, projectId), eq(issue.id, id)),
+          and(eq(issue.projectId, targetProjectId), eq(issue.id, targetId)),
+        ));
         if (found.length !== 2) throw new ProjectAccessError("Issue not found.");
         if (found.some(row => row.deletedAt)) throw new IssueInputError("Restore the issue before linking it.");
         const { issueLink } = schema;
         // Jira links to the same issue can coexist: they come and go with Jira.
         const [existing] = await tx.select({ id: issueLink.id }).from(issueLink).where(and(
-          eq(issueLink.projectId, projectId),
           isNull(issueLink.label),
           sql`least(${issueLink.issueId}, ${issueLink.targetIssueId}) = least(${id}::text, ${targetId}::text)`,
           sql`greatest(${issueLink.issueId}, ${issueLink.targetIssueId}) = greatest(${id}::text, ${targetId}::text)`,
         ));
         if (existing) throw new IssueInputError("These issues are already linked.");
         const [row] = await tx.insert(issueLink)
-          .values({ projectId, issueId: id, targetIssueId: targetId, createdBy: userId })
+          .values({ projectId, issueId: id, targetProjectId, targetIssueId: targetId, createdBy: userId })
           .returning();
-        return { id: row!.id, issueId: targetId, external: null, label: null, fromJira: false };
+        const linked = (await projectLinks(tx, userId, projectId)).get(id)?.find(link => link.id === row!.id);
+        return linked ?? { id: row!.id, issueId: targetId, issue: null, external: null, label: null, fromJira: false };
       });
     },
-    /** Removes a local link. Links imported from Jira change only in Jira. */
+    /**
+     * Removes a local link seen from an issue of the project. Its other end can
+     * be in another project the user can read. Links imported from Jira change only in Jira.
+     */
     async unlink(userId: string, projectId: string, linkId: string) {
       return db.transaction(async (tx) => {
-        await issueAccess(tx, userId, projectId, true);
         const { issueLink, integrationRecord } = schema;
+        const [located] = await tx.select({ projectId: issueLink.projectId, targetProjectId: issueLink.targetProjectId }).from(issueLink)
+          .where(and(eq(issueLink.id, linkId), or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId))));
+        const otherProjectId = located?.projectId === projectId ? located.targetProjectId ?? projectId : located?.projectId ?? projectId;
+        await linkAccess(tx, userId, projectId, otherProjectId, "Link not found.");
         const [row] = await tx.select({ id: issueLink.id, record: integrationRecord.id }).from(issueLink)
           .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
-          .where(and(eq(issueLink.id, linkId), eq(issueLink.projectId, projectId)));
+          .where(and(eq(issueLink.id, linkId), or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId))));
         if (!row) throw new ProjectAccessError("Link not found.");
         const ends = await tx.select({ deletedAt: issue.deletedAt }).from(issue)
           .innerJoin(issueLink, and(eq(issueLink.id, linkId), or(eq(issueLink.issueId, issue.id), eq(issueLink.targetIssueId, issue.id))));

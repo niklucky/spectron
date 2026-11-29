@@ -731,18 +731,23 @@ export function createJiraService(
   /**
    * Mirrors the issue's Jira links. Jira's link type stays as a read-only label
    * from each side. A link to an issue that isn't imported keeps its Jira key
-   * and becomes a local link when that issue is imported. Links removed in
-   * Jira are removed here. Local links are never touched.
+   * and becomes a local link when that issue is imported, here or in another
+   * project connected to the same Jira site. Links removed in Jira are removed
+   * here. Local links are never touched.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
     await db.transaction(async (tx) => {
       await api.checkpoint();
       await issueAccess(tx, userId, c.projectId, true, true);
+      // Projects connected to the same Jira site share its issue ids.
+      const site = await tx.select({ id: s.jiraIntegration.id, projectId: s.jiraIntegration.projectId, projectKey: s.jiraIntegration.projectKey })
+        .from(s.jiraIntegration).where(eq(s.jiraIntegration.baseUrl, c.baseUrl));
+      const siblings = site.filter(other => other.id !== c.id);
       // Links that reached this issue before it was imported now point at it.
       await tx.update(s.issueLink)
-        .set({ targetIssueId: localId, externalTarget: null })
+        .set({ targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null })
         .where(and(
-          eq(s.issueLink.projectId, c.projectId),
+          inArray(s.issueLink.projectId, site.map(other => other.projectId)),
           sql`${s.issueLink.externalTarget}->>'id' = ${remote.id}`,
           sql`${s.issueLink.issueId} <> ${localId}`,
         ));
@@ -760,14 +765,29 @@ export function createJiraService(
         const otherLabel = (outward ? remoteLink.type?.inward : remoteLink.type?.outward) || name;
         // The connection only authorizes sharing its own project. Issues elsewhere in
         // Jira keep just their key: opening it in Jira applies Jira's permissions.
+        // An issue imported by another project's connection links to that local
+        // copy, which only that project's members see in full.
         // An issue moved out of the project is no longer its old local copy.
         const inProject = other.key.startsWith(`${c.projectKey}-`);
-        const otherRecord = inProject ? await record(tx, c.id, "issue", "externalId", other.id) : undefined;
+        const owner = inProject ? c : siblings.find(sibling => other.key.startsWith(`${sibling.projectKey}-`));
+        const otherRecord = owner ? await record(tx, owner.id, "issue", "externalId", other.id) : undefined;
         const [otherLocal] = otherRecord
-          ? await tx.select({ id: s.issue.id }).from(s.issue)
-              .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
+          ? await tx.select({ id: s.issue.id, projectId: s.issue.projectId }).from(s.issue)
+              .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, owner!.projectId)))
           : [];
         if (otherLocal?.id === localId) continue;
+        const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+        // The other project's connection already mirrors this link between the two local issues.
+        if (!rec && otherLocal && owner !== c) {
+          const [mirrored] = await tx.select({ id: s.issueLink.id }).from(s.issueLink)
+            .innerJoin(s.integrationRecord, and(
+              eq(s.integrationRecord.integrationId, owner!.id),
+              eq(s.integrationRecord.kind, "link"),
+              eq(s.integrationRecord.externalId, remoteLink.id),
+              eq(s.integrationRecord.localId, s.issueLink.id),
+            ));
+          if (mirrored) continue;
+        }
         const external = otherLocal ? null : {
           id: other.id,
           key: other.key,
@@ -775,20 +795,22 @@ export function createJiraService(
           status: inProject ? (other.fields?.status?.name ?? null) : null,
           done: inProject && other.fields?.status?.statusCategory?.key === "done",
         };
-        const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
         const [existing] = rec
-          ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
+          ? await tx.select().from(s.issueLink).where(and(
+              eq(s.issueLink.id, rec.localId),
+              or(eq(s.issueLink.projectId, c.projectId), eq(s.issueLink.targetProjectId, c.projectId)),
+            ))
           : [];
         // The row can be gone while its record stays, e.g. after its issue was purged.
         if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
         // Keep the stored orientation when this issue is already one end of the row.
         const values = existing?.targetIssueId === localId && otherLocal
-          ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
-          : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
+          ? { projectId: otherLocal.projectId, issueId: otherLocal.id, targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
+          : { projectId: c.projectId, issueId: localId, targetProjectId: otherLocal?.projectId ?? null, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
         let id = existing?.id;
         if (!existing)
-          [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
-        else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
+          [{ id }] = (await tx.insert(s.issueLink).values({ createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
+        else if (stable({ ...values }) !== stable({ projectId: existing.projectId, issueId: existing.issueId, targetProjectId: existing.targetProjectId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
           await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
         await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
         kept.add(id!);
@@ -800,10 +822,7 @@ export function createJiraService(
           eq(s.integrationRecord.kind, "link"),
           eq(s.integrationRecord.localId, s.issueLink.id),
         ))
-        .where(and(
-          eq(s.issueLink.projectId, c.projectId),
-          or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)),
-        ));
+        .where(or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)));
       const removed = stale.map(row => row.id).filter(id => !kept.has(id));
       if (removed.length) {
         await tx.delete(s.integrationRecord).where(and(
