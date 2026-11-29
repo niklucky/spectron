@@ -32,10 +32,13 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 | GET | `/projects/{project}` | Statuses, priorities, types, tags, custom fields, members |
 | GET | `/issues` | Search issues (filters below) |
 | POST | `/issues` | Create an issue |
-| GET | `/issues/{issue}` | Issue with description, tags and custom fields |
+| GET | `/issues/{issue}` | Issue with description, tags, custom fields and links |
 | PATCH | `/issues/{issue}` | Update fields, including status |
 | GET | `/issues/{issue}/comments` | Top-level comments, or replies with `?parentId=` |
 | POST | `/issues/{issue}/comments` | Comment, with mentions and attachments |
+| GET | `/issues/{issue}/links` | Linked issues |
+| POST | `/issues/{issue}/links` | Link another issue: `{ "target": "SP-13" }` |
+| DELETE | `/issues/{issue}/links/{other}` | Remove the link to `{other}` (its key) |
 | GET | `/issues/{issue}/attachments` | Files attached to the issue |
 | POST | `/issues/{issue}/attachments?filename=…` | Upload the request body and attach it |
 | POST | `/issues/{issue}/attachments` | Attach an uploaded file: `{ "fileId": "…" }` |
@@ -108,7 +111,7 @@ Response shape (abridged):
 }
 ```
 
-`GET /issues/{issue}` also returns `description`, `tags` (names) and `fields` (custom fields by name).
+`GET /issues/{issue}` also returns `description`, `tags` (names), `fields` (custom fields by name) and `links` (below). Search results leave these out; read the issue for them.
 
 Imported people who have not joined Spectron yet appear with their external id and `"email": null`.
 
@@ -120,6 +123,34 @@ POST /issues/SP-12/comments
 ```
 
 Write `<@email>` or `<@member-id>` to mention a project member. Mentioned people see the issue as a mention in Flow. Responses return mentions as `<@member-id>`, plus a `mentions` list with names. Set `parentId` to reply in a thread.
+
+### Links
+
+```json
+POST /issues/SP-12/links
+{ "target": "SP-13" }
+```
+
+Links connect two issues of the same project and read from both ends. Links made in Spectron have no type: they are "related" from both sides. Links imported from Jira keep Jira's wording for each side (`SP-12` "blocks" `SP-13`, which "is blocked by" `SP-12`) and can only be changed in Jira. Linking issues that are already linked, an issue to itself, an issue in another project or a deleted issue returns `422`.
+
+Each link, as seen from the issue you read:
+
+```json
+{
+  "id": "…",
+  "issue": { "id": "…", "key": "SP-13", "title": "…", "status": { "id": "…", "name": "Todo", "category": "opened" }, "url": "…" },
+  "jira": null,
+  "label": null,
+  "fromJira": false
+}
+```
+
+- `issue` is the other Spectron issue. Links to deleted issues are left out.
+- `jira` replaces `issue` when the other end is a Jira issue that isn't imported: `{ "key": "OLD-9", "title": "…", "status": "To Do", "done": false }`. `title` and `status` are only known for issues in the connected Jira project.
+- `label` is Jira's wording from this side, such as `"blocks"`, or `null` for links made in Spectron.
+- `fromJira` links can't be removed here.
+
+`DELETE /issues/SP-12/links/SP-13` removes the link between the two issues, whichever side made it, and returns the issue's remaining `{ "links": [...] }`. For a Jira issue that isn't imported, use its Jira key. If two issues are linked both in Spectron and in Jira, only the Spectron link is removed. Two issues that aren't linked return `404`, and links from Jira return `422`.
 
 ### Files
 
@@ -158,5 +189,5 @@ curl -X POST "${auth[@]}" -H 'content-type: application/json' \
 
 ## Behaviour notes
 
-- Writes go through the same services as the app. History, validation, read state and Jira/Tracker export all behave as if you had made the edit in the UI. History is attributed to the token's owner.
+- Writes go through the same services as the app, including links. History, validation, read state and Jira/Tracker export all behave as if you had made the edit in the UI. History is attributed to the token's owner.
 - Status changes are plain field updates. Spectron does not restrict which status can follow which.

@@ -117,13 +117,16 @@ The URL and token are saved to `~/.config/spectron/config.json`, readable only b
 | `project list` | Projects you belong to |
 | `project view SP` | Statuses, priorities, types, tags, custom fields and members |
 | `issue list` | Search with filters and sorting |
-| `issue view SP-12 [--comments]` | Fields, description, optionally comments |
+| `issue view SP-12 [--comments]` | Fields, links, description, optionally comments |
 | `issue create -p SP -t "Title" …` | Create an issue |
 | `issue edit SP-12 …` | Change fields |
 | `issue status SP-12 In review` | Move to another status |
 | `issue assign SP-12 me` | Assign (`me`, email, member id, or `none`) |
 | `issue comment SP-12 "text"` | Comment, mention, reply, attach files |
 | `issue comments SP-12` | Comments, oldest first (`--replies-to <id>` for a thread) |
+| `issue links SP-12` | Linked issues |
+| `issue link SP-12 SP-13` | Link two issues of a project |
+| `issue unlink SP-12 SP-13` | Remove the link between two issues |
 | `issue attach SP-12 file…` | Upload and attach files |
 | `issue attachments SP-12` | List attached files |
 | `file upload SP file…` | Upload without attaching |
@@ -167,6 +170,16 @@ spectron issue comment SP-12 --reply-to <comment-id> "Fixed in abc123"
 ```
 
 Write `<@email>` or `<@member-id>` to mention a project member. Text output shows mentions as `@Name`; `--json` returns `<@member-id>` plus a `mentions` list.
+
+### Links
+
+```sh
+spectron issue link SP-12 SP-13
+spectron issue links SP-12
+spectron issue unlink SP-12 SP-13
+```
+
+Links made in Spectron show as `related`. Links imported from Jira show Jira's wording, such as `blocks (Jira)`, and can only be removed in Jira. A linked Jira issue that isn't imported shows its Jira key; `unlink` takes that key too. `--json` returns the API's link objects (see [api.md](api.md#links)).
 
 ### Raw API
 

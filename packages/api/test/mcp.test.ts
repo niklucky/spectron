@@ -372,11 +372,13 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
       "create_issue",
       "get_issue",
       "get_project",
+      "link_issues",
       "list_attachments",
       "list_comments",
       "list_projects",
       "read_file",
       "search_issues",
+      "unlink_issues",
       "update_issue",
       "upload_file",
       "whoami",
@@ -460,6 +462,21 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
   assert.deepEqual(comment.attachments.map((a: { filename: string }) => a.filename), ["log.txt"]);
   const comments = await ok(access, "list_comments", { issue: "SP-1" });
   assert.deepEqual(comments.comments.map((c: { id: string }) => c.id), [comment.id]);
+  // Links by issue key, through the issue service's rules.
+  const tools = listed.message!.result.tools as { name: string; annotations: any }[];
+  assert.equal(tools.find((t) => t.name === "unlink_issues")!.annotations.destructiveHint, true);
+  await ok(access, "create_issue", { project: "SP", title: "Write the MCP docs" });
+  const link = await ok(access, "link_issues", { issue: "sp-1", target: "SP-2" });
+  assert.equal(link.issue.key, "SP-2");
+  assert.equal(link.issue.title, "Write the MCP docs");
+  assert.deepEqual([link.label, link.jira, link.fromJira], [null, null, false]);
+  const linked = await ok(access, "get_issue", { issue: "SP-2" });
+  assert.deepEqual(linked.links.map((l: { issue: { key: string } }) => l.issue.key), ["SP-1"]);
+  assert.match((await tool(access, "link_issues", { issue: "SP-2", target: "SP-1" }) as { error: string }).error, /^invalid_input: These issues are already linked/);
+  assert.match((await tool(access, "link_issues", { issue: "SP-1", target: "SP-404" }) as { error: string }).error, /^not_found:/);
+  assert.match((await tool(access, "unlink_issues", { issue: "SP-1", target: "SP-404" }) as { error: string }).error, /^not_found:/);
+  assert.deepEqual((await ok(access, "unlink_issues", { issue: "SP-2", target: "sp-1" })).links, []);
+  assert.match((await tool(access, "unlink_issues", { issue: "SP-1", target: "SP-2" }) as { error: string }).error, /^not_found: SP-1 and SP-2 aren't linked/);
   const history = await pool.query("SELECT actor_user_id FROM issue_history WHERE issue_id = $1", [created.id]);
   assert.ok(history.rows.every((row) => row.actor_user_id === owner.id));
 

@@ -24,6 +24,13 @@ type Issue = {
   updatedAt: string;
   url: string;
 };
+type Link = {
+  id: string;
+  issue: { id: string; key: string; title: string; status: { name: string; category: string }; url: string } | null;
+  jira: { key: string; title: string | null; status: string | null; done: boolean } | null;
+  label: string | null;
+  fromJira: boolean;
+};
 type Comment = {
   id: string;
   body: string;
@@ -383,6 +390,78 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   );
   assert.deepEqual(repeated.mentions.map((m) => m.id).sort(), [member.id, owner.id].sort());
 
+  // Links: made and removed by issue keys, read from both ends.
+  const linksOf = async (ref: string, as = token) =>
+    (await ok<{ links: Link[] }>(await call("GET", `/issues/${ref}/links`, as))).links;
+  assert.deepEqual(await linksOf("SP-1"), []);
+  const link = await ok<Link>(await call("POST", "/issues/sp-1/links", memberToken, { target: "sp-2" }), 201);
+  assert.deepEqual(link, {
+    id: link.id,
+    issue: {
+      id: second.id,
+      key: "SP-2",
+      title: "Write docs",
+      status: { id: second.status.id, name: "In progress", category: "in_progress" },
+      url: `${origin}/#project/${p.id}/issues/${second.id}`,
+    },
+    jira: null,
+    label: null,
+    fromJira: false,
+  });
+  const linkedBack = await ok<Issue & { links: Link[] }>(await call("GET", "/issues/SP-2", token));
+  assert.deepEqual(linkedBack.links.map((l) => [l.id, l.issue?.key, l.issue?.status.name]), [[link.id, "SP-1", "Done"]]);
+  // Search results stay summaries; links come with the single issue.
+  assert.equal("links" in (await search("project=SP&q=docs")).issues[0]!, false);
+  // The issue service's rules apply unchanged.
+  assert.match((await error(await call("POST", "/issues/SP-2/links", token, { target: "SP-1" }), 422)).message, /already linked/);
+  assert.match((await error(await call("POST", "/issues/SP-1/links", token, { target: first.id }), 422)).message, /itself/);
+  assert.match((await error(await call("POST", "/issues/SP-1/links", token, { target: "OT-1" }), 422)).message, /OT-1 is in another project/);
+  assert.match((await error(await call("POST", "/issues/SP-1/links", token, { target: doomed.key }), 422)).message, /Restore/);
+  await error(await call("POST", "/issues/SP-1/links", token, { target: "SP-99" }), 404);
+  await error(await call("POST", "/issues/SP-1/links", outsiderToken, { target: "SP-2" }), 404);
+  await error(await call("GET", "/issues/SP-1/links", outsiderToken), 404);
+  await error(await call("POST", "/issues/SP-1/links", token, {}), 400);
+  await error(await call("POST", "/issues/SP-1/links", token, { target: "SP-2", type: "blocks" }), 400);
+  // Jira links: read-only, with Jira's wording from each side; deleted ends are hidden.
+  await pool.query(
+    "INSERT INTO jira_integrations (id, project_id, base_url, project_key, email, encrypted_token, issue_type_id) VALUES ('jira_links_fixture_01', $1, 'https://jira.example.test', 'OLD', 'bot@example.test', 'x', '1')",
+    [p.id],
+  );
+  await pool.query(
+    `INSERT INTO issue_links (id, project_id, issue_id, target_issue_id, external_target, label, target_label) VALUES
+       ('linkFixtureBlocks0001', $1, $2, $3, NULL, 'blocks', 'is blocked by'),
+       ('linkFixtureExternal01', $1, $3, NULL, '{"key":"OLD-9","title":"Legacy import","status":"To Do","done":false}', 'relates to', NULL),
+       ('linkFixtureDeleted001', $1, $3, $4, NULL, NULL, NULL)`,
+    [p.id, third.id, first.id, doomed.id],
+  );
+  await pool.query(
+    `INSERT INTO integration_records (id, integration_id, kind, local_id, external_id) VALUES
+       ('recFixtureBlocks00001', 'jira_links_fixture_01', 'link', 'linkFixtureBlocks0001', '10001'),
+       ('recFixtureExternal001', 'jira_links_fixture_01', 'link', 'linkFixtureExternal01', '10002')`,
+  );
+  const fromJira = await ok<Issue & { links: Link[] }>(await call("GET", "/issues/SP-1", token));
+  assert.deepEqual(
+    fromJira.links.map((l) => [l.label, l.issue?.key ?? l.jira?.key, l.fromJira]),
+    [["is blocked by", "SP-3", true], ["relates to", "OLD-9", true], [null, "SP-2", false]],
+  );
+  assert.deepEqual(fromJira.links[1]!.jira, { key: "OLD-9", title: "Legacy import", status: "To Do", done: false });
+  assert.equal(fromJira.links[1]!.issue, null);
+  assert.deepEqual((await linksOf("SP-3")).map((l) => [l.label, l.issue?.key]), [["blocks", "SP-1"]]);
+  // A Spectron link can sit beside a Jira link between the same issues; unlinking removes only it.
+  await ok(await call("POST", "/issues/SP-3/links", token, { target: "SP-1" }), 201);
+  const remaining = await ok<{ links: Link[] }>(await call("DELETE", "/issues/sp-1/links/sp-3", token));
+  assert.deepEqual(remaining.links.map((l) => [l.issue?.key ?? l.jira?.key, l.fromJira]), [["SP-3", true], ["OLD-9", true], ["SP-2", false]]);
+  assert.match((await error(await call("DELETE", "/issues/SP-1/links/SP-3", token), 422)).message, /comes from Jira/);
+  assert.match((await error(await call("DELETE", "/issues/SP-1/links/old-9", token), 422)).message, /comes from Jira/);
+  assert.match((await error(await call("DELETE", "/issues/SP-2/links/SP-3", token), 404)).message, /SP-2 and SP-3 aren't linked/);
+  await error(await call("DELETE", "/issues/SP-1/links/OLD-10", token), 404);
+  await error(await call("DELETE", "/issues/SP-1/links/SP-2", outsiderToken), 404);
+  assert.deepEqual((await ok<{ links: Link[] }>(await call("DELETE", "/issues/SP-2/links/SP-1", memberToken))).links, []);
+  assert.deepEqual((await linksOf("SP-1")).map((l) => l.issue?.key ?? l.jira?.key), ["SP-3", "OLD-9"]);
+  await pool.query("DELETE FROM integration_records WHERE integration_id = 'jira_links_fixture_01'");
+  await pool.query("DELETE FROM issue_links WHERE project_id = $1", [p.id]);
+  await pool.query("DELETE FROM jira_integrations WHERE id = 'jira_links_fixture_01'");
+
   // Project prefixes can repeat; a parent resolves within the child's project.
   const twin = await trpc<ProjectSummary>("projects.create", owner, { name: "Twin", key: "SP" });
   const twinIssue = await ok<Issue>(await call("POST", "/issues", token, { project: twin.id, title: "Twin root" }), 201);
@@ -395,6 +474,10 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   const twinChild = await ok<Issue>(await call("POST", "/issues", token, { project: twin.id, title: "Twin child", parent: "SP-1" }), 201);
   assert.equal(twinChild.parent?.id, twinIssue.id);
   await error(await call("POST", "/issues", token, { project: twin.id, title: "Orphan", parent: "SP-9" }), 422);
+  // The other end of a link resolves within the issue's project first.
+  const twinLink = await ok<Link>(await call("POST", `/issues/${twinIssue.id}/links`, token, { target: "SP-2" }), 201);
+  assert.equal(twinLink.issue?.id, twinChild.id);
+  assert.deepEqual((await ok<{ links: Link[] }>(await call("DELETE", `/issues/${twinChild.id}/links/SP-1`, token))).links, []);
 
   // Ids that happen to look like keys still resolve as ids.
   const todo = (await pool.query("SELECT id FROM issue_states WHERE project_id = $1 AND is_default", [p.id])).rows[0].id;

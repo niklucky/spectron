@@ -6,6 +6,8 @@
 import { z } from "zod";
 import {
   FileInputError,
+  IssueInputError,
+  ProjectAccessError,
   issueSortFields,
   type CommentService,
   type FileService,
@@ -79,6 +81,9 @@ export const createCommentInput = z
     parentId: id.nullable().optional(),
     attachments: z.array(id).max(20).default([]),
   })
+  .strict();
+export const linkIssueInput = z
+  .object({ target: z.string().trim().min(1).max(64).describe("The other issue: Spectron key such as SP-13, or its id.") })
   .strict();
 
 export type IssueSearchParams = {
@@ -160,6 +165,13 @@ export function createOperations({
     };
   };
 
+  /** The other end of a link: looked up in the issue's own project first, since key prefixes can repeat. */
+  const resolveOther = (userId: string, projectId: string, ref: string) =>
+    publicApi.resolveIssue(userId, ref, projectId).catch((cause: unknown) => {
+      if (!(cause instanceof ProjectAccessError)) throw cause;
+      return publicApi.resolveIssue(userId, ref);
+    });
+
   return {
     presentFile,
     projects: (userId: string) => publicApi.memberProjects(userId),
@@ -200,6 +212,52 @@ export function createOperations({
     },
 
     getIssue: (userId: string, ref: string) => publicApi.issue(userId, ref),
+
+    async listLinks(userId: string, ref: string) {
+      const target = await publicApi.resolveIssue(userId, ref);
+      return { links: await publicApi.issueLinks(userId, target.id) };
+    },
+
+    /** Links two issues through the issue service, which owns the rules (same project, no duplicates, not deleted). */
+    async linkIssues(userId: string, ref: string, otherRef: string) {
+      const source = await publicApi.resolveIssue(userId, ref);
+      const other = await resolveOther(userId, source.projectId, otherRef);
+      let linkId: string;
+      try {
+        ({ id: linkId } = await issues.link(userId, source.projectId, source.id, other.id));
+      } catch (cause) {
+        if (cause instanceof ProjectAccessError && other.projectId !== source.projectId)
+          throw new IssueInputError(`${other.key} is in another project. Only issues in the same project can be linked.`);
+        throw cause;
+      }
+      // Read back so the response matches the links in GET /issues/{issue}.
+      const created = (await publicApi.issueLinks(userId, source.id)).find((link) => link.id === linkId);
+      if (!created) throw new ApiError(404, "not_found", "Link not found.");
+      return created;
+    },
+
+    /**
+     * Removes the link between two issues, addressed by the other issue's key
+     * rather than a link id. The issue service refuses links that come from Jira.
+     */
+    async unlinkIssues(userId: string, ref: string, otherRef: string) {
+      const source = await publicApi.resolveIssue(userId, ref);
+      let other: Awaited<ReturnType<typeof resolveOther>> | undefined;
+      let missing: ProjectAccessError | undefined;
+      try {
+        other = await resolveOther(userId, source.projectId, otherRef);
+      } catch (cause) {
+        if (!(cause instanceof ProjectAccessError)) throw cause;
+        missing = cause;
+      }
+      let found = other ? await publicApi.linksBetween(source.id, { issueId: other.id }) : [];
+      // A Jira issue that isn't imported is addressed by its Jira key.
+      if (!found.length) found = await publicApi.linksBetween(source.id, { jiraKey: otherRef });
+      const link = found[0];
+      if (!link) throw missing ?? new ProjectAccessError(`${source.key} and ${other!.key} aren't linked.`);
+      await issues.unlink(userId, source.projectId, link.id);
+      return { links: await publicApi.issueLinks(userId, source.id) };
+    },
 
     async createIssue(userId: string, input: z.infer<typeof createIssueInput>) {
       const p = await publicApi.resolveProject(userId, input.project);

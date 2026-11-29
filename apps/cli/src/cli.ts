@@ -28,12 +28,14 @@ import {
   fileTable,
   issueDetail,
   issueTable,
+  linkTable,
   parseDuration,
   personLabel,
   projectDetail,
   table,
   type Comment,
   type Issue,
+  type IssueLink,
   type Project,
   type ProjectDetail,
   type StoredFile,
@@ -256,6 +258,8 @@ const issueRef = (ctx: Context) => {
   need(ctx, 1, "issue key, e.g. SP-12");
   return ctx.args[0]!;
 };
+/** Keys are case-insensitive and shown upper-case; ids are printed as given. */
+const shownKey = (ref: string) => (/^[a-z][a-z0-9_]*-\d+$/i.test(ref) ? ref.toUpperCase() : ref);
 const issueLine = (issue: Issue) => `${issue.key}  ${issue.title}\n${issue.url}`;
 
 const commands: Command[] = [
@@ -570,8 +574,7 @@ const commands: Command[] = [
         json: { body, attachments, ...(reply !== undefined ? { parentId: reply } : {}) },
       });
       if (ctx.json) return ctx.data(comment);
-      // Keys are case-insensitive and shown upper-case; ids are printed as given.
-      ctx.out(`Commented on ${/^[a-z][a-z0-9_]*-\d+$/i.test(ref) ? ref.toUpperCase() : ref} (${comment.id}).`);
+      ctx.out(`Commented on ${shownKey(ref)} (${comment.id}).`);
     },
   },
   {
@@ -617,6 +620,48 @@ const commands: Command[] = [
       if (ctx.json) return ctx.data({ attachments });
       if (!attachments.length) return ctx.note("No attachments.");
       ctx.out(fileTable(attachments, ctx.width));
+    },
+  },
+  {
+    name: "issue links",
+    args: "<issue>",
+    group: "Issues",
+    summary: "Issues linked to an issue",
+    async run(ctx) {
+      const ref = issueRef(ctx);
+      const { links } = await (await ctx.client()).json<{ links: IssueLink[] }>("GET", `/issues/${path(ref)}/links`);
+      if (ctx.json) return ctx.data({ links });
+      if (!links.length) return ctx.note("No linked issues.");
+      ctx.out(linkTable(links, ctx.width));
+    },
+  },
+  {
+    name: "issue link",
+    args: "<issue> <other-issue>",
+    group: "Issues",
+    summary: "Link two issues of a project",
+    async run(ctx) {
+      need(ctx, 2, "two issue keys, e.g. SP-12 SP-13");
+      const [ref, target] = ctx.args as [string, string];
+      const link = await (await ctx.client()).json<IssueLink>("POST", `/issues/${path(ref)}/links`, { json: { target } });
+      if (ctx.json) return ctx.data(link);
+      ctx.out(`Linked ${shownKey(ref)} and ${link.issue?.key ?? shownKey(target)}.`);
+    },
+  },
+  {
+    name: "issue unlink",
+    args: "<issue> <other-issue>",
+    group: "Issues",
+    summary: "Remove the link between two issues",
+    async run(ctx) {
+      need(ctx, 2, "two issue keys, e.g. SP-12 SP-13");
+      const [ref, target] = ctx.args as [string, string];
+      const { links } = await (await ctx.client()).json<{ links: IssueLink[] }>(
+        "DELETE",
+        `/issues/${path(ref)}/links/${path(target)}`,
+      );
+      if (ctx.json) return ctx.data({ links });
+      ctx.out(`Unlinked ${shownKey(ref)} and ${shownKey(target)}.`);
     },
   },
   {
