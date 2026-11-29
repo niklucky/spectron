@@ -63,8 +63,8 @@ export const ISSUE_SNOOZE_MAX_DAYS = 366;
 
 /**
  * Whether a snooze still hides the issue from Flow. A timed snooze ends at
- * `until`; either kind ends early when someone mentions the user, and an
- * "until it changes" snooze ends on any newer activity.
+ * `until`; an "until it changes" snooze ends on any newer activity. A mention
+ * of the user deletes the snooze on the server, so it needs no check here.
  */
 export function issueSnoozed(
   { snooze, readState }: { snooze?: IssueSnooze | null | undefined; readState?: IssueReadState | undefined },
@@ -73,7 +73,6 @@ export function issueSnoozed(
   if (!snooze) return false;
   const time = typeof now === "number" ? now : now.getTime();
   if (snooze.until && Date.parse(snooze.until) <= time) return false;
-  if (readState?.mentionedAt && Date.parse(readState.mentionedAt) > Date.parse(snooze.snoozedAt)) return false;
   if (!snooze.until && readState && Date.parse(readState.activityAt) > Date.parse(snooze.snoozedAt)) return false;
   return true;
 }

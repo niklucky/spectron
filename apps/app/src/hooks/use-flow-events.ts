@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import type { FlowChange, FlowMessage, SubscribeToFlow } from "@spectron/shared";
 
+// Changes that move list fields (activity time, snooze wake) reload the list first.
+const listKinds = new Set<FlowChange["kind"]>(["issue", "handoffs"]);
+
 export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProjects: () => Promise<boolean>) {
   const listeners = useRef(new Set<(message: FlowMessage) => void>());
   const subscribe = useCallback<SubscribeToFlow>(listener => {
@@ -36,7 +39,7 @@ export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProj
           if (stopped) return;
           if (!projectsLoaded || !issuesLoaded) {
             if (message.type === "ready") needsSnapshot = true;
-            else for (const change of message.changes) issues.set(change.issueId, change);
+            else for (const change of message.changes) issues.set(`${change.kind}:${change.issueId}`, change);
             snapshotRetry = window.setTimeout(() => {
               snapshotRetry = undefined;
               void updateIssues();
@@ -68,10 +71,10 @@ export function useFlowEvents(refreshIssues: () => Promise<boolean>, refreshProj
           delay = 500;
           needsSnapshot = true;
         } else {
-          const detail = message.changes.filter(change => change.kind !== "issue");
+          const detail = message.changes.filter(change => !listKinds.has(change.kind));
           if (detail.length) deliver({ type: "changes", changes: detail });
           for (const change of message.changes) {
-            if (change.kind === "issue") issues.set(change.issueId, change);
+            if (listKinds.has(change.kind)) issues.set(`${change.kind}:${change.issueId}`, change);
           }
         }
         void updateIssues();

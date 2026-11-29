@@ -35,6 +35,7 @@ export function Menu({
   align = "start",
   placement = "auto",
   active = false,
+  onOpenChange,
 }: {
   label: string;
   icon?: ComponentProps<typeof Icon>["name"] | undefined;
@@ -48,6 +49,7 @@ export function Menu({
   placement?: "auto" | "top" | "bottom" | undefined;
   /** Highlights the default icon trigger, like `IconButton active`. */
   active?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
@@ -117,6 +119,7 @@ export function Menu({
         onToggle={(event) => {
           const shown = event.newState === "open";
           setOpen(shown);
+          onOpenChange?.(shown);
           if (shown)
             ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
         }}

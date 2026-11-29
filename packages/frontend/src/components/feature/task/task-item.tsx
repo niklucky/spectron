@@ -44,7 +44,8 @@ export function TaskItem({
   /** Shows the hover snooze control (Flow only). */
   snoozeActions?: SnoozeActions | undefined;
 }) {
-  const snooze = item.snooze && issueSnoozed(item, now) ? item.snooze : null;
+  // Snoozes only shape Flow; project lists keep activity times.
+  const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
   const activity = item.lastActivity;
   const updatedAt = taskActivityTime(item);
   const description = item.description.trim()

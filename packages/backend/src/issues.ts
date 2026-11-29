@@ -471,7 +471,11 @@ export function createIssueService(db: Database) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, projectId);
         const snooze = schema.issueSnooze;
-        await tx.delete(snooze).where(and(eq(snooze.issueId, id), eq(snooze.userId, userId)));
+        await tx.delete(snooze).where(and(
+          eq(snooze.issueId, id),
+          eq(snooze.userId, userId),
+          sql`exists (select 1 from ${issue} where ${issue.id} = ${id} and ${issue.projectId} = ${projectId})`,
+        ));
       });
     },
     async settings(userId: string, projectId: string): Promise<IssueSettings> {

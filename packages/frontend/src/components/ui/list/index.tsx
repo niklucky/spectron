@@ -130,7 +130,8 @@ export function IssueRow({
   return (
     <div className="group/row relative">
       {row}
-      <div className="absolute top-1.5 right-2 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+      {/* Without hover (touch) the row keeps its time; the issue header carries the same action. */}
+      <div className="pointer-events-none absolute top-1.5 right-2 flex items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:hidden">
         {actions}
       </div>
     </div>

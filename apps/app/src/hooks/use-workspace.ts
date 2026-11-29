@@ -183,7 +183,10 @@ export function useWorkspace(projects: Project[], userId: string) {
   const [snoozeClock, setSnoozeClock] = useState(() => Date.now());
   useEffect(() => {
     const now = Date.now();
-    const next = Math.min(...issues.map(i => i.snooze?.until ? Date.parse(i.snooze.until) : Infinity).filter(t => t > now));
+    const deadlines = issues.map(i => i.snooze?.until ? Date.parse(i.snooze.until) : Infinity);
+    // A deadline can pass between the last render clock and this list arriving.
+    if (deadlines.some(t => t > snoozeClock && t <= now)) { setSnoozeClock(now); return; }
+    const next = Math.min(...deadlines.filter(t => t > now));
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setSnoozeClock(Date.now()), Math.min(next - now + 250, 3_600_000));
     return () => window.clearTimeout(timer);
@@ -200,19 +203,22 @@ export function useWorkspace(projects: Project[], userId: string) {
       setIssues(previous => previous.map(i => i.id === id ? { ...i, snooze: saved } : i));
       setSnoozeClock(Date.now());
       setNotice(`Snoozed ${snoozeUntilLabel(saved.until)}`);
+      // A new snapshot generation discards any list read before the mutation.
+      void refreshSnapshot();
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "Could not snooze issue.");
     }
-  }, []);
+  }, [refreshSnapshot]);
   const unsnooze = useCallback(async (projectId: string, id: string) => {
     try {
       await trpc.issues.unsnooze.mutate({ projectId, id });
       setIssues(previous => previous.map(i => i.id === id ? { ...i, snooze: null } : i));
       setNotice("Back in Flow");
+      void refreshSnapshot();
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "Could not unsnooze issue.");
     }
-  }, []);
+  }, [refreshSnapshot]);
   const snoozeActions = useMemo(() => ({ snooze, unsnooze }), [snooze, unsnooze]);
 
   const markRead = useCallback(async (projectId: string, id: string, seenThrough: string) => {

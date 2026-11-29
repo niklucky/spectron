@@ -78,14 +78,19 @@ export function SnoozeMenu({
   align?: "start" | "end";
 }) {
   const [custom, setCustom] = useState(false);
-  const now = new Date();
+  // Hints follow the time the menu opened; deadlines follow the time of the click.
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
+  const now = new Date(openedAt);
   const items: MenuItem[] = [
     { label: "When it changes", onSelect: () => onSnooze(null) },
     ...snoozePresets(now).map((preset, index) => ({
       label: preset.label,
       hint: preset.label === "Next week" ? `${weekday(preset.until)} ${clock(preset.until)}` : clock(preset.until),
       separator: index === 0,
-      onSelect: () => onSnooze(preset.until.toISOString()),
+      onSelect: () => {
+        const fresh = snoozePresets().find((p) => p.label === preset.label) ?? preset;
+        onSnooze(fresh.until.toISOString());
+      },
     })),
     { label: "Custom…", separator: true, onSelect: () => setCustom(true) },
     ...(snooze ? [{ label: "Unsnooze", icon: "close" as const, separator: true, onSelect: onUnsnooze }] : []),
@@ -99,6 +104,7 @@ export function SnoozeMenu({
         label={snooze ? `Snoozed ${snoozeUntilLabel(snooze.until, now)}` : "Snooze in Flow"}
         active={!!snooze}
         className={className}
+        onOpenChange={(open) => { if (open) setOpenedAt(Date.now()); }}
         items={items}
       />
       {custom && (
@@ -133,7 +139,8 @@ export function CustomSnoozeDialog({
   const [amount, setAmount] = useState("2");
   const [unit, setUnit] = useState<keyof typeof units>("hours");
   const [error, setError] = useState("");
-  const until = (() => {
+  // Durations count from submission, so the deadline is resolved on each call.
+  const resolve = () => {
     if (mode === "duration") {
       const value = Number(amount);
       return Number.isFinite(value) && value > 0 ? new Date(Date.now() + value * units[unit]) : null;
@@ -142,8 +149,10 @@ export function CustomSnoozeDialog({
     const [hh, mm] = time.split(":").map(Number);
     if (!y || !m || !d || hh === undefined || mm === undefined || Number.isNaN(hh) || Number.isNaN(mm)) return null;
     return new Date(y, m - 1, d, hh, mm);
-  })();
+  };
+  const until = resolve();
   const submit = () => {
+    const until = resolve();
     if (!until || Number.isNaN(until.getTime())) return setError("Enter a date and time.");
     if (until.getTime() <= Date.now()) return setError("Choose a time in the future.");
     if (until.getTime() > Date.now() + ISSUE_SNOOZE_MAX_DAYS * units.days) return setError("Snooze for at most a year.");

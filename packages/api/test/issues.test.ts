@@ -652,7 +652,26 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
     assert.equal(issueSnoozed(mine), true, "activity does not wake a timed snooze");
     assert.equal(issueSnoozed(mine, Date.parse(until) + 1), false);
 
+    await data(await call("issues.unsnooze", owner, { projectId: q.id, id: row.id }, true));
+    assert.deepEqual((await listed()).snooze, timed, "unsnooze is scoped to the given project");
     await data(await call("issues.unsnooze", owner, { projectId: p.id, id: row.id }, true));
+    assert.equal((await listed()).snooze, null);
+
+    // A mention ends the snooze for good, even if the mention is removed later.
+    await data(await snooze(until));
+    const scope = { projectId: p.id, issueId: row.id };
+    const created = await data<{ id: string }>(await call("comments.create", member, {
+      ...scope, parentId: null, files: [],
+      body: [{ type: "mention", userId: owner.id, label: "owner" }, { type: "text", text: " can you check?" }],
+    }, true));
+    assert.equal((await listed()).snooze, null);
+    const page = await data<{ comments: { id: string; updatedAt: string }[] }>(
+      await call("comments.list", member, { ...scope, parentId: null }));
+    const comment = page.comments.find((c) => c.id === created.id)!;
+    await data(await call("comments.update", member, {
+      ...scope, id: comment.id, expectedUpdatedAt: comment.updatedAt, files: [],
+      body: [{ type: "text", text: "never mind" }],
+    }, true));
     assert.equal((await listed()).snooze, null);
   });
 
