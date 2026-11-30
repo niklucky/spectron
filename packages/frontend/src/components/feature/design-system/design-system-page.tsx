@@ -298,7 +298,7 @@ export function DesignSystemPage() {
             <Segmented label="View" size="sm" value={view} onChange={setView} options={[{ value: "simple", label: "Simple" }, { value: "dev", label: "Developer" }]} />
           </div>
 
-          <Section id="messages" title="Messages" lead="People and agents share one anatomy. Your own messages are inverted bubbles on the right. Quiet event lines record status changes.">
+          <Section id="messages" title="Messages" lead="People and agents share one anatomy. Your own messages appear in muted bubbles on the right. Quiet event lines record status changes.">
             <div className="max-w-[760px] rounded-xl bg-surface px-6 py-2 hairline">
               <DaySeparator>Yesterday</DaySeparator>
               <MessageRow author={people.nikita} time="17:20" actions={<><IconButton icon="reply" label="Reply" size="sm" /><IconButton icon="edit" label="Edit" size="sm" /><IconButton icon="more" label="More" size="sm" /></>}>
