@@ -10,7 +10,7 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
-import { and, eq, inArray, isNull, or, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, lt, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import {
   builtInIssueField,
@@ -45,6 +45,27 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Connection = typeof s.jiraIntegration.$inferSelect;
 type PendingProjectField = Pick<typeof s.projectField.$inferSelect, "name" | "type"> & { externalId: string };
 type RecordRow = typeof s.integrationRecord.$inferSelect;
+/**
+ * A link record without a Jira id is a create that was sent but not confirmed:
+ * it keeps the Jira issues and type it was sent with, so a retry, an unlink or
+ * an import can still find the Jira link that create may have made.
+ */
+type SentLink = { from: string; to: string; type: { id: string; name: string } };
+function sentLink(rec: RecordRow): SentLink | null {
+  if (rec.kind !== "link" || rec.externalId || !rec.remoteHash) return null;
+  try {
+    const value = JSON.parse(rec.remoteHash) as Partial<SentLink>;
+    return typeof value.from === "string" && typeof value.to === "string" && typeof value.type?.id === "string" ? value as SentLink : null;
+  } catch {
+    return null;
+  }
+}
+/** Whether a Jira link, read from `from`, is the one a sent link describes. */
+function isSentLink(sent: SentLink, from: string, l: JiraIssueLink) {
+  const to = (l.outwardIssue ?? l.inwardIssue)?.id;
+  const ends = from === sent.from ? to === sent.to : from === sent.to && to === sent.from;
+  return ends && (l.type?.id ? l.type.id === sent.type.id : l.type?.name === sent.type.name);
+}
 const emptyMappings = (): JiraMappings => ({
   statuses: {},
   priorities: {},
@@ -730,11 +751,31 @@ export function createJiraService(
     });
   }
 
-  /** Deletes a removed link's Jira copy, then its record. A failure keeps the record for a retry. */
+  /**
+   * Deletes a removed link's Jira copy, then its record. A failure keeps the record for a retry.
+   * A create that was never confirmed is looked up by its issues and type, skipping Jira
+   * links another record already tracks.
+   */
   async function dropRemovedLink(api: JiraClient, rec: RecordRow) {
-    if (rec.externalId) {
+    let externalId = rec.externalId;
+    const sent = sentLink(rec);
+    if (sent) {
+      let links: JiraIssueLink[] = [];
       try {
-        await api.deleteIssueLink(rec.externalId);
+        links = await api.getIssueLinks(sent.from);
+      } catch (error) {
+        // The issue is gone in Jira, and its links with it.
+        if (!(error instanceof JiraApiError && error.status === 404)) throw error;
+      }
+      for (const l of links)
+        if (l?.id && isSentLink(sent, sent.from, l) && !(await record(db, rec.integrationId, "link", "externalId", l.id))) {
+          externalId = l.id;
+          break;
+        }
+    }
+    if (externalId) {
+      try {
+        await api.deleteIssueLink(externalId);
       } catch (error) {
         // Already removed in Jira.
         if (!(error instanceof JiraApiError && error.status === 404)) throw error;
@@ -781,6 +822,12 @@ export function createJiraService(
         const remoteLinks = remote.fields.issuelinks
           .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
         const kept = new Set<string>();
+        // Spectron links whose create still waits for Jira's answer.
+        const unconfirmed = (await tx.select().from(s.integrationRecord).where(and(
+          eq(s.integrationRecord.integrationId, c.id),
+          eq(s.integrationRecord.kind, "link"),
+          isNull(s.integrationRecord.externalId),
+        ))).flatMap(rec => { const sent = sentLink(rec); return sent ? [{ rec, sent }] : []; });
         for (const remoteLink of remoteLinks) {
           // This issue reads `outward` ("blocks") when Jira lists the other issue as outward.
           const outward = !!remoteLink.outwardIssue;
@@ -805,7 +852,14 @@ export function createJiraService(
             status: inProject ? (other.fields?.status?.name ?? null) : null,
             done: inProject && other.fields?.status?.statusCategory?.key === "done",
           };
-          const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+          let rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+          const taken = rec ? -1 : unconfirmed.findIndex(({ sent }) => isSentLink(sent, remote.id, remoteLink));
+          // That create did reach Jira: this is the Spectron link, not a new Jira link.
+          if (taken >= 0) {
+            const [{ rec: sent }] = unconfirmed.splice(taken, 1) as [typeof unconfirmed[number]];
+            await tx.update(s.integrationRecord).set({ externalId: remoteLink.id }).where(eq(s.integrationRecord.id, sent.id));
+            rec = { ...sent, externalId: remoteLink.id };
+          }
           // Removed in Spectron; the export deletes it in Jira.
           if (rec?.localHash === removedLinkHash) continue;
           const [existing] = rec
@@ -819,6 +873,8 @@ export function createJiraService(
             : { issueId: localId, targetProjectId: otherLocal ? c.projectId : null, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
           let id = existing?.id;
           if (existing && !before.has(existing.id)) before.set(existing.id, existing);
+          // Jira's wording on an adopted Spectron link isn't a change, as when the export reads it back.
+          if (existing && taken >= 0) before.set(existing.id, { ...before.get(existing.id)!, label: values.label, targetLabel: values.targetLabel });
           if (!existing) {
             [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, source: "jira", createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
             before.set(id!, null);
@@ -833,6 +889,8 @@ export function createJiraService(
             eq(s.integrationRecord.integrationId, c.id),
             eq(s.integrationRecord.kind, "link"),
             eq(s.integrationRecord.localId, s.issueLink.id),
+            // A link whose create isn't confirmed may not be in Jira yet.
+            isNotNull(s.integrationRecord.externalId),
           ))
           .where(and(
             eq(s.issueLink.projectId, c.projectId),
@@ -1948,7 +2006,8 @@ export function createJiraService(
      * adopts a "Relates" link Jira already has between them, also one imported
      * earlier as a Jira link. Jira returns no id for a new link, so it is read
      * back from the issue; a retry after a lost response finds and adopts it
-     * instead of creating a duplicate.
+     * instead of creating a duplicate. The attempt is recorded before it is sent,
+     * so an unlink before Jira's answer is confirmed still deletes it there.
      */
     async pushLink(userId: string, projectId: string, id: string) {
       return locked(userId, projectId, async (c, api) => {
@@ -1961,7 +2020,7 @@ export function createJiraService(
         const [link] = await db.select().from(s.issueLink).where(and(eq(s.issueLink.id, id), eq(s.issueLink.projectId, projectId)));
         // Removed before the queue reached it, or already in Jira. A link to another
         // project's issue stays in Spectron: each project's connection owns only its own links.
-        if (!link?.targetIssueId || link.targetProjectId !== projectId || link.source !== "spectron" || rec) return { sent: false };
+        if (!link?.targetIssueId || link.targetProjectId !== projectId || link.source !== "spectron" || rec?.externalId) return { sent: false };
         const ends: string[] = [];
         for (const issueId of [link.issueId, link.targetIssueId]) {
           const end = await record(db, c.id, "issue", "localId", issueId);
@@ -1980,8 +2039,17 @@ export function createJiraService(
         const find = async () => (await api.getIssueLinks(from)).find(l =>
           !!l?.id && (l.type?.id ? l.type.id === type.id : l.type?.name === type.name) && (l.outwardIssue ?? l.inwardIssue)?.id === to);
         let remote = await find();
-        const created = !remote;
+        // A record without a Jira id is an earlier attempt of this export: the link found is the one it made.
+        const created = !remote || !!rec;
         if (!remote) {
+          const sent: SentLink = { from, to, type: { id: type.id, name: type.name } };
+          await db.insert(s.integrationRecord)
+            .values({ integrationId: c.id, kind: "link", localId: id, remoteHash: JSON.stringify(sent) })
+            .onConflictDoUpdate({
+              target: [s.integrationRecord.integrationId, s.integrationRecord.kind, s.integrationRecord.localId],
+              set: { remoteHash: JSON.stringify(sent) },
+              setWhere: isNull(s.integrationRecord.externalId),
+            });
           await api.createIssueLink(type.id, from, to);
           remote = await find();
           if (!remote) throw new IssueConflictError("Jira accepted the link but doesn't list it yet. Retry the export.");
@@ -1997,9 +2065,20 @@ export function createJiraService(
           const [current] = await tx.select({ id: s.issueLink.id }).from(s.issueLink).where(eq(s.issueLink.id, id)).for("update");
           const owner = await record(tx, c.id, "link", "externalId", remoteId);
           if (!current) {
-            if (!created || owner) return "kept";
-            // Unlinked while it was being sent: record the Jira link this export created, so a retry takes it back.
-            await tx.insert(s.integrationRecord).values({ integrationId: c.id, kind: "link", localId: id, externalId: remoteId, localHash: removedLinkHash });
+            if (!created || owner) {
+              // Not this export's Jira link to take back: forget the attempt.
+              await tx.delete(s.integrationRecord).where(and(
+                eq(s.integrationRecord.integrationId, c.id),
+                eq(s.integrationRecord.kind, "link"),
+                eq(s.integrationRecord.localId, id),
+                isNull(s.integrationRecord.externalId),
+              ));
+              return "kept";
+            }
+            // Unlinked while it was being sent: point its removal at the Jira link this export created, so a retry takes it back.
+            const values = { externalId: remoteId, localHash: removedLinkHash };
+            await tx.insert(s.integrationRecord).values({ integrationId: c.id, kind: "link", localId: id, ...values })
+              .onConflictDoUpdate({ target: [s.integrationRecord.integrationId, s.integrationRecord.kind, s.integrationRecord.localId], set: values });
             return "orphaned";
           }
           if (owner && owner.localId !== id) {

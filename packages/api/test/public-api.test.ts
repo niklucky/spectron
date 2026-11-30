@@ -468,10 +468,10 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
     [p.id],
   );
   await pool.query(
-    `INSERT INTO issue_links (id, project_id, issue_id, target_project_id, target_issue_id, external_target, label, target_label) VALUES
-       ('linkFixtureBlocks0001', $1, $2, $1, $3, NULL, 'blocks', 'is blocked by'),
-       ('linkFixtureExternal01', $1, $3, NULL, NULL, '{"key":"OLD-9","title":"Legacy import","status":"To Do","done":false}', 'relates to', NULL),
-       ('linkFixtureDeleted001', $1, $3, $1, $4, NULL, NULL, NULL)`,
+    `INSERT INTO issue_links (id, project_id, source, issue_id, target_project_id, target_issue_id, external_target, label, target_label) VALUES
+       ('linkFixtureBlocks0001', $1, 'jira', $2, $1, $3, NULL, 'blocks', 'is blocked by'),
+       ('linkFixtureExternal01', $1, 'jira', $3, NULL, NULL, '{"key":"OLD-9","title":"Legacy import","status":"To Do","done":false}', 'relates to', NULL),
+       ('linkFixtureDeleted001', $1, 'spectron', $3, $1, $4, NULL, NULL, NULL)`,
     [p.id, third.id, first.id, doomed.id],
   );
   await pool.query(
@@ -491,6 +491,38 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   await ok(await call("POST", "/issues/SP-3/links", token, { target: "SP-1" }), 201);
   const remaining = await ok<{ links: Link[] }>(await call("DELETE", "/issues/sp-1/links/sp-3", token));
   assert.deepEqual(remaining.links.map((l) => [l.issue?.key ?? l.jira?.key, l.fromJira]), [["SP-3", true], ["OLD-9", true], ["SP-2", false]]);
+  // A Spectron link sent to Jira has a record and Jira's wording, but stays a Spectron link:
+  // it reads as one, and unlinking removes it (not the older Jira link) through export.
+  await pool.query(
+    `INSERT INTO export_settings (id, project_id, provider, actor_id, config)
+     VALUES ('exportFixtureLinks001', $1, 'jira', $2, '{"mode":"scheduled","intervalMinutes":15,"actions":["link.delete"]}')`,
+    [p.id, owner.id],
+  );
+  const sent = await ok<Link>(await call("POST", "/issues/SP-3/links", token, { target: "SP-1" }), 201);
+  await pool.query("UPDATE issue_links SET label = 'relates to', target_label = 'relates to' WHERE id = $1", [sent.id]);
+  await pool.query(
+    "INSERT INTO integration_records (id, integration_id, kind, local_id, external_id) VALUES ('recFixtureSent0000001', 'jira_links_fixture_01', 'link', $1, '10004')",
+    [sent.id],
+  );
+  const withSent = await ok<Issue & { links: Link[] }>(await call("GET", "/issues/SP-1", token));
+  assert.deepEqual(
+    withSent.links.map((l) => [l.id, l.label, l.issue?.key ?? l.jira?.key, l.fromJira]),
+    [
+      ["linkFixtureBlocks0001", "is blocked by", "SP-3", true],
+      ["linkFixtureExternal01", "relates to", "OLD-9", true],
+      [remaining.links[2]!.id, null, "SP-2", false],
+      [sent.id, "relates to", "SP-3", false],
+    ],
+  );
+  const afterSent = await ok<{ links: Link[] }>(await call("DELETE", "/issues/sp-1/links/sp-3", token));
+  assert.deepEqual(afterSent.links.map((l) => l.id), ["linkFixtureBlocks0001", "linkFixtureExternal01", remaining.links[2]!.id]);
+  assert.deepEqual(
+    (await pool.query("SELECT entity_id, action FROM export_jobs WHERE setting_id = 'exportFixtureLinks001'")).rows,
+    [{ entity_id: sent.id, action: "link.delete" }],
+  );
+  assert.equal((await pool.query("SELECT local_hash FROM integration_records WHERE id = 'recFixtureSent0000001'")).rows[0].local_hash, "removed");
+  await pool.query("DELETE FROM export_jobs WHERE setting_id = 'exportFixtureLinks001'");
+  await pool.query("DELETE FROM export_settings WHERE id = 'exportFixtureLinks001'");
   assert.match((await error(await call("DELETE", "/issues/SP-1/links/SP-3", token), 422)).message, /comes from Jira/);
   assert.match((await error(await call("DELETE", "/issues/SP-1/links/old-9", token), 422)).message, /comes from Jira/);
   assert.match((await error(await call("DELETE", "/issues/SP-2/links/SP-3", token), 404)).message, /SP-2 and SP-3 aren't linked/);
@@ -531,8 +563,8 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
     [q.id],
   );
   await pool.query(
-    `INSERT INTO issue_links (id, project_id, issue_id, target_issue_id, external_target, label, target_label)
-     VALUES ('linkFixtureExternal02', $1, $2, NULL, '{"key":"SP-2","title":null,"status":null,"done":false}', 'relates to', NULL)`,
+    `INSERT INTO issue_links (id, project_id, source, issue_id, target_issue_id, external_target, label, target_label)
+     VALUES ('linkFixtureExternal02', $1, 'jira', $2, NULL, '{"key":"SP-2","title":null,"status":null,"done":false}', 'relates to', NULL)`,
     [q.id, otFirst.id],
   );
   await pool.query(
