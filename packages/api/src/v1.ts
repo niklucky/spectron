@@ -29,6 +29,7 @@ import {
   createIssueInput,
   id,
   instant,
+  linkIssueInput,
   updateIssueInput,
   type Operations,
 } from "./operations";
@@ -205,6 +206,16 @@ export function createV1Routes({
     const { fileId } = await json(c, linkAttachment);
     return c.json(await ops.linkFile(me(c), target.id, fileId), 201);
   });
+
+  v1.get("/issues/:issue/links", async (c) => c.json(await ops.listLinks(me(c), c.req.param("issue"))));
+  v1.post("/issues/:issue/links", async (c) => {
+    const { target } = await json(c, linkIssueInput);
+    return c.json(await ops.linkIssues(me(c), c.req.param("issue"), target), 201);
+  });
+  // Addressed by the other issue's key (or a not-imported Jira key), not a link id.
+  v1.delete("/issues/:issue/links/:target", async (c) =>
+    c.json(await ops.unlinkIssues(me(c), c.req.param("issue"), c.req.param("target"))),
+  );
 
   // Registered last: a mounted app's notFound handler is not consulted by the parent.
   v1.all("*", () => {

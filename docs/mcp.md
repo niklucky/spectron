@@ -43,9 +43,11 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 | `list_projects` | Projects you belong to |
 | `get_project` | Statuses (with categories), priorities, types, tags, custom fields and members |
 | `search_issues` | Filter by project, status, status category, assignee, title, and created, updated, due and start dates. Supports sorting and cursors |
-| `get_issue` | Issue with description, tags and custom fields |
+| `get_issue` | Issue with description, tags, custom fields and linked issues |
 | `create_issue` | Create an issue |
 | `update_issue` | Change fields, including status. `null` clears a field |
+| `link_issues` | Link two issues by key, in one project or across your projects |
+| `unlink_issues` | Remove the link between two issues, given both keys. Links from Jira can only change in Jira |
 | `list_comments` | Comments, or one thread's replies |
 | `add_comment` | Comment, with `<@email>` mentions, replies and attachments |
 | `list_attachments` | Files on an issue |

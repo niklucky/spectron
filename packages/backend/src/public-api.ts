@@ -43,6 +43,8 @@ const {
   user,
   externalIdentity,
   projectField,
+  issueLink,
+  integrationRecord,
 } = schema;
 
 export const issueSortFields = ["created", "updated", "due", "start", "key"] as const;
@@ -178,6 +180,127 @@ export function createPublicApiService(db: Database, appURL: string) {
     return { ...row, projectKey: p.key, key: `${p.key}-${row.number}` };
   }
 
+  /**
+   * One issue's links, as seen from that issue. The other issue can be in
+   * another project. Like the app, links to deleted issues are left out, and so
+   * are links into projects the person isn't a member of.
+   * Jira links come first, grouped by their wording; Spectron links follow in
+   * the order they were made. Reads hold the caller's membership of the
+   * issue's project, which also guards links to Jira issues.
+   */
+  /** Reads as a member of the issue's project; a missing issue and a private one fail alike. */
+  async function asIssueMember<T>(userId: string, issueId: string, read: (tx: Executor) => Promise<T>) {
+    const [own] = await db.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, issueId));
+    if (!own) throw new ProjectAccessError("Issue not found.");
+    return asMember(userId, own.projectId, read).catch((cause: unknown) => {
+      throw cause instanceof ProjectAccessError ? new ProjectAccessError("Issue not found.") : cause;
+    });
+  }
+  async function issueLinks(userId: string, issueId: string) {
+    return asIssueMember(userId, issueId, (tx) => readLinks(tx, userId, issueId));
+  }
+  async function readLinks(tx: Executor, userId: string, issueId: string) {
+    const rows = await tx
+      .select({ link: issueLink, record: integrationRecord.id })
+      .from(issueLink)
+      .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
+      .where(or(eq(issueLink.issueId, issueId), eq(issueLink.targetIssueId, issueId)))
+      .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
+    const otherId = (link: typeof issueLink.$inferSelect) =>
+      link.issueId === issueId ? link.targetIssueId : link.issueId;
+    const ids = [...new Set(rows.map((row) => otherId(row.link)).filter((id): id is string => !!id))];
+    const others = ids.length
+      ? await tx
+          .select({
+            id: issue.id,
+            projectId: issue.projectId,
+            number: issue.number,
+            title: issue.title,
+            projectKey: project.key,
+            state: { id: issueState.id, name: issueState.name, category: issueState.trigger },
+          })
+          .from(issue)
+          .innerJoin(project, eq(project.id, issue.projectId))
+          .innerJoin(issueState, eq(issueState.id, issue.stateId))
+          .innerJoin(
+            projectMember,
+            and(eq(projectMember.projectId, issue.projectId), eq(projectMember.userId, userId)),
+          )
+          .where(and(inArray(issue.id, ids), isNull(issue.deletedAt)))
+      : [];
+    const byId = new Map(others.map((other) => [other.id, other]));
+    const links = rows.flatMap(({ link, record }) => {
+      const outbound = link.issueId === issueId;
+      const id = otherId(link);
+      const other = id ? byId.get(id) : undefined;
+      const target = outbound ? link.externalTarget : null;
+      if (id ? !other : !target) return [];
+      return [
+        {
+          id: link.id,
+          issue: other
+            ? {
+                id: other.id,
+                key: `${other.projectKey}-${other.number}`,
+                project: { id: other.projectId, key: other.projectKey },
+                title: other.title,
+                status: other.state,
+                url: issueURL(other.projectId, other.id),
+              }
+            : null,
+          jira: target
+            ? { key: target.key, title: target.title, status: target.status, done: target.done }
+            : null,
+          label: outbound ? link.label : link.targetLabel,
+          fromJira: !!record,
+        },
+      ];
+    });
+    return links.sort(
+      (a, b) => Number(!a.fromJira) - Number(!b.fromJira) || (a.label ?? "").localeCompare(b.label ?? ""),
+    );
+  }
+
+  /**
+   * Links between an issue and another issue, or a Jira key that isn't
+   * imported, from either end. Spectron links come first: there is at most
+   * one per pair, while Jira may link the same issues several times.
+   */
+  async function linksBetween(userId: string, issueId: string, other: { issueId: string } | { jiraKey: string }) {
+    // Both local ends must be readable: links into other projects are visible
+    // only to members of both. Each membership is held for the read.
+    return asIssueMember(userId, issueId, async (tx) => {
+      if ("issueId" in other) {
+        const [visible] = await tx
+          .select({ id: issue.id })
+          .from(issue)
+          .innerJoin(projectMember, and(eq(projectMember.projectId, issue.projectId), eq(projectMember.userId, userId)))
+          .where(eq(issue.id, other.issueId))
+          .for("share", { of: projectMember });
+        if (!visible) return [];
+      }
+      const pair =
+        "issueId" in other
+          ? or(
+              and(eq(issueLink.issueId, issueId), eq(issueLink.targetIssueId, other.issueId)),
+              and(eq(issueLink.issueId, other.issueId), eq(issueLink.targetIssueId, issueId)),
+            )
+          : and(
+              eq(issueLink.issueId, issueId),
+              sql`upper(${issueLink.externalTarget}->>'key') = ${other.jiraKey.trim().toUpperCase()}`,
+            );
+      const rows = await tx
+        .select({ id: issueLink.id, record: integrationRecord.id })
+        .from(issueLink)
+        .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
+        .where(pair)
+        .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
+      return rows
+        .map((row) => ({ id: row.id, fromJira: !!row.record }))
+        .sort((a, b) => Number(a.fromJira) - Number(b.fromJira));
+    });
+  }
+
   type Executor = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
   async function members(projectId: string, exec: Executor = db) {
     return exec
@@ -276,6 +399,8 @@ export function createPublicApiService(db: Database, appURL: string) {
     personResolver,
     members,
     issueURL,
+    issueLinks,
+    linksBetween,
 
     async projectDetail(userId: string, ref: string) {
       const p = await resolveProject(userId, ref);
@@ -427,7 +552,7 @@ export function createPublicApiService(db: Database, appURL: string) {
         )
         .where(eq(issue.id, target.id));
       if (!row) throw new ProjectAccessError(`Issue ${ref} not found.`);
-      const [{ fields }, tags] = await Promise.all([
+      const [{ fields }, tags, links] = await Promise.all([
         options(target.projectId),
         db
           .select({ id: tag.id, name: tag.name })
@@ -435,6 +560,7 @@ export function createPublicApiService(db: Database, appURL: string) {
           .innerJoin(tag, eq(tag.id, issueTag.tagId))
           .where(eq(issueTag.issueId, target.id))
           .orderBy(asc(tag.name)),
+        issueLinks(userId, target.id),
       ]);
       const values = row.issue.fieldValues ?? {};
       return {
@@ -444,6 +570,7 @@ export function createPublicApiService(db: Database, appURL: string) {
         fields: Object.fromEntries(
           fields.filter((f) => f.id in values).map((f) => [f.name, values[f.id]]),
         ),
+        links,
       };
     },
   };
@@ -517,3 +644,4 @@ export function createPublicApiService(db: Database, appURL: string) {
 }
 export type PublicApiService = ReturnType<typeof createPublicApiService>;
 export type PublicIssue = Awaited<ReturnType<PublicApiService["issue"]>>;
+export type PublicIssueLink = Awaited<ReturnType<PublicApiService["issueLinks"]>>[number];
