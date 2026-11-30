@@ -20,8 +20,8 @@ const tabs: PageTab<ProjectSection>[] = [
 ];
 
 /**
- * Project shell: breadcrumbs, section tabs, and the section body. Issues and
- * Settings are supplied by the app; the other sections start empty.
+ * Project shell: breadcrumbs, section tabs, and the section body. Issues,
+ * Board and Settings are supplied by the app; the other sections start empty.
  */
 export function ProjectPage({
   project,
@@ -37,7 +37,7 @@ export function ProjectPage({
   onOpenOverview?: (() => void) | undefined;
   /** Header actions for the current section, e.g. search and new issue. */
   actions?: ReactNode;
-  /** Body of sections the app owns (issues, settings). */
+  /** Body of sections the app owns (issues, board, settings). */
   children?: ReactNode;
 }) {
   const current = tabs.find((tab) => tab.value === section)!;
@@ -93,12 +93,6 @@ function ProjectSectionBody({ section, project }: { section: ProjectSection; pro
     return (
       <PageBody>
         <EmptyState icon="book" title="No pages yet" description="The project wiki will hold specs, notes, and decisions in a simple block editor." />
-      </PageBody>
-    );
-  if (section === "board")
-    return (
-      <PageBody>
-        <EmptyState icon="board" title="Board" description="Issues grouped by state in columns. Coming next." />
       </PageBody>
     );
   if (section === "gantt")

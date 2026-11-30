@@ -42,7 +42,10 @@ export function TaskFiltersSelect({
   onChange,
   projects,
   settings,
+  emptyLabel = "Open",
 }: {
+  /** Button text while no status or deleted filter is set. */
+  emptyLabel?: string | undefined;
   value: TaskFilters;
   isFlow: boolean;
   onChange: (value: TaskFilters) => void;
@@ -65,7 +68,7 @@ export function TaskFiltersSelect({
     ? `${value.values.length} ${value.field === "trigger" ? "triggers" : value.field === "type" ? "types" : "states"}`
     : value.deleted
       ? "Deleted issues"
-      : "Open";
+      : emptyLabel;
   return (
     <>
       <button

@@ -44,6 +44,7 @@ import {
   ProjectPage,
   type ProjectSection,
 } from "@spectron/frontend/components/feature/project";
+import { IssueBoard } from "@spectron/frontend/components/feature/board";
 import { InvitationPage } from "./invitation-page";
 import {
   AuthPreview,
@@ -197,6 +198,8 @@ function Workspace({
       },
       update: (input: import("@spectron/shared").CreateProjectInput) =>
         projectState.update(settingsId!, input),
+      setBoardDoneLimit: (limit: number) =>
+        projectState.setBoardDoneLimit(settingsId!, limit),
       members: () => trpc.projects.members.query({ id: settingsId! }),
       invitations: () => trpc.projects.invitations.query({ id: settingsId! }),
       invite: (email: string) =>
@@ -208,7 +211,7 @@ function Workspace({
         }),
       discoverLogo: (url: string) => trpc.projects.discoverLogo.mutate({ url }),
     }),
-    [settingsId, projectState.update, workspace.refresh],
+    [settingsId, projectState.update, projectState.setBoardDoneLimit, workspace.refresh],
   );
   const project = projects.find((item) => item.id === workspace.project);
   const task = workspace.task;
@@ -537,6 +540,44 @@ function Workspace({
     workspace.setQuery("");
     workspace.setFilter(defaultTaskFilters);
   };
+  /** The open issue. `onClose` is set when it sits over another view (the board). */
+  const issuePanel = (onClose?: () => void) =>
+    task && project ? (
+      <IssuePanel
+        key={task.id}
+        live={live}
+        issue={task}
+        settings={
+          workspace.settings[task.projectId] ?? {
+            states: [],
+            priorities: [],
+          }
+        }
+        issues={workspace.allIssues}
+        actions={issueActions}
+        onActivityChange={() => void workspace.refresh()}
+        onBack={onClose ?? (() => workspace.setMobileChat(false))}
+        onClose={onClose}
+        onCopy={workspace.copyTaskLink}
+        onSelect={workspace.selectTask}
+      />
+    ) : null;
+  const newIssueState = workspace.settings[workspace.project]?.states.find(
+    (state) => state.id === workspace.newIssueStateId,
+  );
+  const newIssueChat = (onClose?: () => void) => (
+    <NewIssueChat
+      key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueStateId ?? ""}`}
+      project={workspace.project}
+      projects={projects}
+      isFlow={workspace.isFlow}
+      onCreate={workspace.createTask}
+      fileActions={issueActions.files}
+      stateName={newIssueState && !newIssueState.isDefault ? newIssueState.name : undefined}
+      onBack={onClose ?? (() => workspace.setMobileChat(false))}
+      onClose={onClose}
+    />
+  );
   /** Issue list plus conversation column, shared by Flow and the project Issues section. */
   const issueColumns = (embedded: boolean) => (
     <>
@@ -571,33 +612,9 @@ function Workspace({
         now={workspace.snoozeClock}
       />
       {workspace.creatingIssue ? (
-        <NewIssueChat
-          key={`${workspace.isFlow}:${workspace.project}`}
-          project={workspace.project}
-          projects={projects}
-          isFlow={workspace.isFlow}
-          onCreate={workspace.createTask}
-          fileActions={issueActions.files}
-          onBack={() => workspace.setMobileChat(false)}
-        />
+        newIssueChat()
       ) : task && project ? (
-        <IssuePanel
-          key={task.id}
-          live={live}
-          issue={task}
-          settings={
-            workspace.settings[task.projectId] ?? {
-              states: [],
-              priorities: [],
-            }
-          }
-          issues={workspace.allIssues}
-          actions={issueActions}
-          onActivityChange={() => void workspace.refresh()}
-          onBack={() => workspace.setMobileChat(false)}
-          onCopy={workspace.copyTaskLink}
-          onSelect={workspace.selectTask}
-        />
+        issuePanel()
       ) : (
         <section className="chat-column flex flex-col items-center justify-center gap-3 bg-surface px-6 text-center">
           <button
@@ -694,7 +711,6 @@ function Workspace({
             <>
               {commandTrigger}
               {workspace.section === "issues" && (
-              <>
                 <IconButton
                   icon="search"
                   label="Search issues"
@@ -702,8 +718,10 @@ function Workspace({
                   active={workspace.searchOpen}
                   onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
                 />
+              )}
+              {/* The board has its own search next to the filters. */}
+              {(workspace.section === "issues" || workspace.section === "board") && (
                 <Button variant="primary" icon="plus" onClick={workspace.startNewIssue}>New issue</Button>
-              </>
               )}
             </>
           }
@@ -718,6 +736,32 @@ function Workspace({
             >
               {issueColumns(true)}
             </div>
+          ) : workspace.section === "board" ? (
+            <IssueBoard
+              project={project}
+              tasks={workspace.tasks}
+              settings={workspace.settings[project.id]}
+              doneLimit={project.boardDoneLimit}
+              loading={workspace.loading}
+              error={workspace.error}
+              onRetry={() => void workspace.refresh()}
+              selectedId={workspace.selectedId}
+              query={workspace.query}
+              filter={workspace.filter}
+              onQueryChange={workspace.setQuery}
+              onFilterChange={workspace.setFilter}
+              onClearFilters={clearFilters}
+              onOpen={(id) => workspace.selectTask(id, project.id)}
+              onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
+              onNewIssue={workspace.startNewIssue}
+              onError={workspace.showNotice}
+              onClosePeek={workspace.closeBoardIssue}
+              peek={
+                workspace.creatingIssue
+                  ? newIssueChat(workspace.closeBoardIssue)
+                  : issuePanel(workspace.closeBoardIssue) ?? undefined
+              }
+            />
           ) : workspace.section === "settings" && settingsProject ? (
             <PageBody>
             <ProjectSettingsPage

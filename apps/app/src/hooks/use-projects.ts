@@ -79,6 +79,13 @@ export function useProjects(sessionId: string) {
       previous.map((item) => (item.id === id ? project : item)),
     );
   }, []);
+  const setBoardDoneLimit = useCallback(async (id: string, limit: number) => {
+    const project = await trpc.projects.setBoardDoneLimit.mutate({ id, limit });
+    version.current++;
+    setProjects((previous) =>
+      previous.map((item) => (item.id === id ? project : item)),
+    );
+  }, []);
   const archive = useCallback(async (id: string) => {
     const project = await trpc.projects.archive.mutate({ id });
     version.current++;
@@ -88,6 +95,7 @@ export function useProjects(sessionId: string) {
   }, []);
   return {
     update,
+    setBoardDoneLimit,
     archive,
     projects,
     loading,

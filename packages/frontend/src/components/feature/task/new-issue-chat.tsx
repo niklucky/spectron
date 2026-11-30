@@ -17,8 +17,14 @@ export function NewIssueChat({
   isFlow,
   onCreate,
   onBack,
+  onClose,
+  stateName,
   fileActions,
 }: {
+  /** Shown over another view (the board): adds a close control at every width. */
+  onClose?: (() => void) | undefined;
+  /** The state the issue starts in, when it isn't the project default. */
+  stateName?: string | undefined;
   project: string;
   projects: Project[];
   isFlow: boolean;
@@ -122,13 +128,17 @@ export function NewIssueChat({
   const projectMark = destination;
   return (
     <section className="chat-column relative flex min-w-0 flex-col items-center justify-center bg-surface px-8 py-8" aria-label="New issue chat">
-      <button type="button" className="absolute top-4 left-4 hidden text-sm text-accent-ink max-[700px]:block" onClick={onBack}>
-        ← Back to tasks
-      </button>
+      {onClose ? (
+        <IconButton icon="close" label="Close" className="absolute top-3 left-3" onClick={onClose} />
+      ) : (
+        <button type="button" className="absolute top-4 left-4 hidden text-sm text-accent-ink max-[700px]:block" onClick={onBack}>
+          ← Back to tasks
+        </button>
+      )}
       <div className="mb-7 flex flex-col items-center text-center">
         <ProjectMark project={projectMark} size="lg" className="mb-4" />
         <h1 className="text-2xl font-semibold tracking-[-0.02em]">What are we working on?</h1>
-        <p className="mt-2 text-md text-ink-2">Send your first message to create an issue in {destination.name}.</p>
+        <p className="mt-2 text-md text-ink-2">Send your first message to create an issue in {destination.name}{stateName ? `, in ${stateName}` : ""}.</p>
       </div>
       <div className="w-full max-w-[680px]">
         <ComposerShell
