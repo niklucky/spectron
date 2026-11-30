@@ -516,15 +516,13 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
   const keys: Record<string, string> = { "100": "TEAM-1", "101": "TEAM-2", "102": "TEAM-3" };
   let remoteLinks: { id: string; type: typeof types[number]; from: string; to: string }[] = [];
   let sequence = 9000, creates = 0, deletes = 0;
-  // "unlisted": Jira makes the link but doesn't list it until `hidden` is cleared.
-  let failCreate: "" | "forbidden" | "lost" | "unlisted" = "";
-  const hidden = new Set<string>();
+  let failCreate: "" | "forbidden" | "lost" = "";
   let linkTypes = types, failDelete = 0;
   // Runs while Jira is creating a link, before it answers.
   let duringCreate: (() => Promise<unknown>) | null = null;
   const ref = (id: string) => ({ id, key: keys[id]!, fields: { summary: keys[id]!, status: { id: "1", name: "Open" } } });
   const issuelinks = (id: string): JiraIssueLink[] => remoteLinks.flatMap((l): JiraIssueLink[] =>
-    hidden.has(l.id) ? [] : l.from === id ? [{ id: l.id, type: l.type, outwardIssue: ref(l.to) }] : l.to === id ? [{ id: l.id, type: l.type, inwardIssue: ref(l.from) }] : []);
+    l.from === id ? [{ id: l.id, type: l.type, outwardIssue: ref(l.to) }] : l.to === id ? [{ id: l.id, type: l.type, inwardIssue: ref(l.from) }] : []);
   globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
@@ -539,7 +537,6 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
       const body = JSON.parse(String(init!.body));
       remoteLinks.push({ id: String(++sequence), type: types.find(x => x.id === body.type.id)!, from: body.inwardIssue.id, to: body.outwardIssue.id });
       if (failCreate === "lost") { failCreate = ""; throw new Error("socket hang up"); }
-      if (failCreate === "unlisted") { failCreate = ""; hidden.add(String(sequence)); }
       const hook = duringCreate;
       duringCreate = null;
       await hook?.();
@@ -767,63 +764,23 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
     assert.deepEqual(await linkRecords(), []);
   });
 
-  await t.test("a link unlinked before Jira confirmed sending it is deleted there and not re-imported", async () => {
+  await t.test("unlinking after an unconfirmed send never deletes a Jira link Spectron can't prove it made", async () => {
     await reset();
-    // Jira's own link between the same issues is left alone.
-    remoteLinks.push({ id: "8300", type: types[0]!, from: "100", to: "101" });
-    const sendUnconfirmed = async () => {
-      const link = await issues.link("owner", p.id, first.id, second.id);
-      failCreate = "unlisted";
-      await exports.tick();
-      const job = await jobOf("link.create", link.id);
-      assert.equal(job.status, "failed");
-      assert.match(job.error!, /doesn't list it yet/);
-      assert.equal(remoteLinks.length, 2, "Jira made the link");
-      await issues.unlink("owner", p.id, link.id);
-      hidden.clear();
-      return link;
-    };
-
-    // Imported before the export retries: the import leaves the link out.
-    let link = await sendUnconfirmed();
-    await jira.import("owner", p.id, "100");
-    await jira.import("owner", p.id, "101");
-    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["blocks", true]], "imports don't bring it back");
+    const deletesBefore = deletes;
+    const link = await issues.link("owner", p.id, first.id, second.id);
+    failCreate = "lost";
     await exports.tick();
-    assert.equal((await jobOf("link.delete", link.id)).status, "succeeded");
-    assert.deepEqual(remoteLinks.map(l => l.id), ["8300"]);
-    assert.deepEqual((await linkRecords()).filter(([localId]) => localId === link.id), []);
-
-    // Retried before any import: the export finds the link by its issues and type.
-    link = await sendUnconfirmed();
-    await exports.tick();
-    assert.equal((await jobOf("link.delete", link.id)).status, "succeeded");
-    assert.deepEqual(remoteLinks.map(l => l.id), ["8300"]);
-    await jira.import("owner", p.id, "100");
-    await jira.import("owner", p.id, "101");
-    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["blocks", true]]);
-    assert.equal((await linkRecords()).length, 1, "only Jira's own link is tracked");
-
-    // Imported while the link is still in Spectron: the import adopts it as the Spectron link.
-    const historyBefore = (await linkHistory(first.id)).length;
-    link = await issues.link("owner", p.id, first.id, second.id);
-    failCreate = "unlisted";
-    await exports.tick();
-    hidden.clear();
-    await jira.import("owner", p.id, "100");
-    await jira.import("owner", p.id, "101");
-    assert.deepEqual((await linksOf(first.id)).map(l => [l.id === link.id, l.label, l.fromJira]), [[false, "blocks", true], [true, "relates to", false]]);
-    assert.deepEqual((await linkHistory(first.id)).slice(historyBefore), ["created: linked SP-2 TEAM-2"], "adopting it isn't a change");
     const created = await jobOf("link.create", link.id);
+    assert.equal(created.status, "failed");
+    // Whatever the lost request did, Jira now has a Relates link between the issues that a Jira user made.
+    remoteLinks = [{ id: "8300", type: types[1]!, from: "100", to: "101" }];
+    await issues.unlink("owner", p.id, link.id);
     await exports.retry("owner", p.id, "jira", created.id);
     await exports.tick();
-    assert.equal((await jobOf("link.create", link.id)).status, "succeeded");
-    assert.equal(remoteLinks.length, 2, "not sent twice");
-    await issues.unlink("owner", p.id, link.id);
-    await exports.tick();
+    assert.equal(deletes, deletesBefore);
     assert.deepEqual(remoteLinks.map(l => l.id), ["8300"]);
     await jira.import("owner", p.id, "100");
-    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["blocks", true]]);
+    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["relates to", true]], "it reappears read-only");
   });
 
   await t.test("a link waits for an issue that is still being sent to Jira", async () => {
