@@ -497,6 +497,16 @@ function Workspace({
         trpc.issues.history.query({ projectId, id, offset }),
       markRead: workspace.markRead,
       snooze: workspace.snoozeActions,
+      links: {
+        add: async (projectId: string, id: string, targetId: string) => {
+          await trpc.issues.link.mutate({ projectId, id, targetId });
+          await workspace.refresh();
+        },
+        remove: async (projectId: string, linkId: string) => {
+          await trpc.issues.unlink.mutate({ projectId, linkId });
+          await workspace.refresh();
+        },
+      },
       save: workspace.saveIssue,
       setDeleted: workspace.setDeleted,
     }),

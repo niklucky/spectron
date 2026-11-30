@@ -670,6 +670,44 @@ export const issueSnooze = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.issueId] })],
 );
 
+/** A Jira issue on the far side of an imported link that has no local issue yet. */
+export type IssueLinkTarget = { id?: string; key: string; title: string | null; status: string | null; done: boolean };
+
+/**
+ * A link between two issues. Links read the same from both ends; `label` and
+ * `targetLabel` keep how an imported Jira link reads from each side ("blocks" /
+ * "is blocked by"). Local links have no labels and show as "Related".
+ * When a Jira link points at an issue that isn't imported, `externalTarget`
+ * holds it until that issue arrives.
+ */
+export const issueLink = pgTable(
+  "issue_links",
+  {
+    id: text("id").$defaultFn(createId).primaryKey(),
+    projectId: text("project_id").notNull(),
+    issueId: text("issue_id").notNull(),
+    targetIssueId: text("target_issue_id"),
+    externalTarget: jsonb("external_target").$type<IssueLinkTarget>(),
+    label: text("label"),
+    targetLabel: text("target_label"),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    ...dates(),
+  },
+  (t) => [
+    index("issue_links_issue_idx").on(t.issueId),
+    index("issue_links_target_idx").on(t.targetIssueId),
+    index("issue_links_project_idx").on(t.projectId),
+    // One local link per pair, whichever side created it.
+    uniqueIndex("issue_links_local_pair_unique")
+      .on(t.projectId, sql`least(${t.issueId}, ${t.targetIssueId})`, sql`greatest(${t.issueId}, ${t.targetIssueId})`)
+      .where(sql`${t.label} IS NULL AND ${t.targetIssueId} IS NOT NULL`),
+    check("issue_links_one_target", sql`num_nonnulls(${t.targetIssueId}, ${t.externalTarget}) = 1`),
+    check("issue_links_not_self", sql`${t.targetIssueId} IS NULL OR ${t.targetIssueId} <> ${t.issueId}`),
+    foreignKey({ columns: [t.projectId, t.issueId], foreignColumns: [issue.projectId, issue.id], name: "issue_links_issue_fk" }).onDelete("cascade"),
+    foreignKey({ columns: [t.projectId, t.targetIssueId], foreignColumns: [issue.projectId, issue.id], name: "issue_links_target_fk" }).onDelete("cascade"),
+  ],
+);
+
 export const issueHistory = pgTable(
   "issue_history",
   {
@@ -969,7 +1007,7 @@ export const integrationRecord = pgTable(
       .notNull()
       .references(() => jiraIntegration.id, { onDelete: "restrict" }),
     kind: text("kind")
-      .$type<"issue" | "comment" | "worklog" | "attachment">()
+      .$type<"issue" | "comment" | "worklog" | "attachment" | "link">()
       .notNull(),
     localId: text("local_id").notNull(),
     externalId: text("external_id"),
