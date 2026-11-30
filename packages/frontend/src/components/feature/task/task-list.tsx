@@ -62,8 +62,12 @@ function SnoozedRows({ tasks, renderTask, workspaceClock }: SnoozedSectionProps)
     for (const task of tasks) {
       if (!task.snooze?.until) continue;
       const until = Date.parse(task.snooze.until);
-      if (until <= now) continue;
-      next = Math.min(next, until - now > hour ? until - hour : now + minute);
+      const remaining = until - now;
+      if (remaining <= minute) continue; // The workspace handles expiry after the final minute.
+      const nextChange = remaining > hour
+        ? until - hour
+        : until - (Math.ceil(remaining / minute) - 1) * minute;
+      next = Math.min(next, nextChange);
     }
     // The workspace clock already refreshes timed snoozes at least once an hour.
     if (next > now + hour) return;
