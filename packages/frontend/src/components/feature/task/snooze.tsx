@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ISSUE_SNOOZE_MAX_DAYS, type IssueSnooze } from "@spectron/shared";
 import { dateLocale } from "../../../lib/date-format";
 import { Menu, type MenuItem } from "../../ui/menu";
@@ -40,6 +40,8 @@ export function snoozePresets(now = new Date()) {
 export function snoozeShortLabel(snooze: IssueSnooze, now = new Date()): string {
   if (!snooze.until) return "On change";
   const until = new Date(snooze.until);
+  const minutes = Math.ceil((until.getTime() - now.getTime()) / 60_000);
+  if (minutes > 0 && minutes <= 60) return `${minutes}m`;
   const days = Math.round((dayStart(until) - dayStart(now)) / 86_400_000);
   if (days <= 0) return clock(until);
   if (days === 1) return "Tomorrow";
@@ -69,6 +71,7 @@ export function SnoozeMenu({
   onSnooze,
   onUnsnooze,
   className,
+  trigger,
   align = "end",
   onCustom,
 }: {
@@ -77,6 +80,7 @@ export function SnoozeMenu({
   onUnsnooze: () => void;
   /** Opens a Custom dialog owned by a parent that outlives this control (list rows). */
   onCustom?: (() => void) | undefined;
+  trigger?: ReactNode;
   className?: string | undefined;
   align?: "start" | "end";
 }) {
@@ -108,6 +112,7 @@ export function SnoozeMenu({
     <>
       <Menu
         compact
+        trigger={trigger}
         icon="clock"
         align={align}
         label={snooze ? `Snoozed ${snoozeUntilLabel(snooze.until, now)}` : "Snooze in Flow"}

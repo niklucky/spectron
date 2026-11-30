@@ -1,6 +1,9 @@
 import { formatDateTime } from "../../../lib/date-format";
 import { issueAttention, issueSnoozed, messagePlainText } from "@spectron/shared";
 import { SnoozeMenu, snoozeShortLabel, snoozeUntilLabel, type SnoozeActions } from "./snooze";
+import { Icon } from "../../ui/icon";
+import { cn } from "../../ui/cn";
+import { ProjectMark } from "../project";
 import { Avatar } from "../../ui/avatar";
 import { IssueRow } from "../../ui/list";
 import type { Project, TaskListItem } from "./types";
@@ -48,6 +51,39 @@ export function TaskItem({
 }) {
   // Snoozes only shape Flow; project lists keep activity times.
   const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
+  const wakeLabel = snooze && (
+    <span className="inline-flex items-center gap-1 text-sm text-accent-ink tabular-nums" title={snoozeUntilLabel(snooze.until, new Date(now))}>
+      <Icon name="clock" size={13} />
+      {snoozeShortLabel(snooze, new Date(now))}
+    </span>
+  );
+  const menu = snoozeActions && !item.deletedAt && (
+    <SnoozeMenu
+      snooze={snooze}
+      trigger={wakeLabel}
+      className={snooze ? "shrink-0 rounded px-1 py-1 hover:bg-accent-soft" : "bg-surface hairline"}
+      onSnooze={(until) => void snoozeActions.snooze(item.projectId, item.id, until)}
+      onUnsnooze={() => void snoozeActions.unsnooze(item.projectId, item.id)}
+      onCustom={onCustomSnooze}
+    />
+  );
+  if (snooze) {
+    return (
+      <div className={cn("flex items-center gap-1 rounded-md pr-2 hover:bg-surface-2", selectedId === item.id && "bg-surface-2")}>
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-3 text-left text-base text-ink-2"
+          aria-current={selectedId === item.id || undefined}
+          onClick={() => onSelect(item.id, item.project)}
+          title={item.title}
+        >
+          <ProjectMark project={project} size="xs" />
+          <span className="truncate">{item.title}</span>
+        </button>
+        {menu || wakeLabel}
+      </div>
+    );
+  }
   const activity = item.lastActivity;
   const updatedAt = taskActivityTime(item);
   const description = item.description.trim()
@@ -70,18 +106,9 @@ export function TaskItem({
       statusTrigger={item.statusTrigger}
       statusColor={item.stateColor}
       issueKey={item.deletedAt ? `${item.key} · deleted` : item.key}
-      time={snooze ? snoozeShortLabel(snooze, new Date(now)) : formatIssueDate(updatedAt)}
-      timeTitle={snooze ? `Snoozed ${snoozeUntilLabel(snooze.until, new Date(now))}` : formatDateTime(updatedAt)}
-      timeIcon={snooze ? "clock" : undefined}
-      actions={snoozeActions && !item.deletedAt ? (
-        <SnoozeMenu
-          snooze={snooze}
-          className={snooze ? undefined : "bg-surface hairline"}
-          onSnooze={(until) => void snoozeActions.snooze(item.projectId, item.id, until)}
-          onUnsnooze={() => void snoozeActions.unsnooze(item.projectId, item.id)}
-          onCustom={onCustomSnooze}
-        />
-      ) : undefined}
+      time={formatIssueDate(updatedAt)}
+      timeTitle={formatDateTime(updatedAt)}
+      actions={menu}
       title={item.title}
       preview={preview}
       attention={isFlow && item.readState ? issueAttention(item.readState) : undefined}

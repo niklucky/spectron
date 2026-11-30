@@ -567,9 +567,6 @@ function Workspace({
         onClearFilters={clearFilters}
         onSelectTask={workspace.selectTask}
         onNewTask={workspace.startNewIssue}
-        snoozedCount={workspace.snoozedCount}
-        showSnoozed={workspace.showSnoozed}
-        onShowSnoozedChange={workspace.setShowSnoozed}
         snoozeActions={workspace.snoozeActions}
         now={workspace.snoozeClock}
       />
