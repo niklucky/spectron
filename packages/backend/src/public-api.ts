@@ -188,10 +188,16 @@ export function createPublicApiService(db: Database, appURL: string) {
    * the order they were made. Reads hold the caller's membership of the
    * issue's project, which also guards links to Jira issues.
    */
-  async function issueLinks(userId: string, issueId: string) {
+  /** Reads as a member of the issue's project; a missing issue and a private one fail alike. */
+  async function asIssueMember<T>(userId: string, issueId: string, read: (tx: Executor) => Promise<T>) {
     const [own] = await db.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, issueId));
     if (!own) throw new ProjectAccessError("Issue not found.");
-    return asMember(userId, own.projectId, (tx) => readLinks(tx, userId, issueId));
+    return asMember(userId, own.projectId, read).catch((cause: unknown) => {
+      throw cause instanceof ProjectAccessError ? new ProjectAccessError("Issue not found.") : cause;
+    });
+  }
+  async function issueLinks(userId: string, issueId: string) {
+    return asIssueMember(userId, issueId, (tx) => readLinks(tx, userId, issueId));
   }
   async function readLinks(tx: Executor, userId: string, issueId: string) {
     const rows = await tx
@@ -261,17 +267,16 @@ export function createPublicApiService(db: Database, appURL: string) {
    * one per pair, while Jira may link the same issues several times.
    */
   async function linksBetween(userId: string, issueId: string, other: { issueId: string } | { jiraKey: string }) {
-    const [source] = await db.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, issueId));
-    if (!source) throw new ProjectAccessError("Issue not found.");
     // Both local ends must be readable: links into other projects are visible
-    // only to members of both.
-    return asMember(userId, source.projectId, async (tx) => {
+    // only to members of both. Each membership is held for the read.
+    return asIssueMember(userId, issueId, async (tx) => {
       if ("issueId" in other) {
         const [visible] = await tx
           .select({ id: issue.id })
           .from(issue)
           .innerJoin(projectMember, and(eq(projectMember.projectId, issue.projectId), eq(projectMember.userId, userId)))
-          .where(eq(issue.id, other.issueId));
+          .where(eq(issue.id, other.issueId))
+          .for("share", { of: projectMember });
         if (!visible) return [];
       }
       const pair =

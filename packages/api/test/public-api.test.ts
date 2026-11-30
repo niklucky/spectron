@@ -571,6 +571,14 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   await ok(await call("POST", `/issues/${otFirst.id}/links`, token, { target: first.id }), 201);
   assert.equal((await publicApi.linksBetween(owner.id, otFirst.id, { issueId: first.id })).length, 1);
   await assert.rejects(publicApi.linksBetween(outsider.id, otFirst.id, { issueId: first.id }), ProjectAccessError);
+  // A private issue fails the same way as one that doesn't exist.
+  for (const read of [
+    (id: string) => publicApi.linksBetween(outsider.id, id, { jiraKey: "X-1" }),
+    (id: string) => publicApi.issueLinks(outsider.id, id),
+  ]) {
+    const messages = await Promise.all([otFirst.id, "missing_issue_id_00"].map((id) => read(id).catch((e: Error) => e.message)));
+    assert.deepEqual(messages, ["Issue not found.", "Issue not found."]);
+  }
   await ok(await call("DELETE", `/issues/${otFirst.id}/links/${first.id}`, token));
 
   // Content-Length must be a byte count; zero is an empty file.
