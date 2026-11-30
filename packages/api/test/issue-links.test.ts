@@ -198,6 +198,18 @@ test("Issue links: local linking and Jira link import", async (t) => {
 
     // Linking needs write access here and read access there; strangers read as missing.
     await assert.rejects(issues.link("member", p.id, a.id, x.id), /Issue not found/);
+    // A stranger is turned away without waiting on the other project's lock,
+    // so response times don't reveal writes there.
+    const writer = await pool.connect();
+    try {
+      await writer.query("BEGIN");
+      await writer.query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE", [other.id]);
+      const blocked = new Promise((_, reject) => setTimeout(() => reject(new Error("waited on the lock")), 2000));
+      await assert.rejects(Promise.race([issues.link("member", p.id, a.id, x.id), blocked]), /Issue not found/);
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+    }
     await assert.rejects(issues.link("neighbor", p.id, a.id, x.id), /not found/i);
     await assert.rejects(issues.link("outsider", p.id, a.id, x.id), /not found/i);
     assert.equal((await db.select().from(s.issueLink).where(eq(s.issueLink.issueId, a.id))).length, 0);

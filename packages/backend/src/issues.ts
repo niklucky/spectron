@@ -126,6 +126,16 @@ async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<
  */
 async function linkAccess(tx: Tx, userId: string, projectId: string, otherProjectId: string, missing: string) {
   if (otherProjectId === projectId) return issueAccess(tx, userId, projectId, true);
+  // Check membership before taking any lock, so a rejected request never waits
+  // on (and so can't time) writes in a project the caller can't read.
+  // The caller's own project is checked in full first, as issueAccess would.
+  for (const id of [projectId, otherProjectId]) {
+    const [row] = await tx.select({ state: project.state }).from(project)
+      .innerJoin(projectMember, and(eq(projectMember.projectId, project.id), eq(projectMember.userId, userId)))
+      .where(eq(project.id, id));
+    if (!row) throw new ProjectAccessError(id === projectId ? "Project not found or not editable." : missing);
+    if (id === projectId && row.state !== "active") throw new IssueInputError("Archived projects are read-only.");
+  }
   for (const id of [projectId, otherProjectId].sort())
     await tx.select({ id: project.id }).from(project).where(eq(project.id, id)).for(id === projectId ? "update" : "share");
   const own = await issueAccess(tx, userId, projectId, true);
