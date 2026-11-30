@@ -16,7 +16,7 @@ import type {
 import { useTheme } from "@spectron/frontend/hooks/use-theme";
 import type { WorkspaceDialogName } from "@spectron/frontend/components/feature/workspace";
 import type { Task, Project } from "@spectron/frontend/components/feature/task";
-import { isProjectSection, type ProjectSection } from "@spectron/frontend/components/feature/project";
+import { defaultProjectSection, isProjectSection, type ProjectSection } from "@spectron/frontend/components/feature/project";
 import { trpc } from "../lib/trpc";
 
 export type WorkspaceView = "flow" | "overview" | "project";
@@ -35,8 +35,8 @@ type Route = {
  *   #flow                          inbox across projects
  *   #flow/:project/:issue          issue opened from the inbox
  *   #overview                      personal dashboard
- *   #project/:id                   project overview
- *   #project/:id/:section          wiki | issues | board | gantt | settings
+ *   #project/:id                   project home (the default section, board)
+ *   #project/:id/:section          board | issues | settings | overview | wiki | gantt
  *   #project/:id/issues/:issue     issue inside the project
  *   #project/:id/board/:issue      issue opened over the board
  *   #project/:id/board/new/:state  new issue started from a board column
@@ -49,7 +49,7 @@ function readRoute(projects: Project[]): Route {
   if (parts[0] === "overview" && projects.length)
     return { view: "overview", isFlow: false, project, section: "overview", id: "", stateId: "" };
   if (parts[0] === "project" && projects.length) {
-    const section: ProjectSection = isProjectSection(parts[2]) ? parts[2] : parts[2] ? "issues" : "overview";
+    const section: ProjectSection = isProjectSection(parts[2]) ? parts[2] : parts[2] ? "issues" : defaultProjectSection;
     const id = isProjectSection(parts[2]) ? (section === "issues" || section === "board" ? parts[3] ?? "" : "") : parts[2] ?? "";
     const stateId = section === "board" && id === "new" ? parts[4] ?? "" : "";
     return { view: "project", isFlow: false, project, section, id, stateId };
@@ -64,8 +64,7 @@ const taskHash = (project: string, id: string, flow: boolean) =>
     : `#project/${project}/issues${id ? `/${id}` : ""}`;
 const boardHash = (project: string, id: string, stateId = "") =>
   `#project/${project}/board${id ? `/${id}` : ""}${id === "new" && stateId ? `/${stateId}` : ""}`;
-const sectionHash = (project: string, section: ProjectSection) =>
-  section === "overview" ? `#project/${project}` : `#project/${project}/${section}`;
+const sectionHash = (project: string, section: ProjectSection) => `#project/${project}/${section}`;
 
 // An older list response or a slower tab must never move a read receipt backwards.
 function withReadReceipt(issue: IssueSummary, seenThrough: string | null | undefined): IssueSummary {
@@ -461,7 +460,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       setQuery("");
       setMobileChat(false);
     },
-    selectProject: (id: string, section: ProjectSection = "overview") => {
+    selectProject: (id: string, section: ProjectSection = defaultProjectSection) => {
       navigateSection(id, section);
       setQuery("");
       setMobileChat(false);

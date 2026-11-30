@@ -114,7 +114,7 @@ export type PageTab<T extends string> = {
   value: T;
   label: string;
   icon?: IconName | undefined;
-  /** Not built yet: rendered, but muted and inert. */
+  /** Not built yet: rendered muted, still reachable. */
   soon?: boolean | undefined;
 };
 
@@ -144,7 +144,9 @@ export function PageTabs<T extends string>({
               "flex h-7 items-center gap-1.5 rounded-md px-2 text-sm whitespace-nowrap transition-colors",
               active
                 ? "bg-surface-3 font-medium text-ink"
-                : "text-ink-2 hover:bg-surface-2 hover:text-ink",
+                : tab.soon
+                  ? "text-ink-3 hover:bg-surface-2 hover:text-ink-2"
+                  : "text-ink-2 hover:bg-surface-2 hover:text-ink",
             )}
           >
             {tab.icon && <Icon name={tab.icon} size={14} className={active ? "text-ink" : "text-ink-3"} />}
