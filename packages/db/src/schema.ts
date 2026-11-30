@@ -377,6 +377,7 @@ export const project = pgTable("projects", {
   url: text("url"),
   logo: text("logo"),
   issueCounter: integer("issue_counter").default(0).notNull(),
+  boardDoneLimit: integer("board_done_limit").default(10).notNull(),
   ...dates(),
 });
 

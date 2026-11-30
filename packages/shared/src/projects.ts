@@ -12,9 +12,14 @@ export type ProjectSummary = {
   logo: string | null;
   state: "active" | "archived";
   role: "owner" | "member";
+  /** How many issues a finished or cancelled board column shows before "Show more". */
+  boardDoneLimit: number;
   createdAt: string;
   updatedAt: string;
 };
+export const BOARD_DONE_LIMIT_MAX = 200;
+/** The choices offered in project settings; the API accepts any whole number up to the maximum. */
+export const boardDoneLimits = [5, 10, 20, 50] as const;
 export function normalizeProjectURL(value: string | null): string | null {
   if (!value?.trim()) return null;
   const raw = value.trim();

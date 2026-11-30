@@ -262,6 +262,31 @@ test("File uploads, reusable attachments and authorized delivery", async (t) => 
       assert.equal(linked.length, 1);
       assert.equal(linked[0]!.id, uploaded.id);
       assert.equal(created.description, "**Details**");
+      // The issue list carries what a board card needs: the first image as its cover.
+      const bare = await data<IssueSummary>(
+        await call("issues.create", owner, { projectId: p.id, title: "No attachments" }, true),
+      );
+      const listed = await data<IssueSummary[]>(
+        await call("issues.list", owner, { projectId: p.id }),
+      );
+      const withCover = listed.find((row) => row.id === created.id)!;
+      assert.deepEqual(withCover.cover, { projectFileId: uploaded.projectFileId, filename: uploaded.filename });
+      assert.equal(withCover.attachmentCount, 1);
+      const withoutCover = listed.find((row) => row.id === bare.id)!;
+      assert.equal(withoutCover.cover, null);
+      assert.equal(withoutCover.attachmentCount, 0);
+      // A file posted with a comment is the issue's file too; the same file on both counts once.
+      const file = { projectId: p.id, projectFileId: uploaded.projectFileId };
+      const text = [{ type: "text", text: "See the screenshot" }];
+      for (const issueId of [bare.id, created.id])
+        await data(await call("comments.create", owner, { projectId: p.id, issueId, parentId: null, body: text, files: [file] }, true));
+      const afterComments = await data<IssueSummary[]>(
+        await call("issues.list", owner, { projectId: p.id }),
+      );
+      const commented = afterComments.find((row) => row.id === bare.id)!;
+      assert.deepEqual(commented.cover, { projectFileId: uploaded.projectFileId, filename: uploaded.filename });
+      assert.equal(commented.attachmentCount, 1);
+      assert.equal(afterComments.find((row) => row.id === created.id)!.attachmentCount, 1);
       const before = await data<IssueSummary[]>(
         await call("issues.list", owner, { projectId: q.id }),
       );

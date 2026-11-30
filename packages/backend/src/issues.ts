@@ -8,11 +8,13 @@ import {
 import { and, asc, desc, eq, isNull, inArray, getTableColumns, or, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
+  filePreviewKind,
   formatWorklogDuration,
   issueTimestamp,
   validateIssueTiming,
 } from "@spectron/shared";
 import type {
+  IssueCover,
   IssueFields,
   IssueLink,
   IssueOptionInput,
@@ -495,6 +497,58 @@ export function createIssueService(db: Database) {
           .where(and(eq(schema.projectIntegration.projectId, projectId), eq(schema.integrationEntity.entityType, "issue")));
         const trackerKeys = new Map(trackerLinks.map(link => [link.localId, link.key]));
         const issueLinks = await projectLinks(tx, userId, projectId);
+        const { issueAttachment, projectFile, storedFile } = schema;
+        const attached = await tx
+          .select({
+            issueId: issueAttachment.issueId,
+            projectFileId: issueAttachment.projectFileId,
+            filename: storedFile.filename,
+            contentType: storedFile.contentType,
+          })
+          .from(issueAttachment)
+          .innerJoin(projectFile, eq(projectFile.id, issueAttachment.projectFileId))
+          .innerJoin(storedFile, eq(storedFile.id, projectFile.fileId))
+          .where(and(
+            eq(issueAttachment.projectId, projectId),
+            isNull(issueAttachment.deletedAt),
+            isNull(projectFile.deletedAt),
+            isNull(storedFile.deletedAt),
+            eq(storedFile.status, "ready"),
+          ))
+          .orderBy(asc(issueAttachment.position), asc(issueAttachment.id));
+        // Files posted with comments are the issue's files too, as in its Files panel.
+        const { commentAttachment } = schema;
+        const commented = await tx
+          .select({
+            issueId: issueComment.issueId,
+            projectFileId: commentAttachment.projectFileId,
+            filename: storedFile.filename,
+            contentType: storedFile.contentType,
+          })
+          .from(commentAttachment)
+          .innerJoin(issueComment, eq(issueComment.id, commentAttachment.commentId))
+          .innerJoin(projectFile, eq(projectFile.id, commentAttachment.projectFileId))
+          .innerJoin(storedFile, eq(storedFile.id, projectFile.fileId))
+          .where(and(
+            eq(commentAttachment.projectId, projectId),
+            isNull(commentAttachment.deletedAt),
+            isNull(projectFile.deletedAt),
+            isNull(storedFile.deletedAt),
+            eq(storedFile.status, "ready"),
+          ))
+          .orderBy(asc(commentAttachment.createdAt), asc(commentAttachment.position), asc(commentAttachment.id));
+        const attachmentCounts = new Map<string, number>();
+        const covers = new Map<string, IssueCover>();
+        const counted = new Set<string>();
+        // The issue's own attachments come first, so they win the cover.
+        for (const file of [...attached, ...commented]) {
+          const key = `${file.issueId}:${file.projectFileId}`;
+          if (counted.has(key)) continue;
+          counted.add(key);
+          attachmentCounts.set(file.issueId, (attachmentCounts.get(file.issueId) ?? 0) + 1);
+          if (!covers.has(file.issueId) && filePreviewKind(file.contentType) === "image")
+            covers.set(file.issueId, { projectFileId: file.projectFileId, filename: file.filename });
+        }
         return rows.map(({ seenThrough, snoozeUntil, snoozedAt, ...row }) => {
           const lastActivity = activity.get(row.id) ?? null;
           const mention = mentionedAt.get(row.id) ?? null;
@@ -507,6 +561,8 @@ export function createIssueService(db: Database) {
             ...summary(row, p.key),
             authorId: row.authorId ?? external.find(person => person.id === row.externalAuthorId)?.localUserId ?? row.externalAuthorId!,
             trackerKey: trackerKeys.get(row.id) ?? null,
+            cover: covers.get(row.id) ?? null,
+            attachmentCount: attachmentCounts.get(row.id) ?? 0,
             lastActivity,
             readState: { activityAt, seenThrough: seenThrough?.toISOString() ?? null, mentionedAt: mention },
             snooze: snoozedAt ? { until: snoozeUntil?.toISOString() ?? null, snoozedAt: snoozedAt.toISOString() } : null,

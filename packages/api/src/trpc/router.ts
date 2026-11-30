@@ -1,5 +1,5 @@
 import { agentCommands } from '@spectron/shared';
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -786,6 +786,18 @@ export const appRouter = t.router({
     create: authenticated
       .input(projectInput)
       .mutation(({ ctx, input }) => ctx.projects.create(ctx.userId, input)),
+    setBoardDoneLimit: authenticated
+      .input(
+        z
+          .object({
+            id: applicationId,
+            limit: z.number().int().min(1).max(BOARD_DONE_LIMIT_MAX),
+          })
+          .strict(),
+      )
+      .mutation(({ ctx, input }) =>
+        ctx.projects.setBoardDoneLimit(ctx.userId, input.id, input.limit),
+      ),
     update: authenticated
       .input(projectInput.extend({ id: applicationId }))
       .mutation(({ ctx, input: { id, ...input } }) =>

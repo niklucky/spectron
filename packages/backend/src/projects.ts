@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
+  BOARD_DONE_LIMIT_MAX,
   normalizeProjectURL,
   type CreateProjectInput,
   type ProjectSummary,
@@ -23,6 +24,7 @@ export function createProjectService(db: Database) {
     logo: row.logo,
     state: row.state,
     role,
+    boardDoneLimit: row.boardDoneLimit,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   });
@@ -94,6 +96,37 @@ export function createProjectService(db: Database) {
             ),
           );
         return summary(archived!, "owner");
+      });
+    },
+    /** Owner-only: how many issues the board's finished and cancelled columns show at first. */
+    async setBoardDoneLimit(userId: string, id: string, limit: number) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > BOARD_DONE_LIMIT_MAX)
+        throw new IssueInputError(`Show between 1 and ${BOARD_DONE_LIMIT_MAX} issues.`);
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ state: project.state })
+          .from(project)
+          .where(eq(project.id, id))
+          .for("update");
+        const [owner] = await tx
+          .select()
+          .from(projectMember)
+          .where(
+            and(
+              eq(projectMember.projectId, id),
+              eq(projectMember.userId, userId),
+              eq(projectMember.role, "owner"),
+            ),
+          )
+          .for("share");
+        if (!row || !owner || row.state !== "active")
+          throw new ProjectAccessError("Project not found or not editable.");
+        const [updated] = await tx
+          .update(project)
+          .set({ boardDoneLimit: limit })
+          .where(eq(project.id, id))
+          .returning();
+        return summary(updated!, "owner");
       });
     },
     async update(userId: string, id: string, input: CreateProjectInput) {

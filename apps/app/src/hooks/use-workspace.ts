@@ -26,6 +26,8 @@ type Route = {
   project: string;
   section: ProjectSection;
   id: string;
+  /** The state a new issue starts in, when it is created from a board column. */
+  stateId: string;
 };
 
 /**
@@ -36,6 +38,8 @@ type Route = {
  *   #project/:id                   project overview
  *   #project/:id/:section          wiki | issues | board | gantt | settings
  *   #project/:id/issues/:issue     issue inside the project
+ *   #project/:id/board/:issue      issue opened over the board
+ *   #project/:id/board/new/:state  new issue started from a board column
  *   #project/:id/:issue            legacy issue link, treated as issues/:issue
  */
 function readRoute(projects: Project[]): Route {
@@ -43,13 +47,14 @@ function readRoute(projects: Project[]): Route {
   const project =
     projects.find((p) => p.id === parts[1])?.id || projects[0]?.id || "";
   if (parts[0] === "overview" && projects.length)
-    return { view: "overview", isFlow: false, project, section: "overview", id: "" };
+    return { view: "overview", isFlow: false, project, section: "overview", id: "", stateId: "" };
   if (parts[0] === "project" && projects.length) {
     const section: ProjectSection = isProjectSection(parts[2]) ? parts[2] : parts[2] ? "issues" : "overview";
-    const id = isProjectSection(parts[2]) ? (section === "issues" ? parts[3] ?? "" : "") : parts[2] ?? "";
-    return { view: "project", isFlow: false, project, section, id };
+    const id = isProjectSection(parts[2]) ? (section === "issues" || section === "board" ? parts[3] ?? "" : "") : parts[2] ?? "";
+    const stateId = section === "board" && id === "new" ? parts[4] ?? "" : "";
+    return { view: "project", isFlow: false, project, section, id, stateId };
   }
-  return { view: "flow", isFlow: true, project, section: "issues", id: parts[0] === "flow" ? parts[2] ?? "" : "" };
+  return { view: "flow", isFlow: true, project, section: "issues", id: parts[0] === "flow" ? parts[2] ?? "" : "", stateId: "" };
 }
 const taskHash = (project: string, id: string, flow: boolean) =>
   flow
@@ -57,6 +62,8 @@ const taskHash = (project: string, id: string, flow: boolean) =>
       ? `#flow/${project}/${id}`
       : "#flow"
     : `#project/${project}/issues${id ? `/${id}` : ""}`;
+const boardHash = (project: string, id: string, stateId = "") =>
+  `#project/${project}/board${id ? `/${id}` : ""}${id === "new" && stateId ? `/${stateId}` : ""}`;
 const sectionHash = (project: string, section: ProjectSection) =>
   section === "overview" ? `#project/${project}` : `#project/${project}/${section}`;
 
@@ -101,7 +108,9 @@ export function useWorkspace(projects: Project[], userId: string) {
       return {};
     }
   });
-  const filterScope = route.isFlow ? "flow" : route.project;
+  const onBoard = route.view === "project" && route.section === "board";
+  // The board keeps its own filters: narrowing it must not narrow the issue list.
+  const filterScope = route.isFlow ? "flow" : onBoard ? `board:${route.project}` : route.project;
   const [filterClock, setFilterClock] = useState(() => new Date());
   useEffect(() => {
     const refresh = () => setFilterClock(previous => refreshDateClock(previous));
@@ -244,14 +253,25 @@ export function useWorkspace(projects: Project[], userId: string) {
     const timer = window.setTimeout(() => setNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const navigate = (project: string, id: string, isFlow: boolean) => {
-    history.pushState(null, "", taskHash(project, id, isFlow));
-    setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section: "issues", id });
+  /**
+   * `board` keeps the issue over the project's board instead of the issue list.
+   * `stateId` is the column a new issue was started from; it rides in the URL
+   * so Back and Forward restore the draft with its column.
+   */
+  const navigate = (project: string, id: string, isFlow: boolean, board = false, stateId = "") => {
+    const section: ProjectSection = board && !isFlow ? "board" : "issues";
+    if (section !== "board" || id !== "new") stateId = "";
+    history.pushState(null, "", section === "board" ? boardHash(project, id, stateId) : taskHash(project, id, isFlow));
+    setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId });
   };
   const navigateSection = (project: string, section: ProjectSection) => {
     history.pushState(null, "", sectionHash(project, section));
-    setRoute({ view: "project", isFlow: false, project, section, id: "" });
+    setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
   };
+  const newIssueStateId =
+    route.id === "new" && settings[route.project]?.states.some((state) => state.id === route.stateId && !state.deletedAt)
+      ? route.stateId
+      : null;
   const allTasks: Task[] = useMemo(
     () =>
       issues
@@ -315,12 +335,12 @@ export function useWorkspace(projects: Project[], userId: string) {
     generation.current++;
     setLoading(false);
     setError("");
-    // Mutations return the issue without the caller's read and snooze state, or its links.
+    // Mutations return the issue without the caller's read and snooze state, its links or its cover.
     setIssues((previous) => {
       const old = previous.find((i) => i.id === row.id);
       return [
         ...previous.filter((i) => i.id !== row.id),
-        { ...(old?.readState && { readState: old.readState }), ...row, snooze: row.snooze ?? old?.snooze ?? null, links: row.links ?? old?.links ?? [] },
+        { ...(old?.readState && { readState: old.readState }), ...(old?.cover && { cover: old.cover }), ...(old?.attachmentCount !== undefined && { attachmentCount: old.attachmentCount }), ...row, snooze: row.snooze ?? old?.snooze ?? null, links: row.links ?? old?.links ?? [] },
       ];
     });
   }, []);
@@ -355,9 +375,18 @@ export function useWorkspace(projects: Project[], userId: string) {
     projectId: string,
     projectFileIds: string[] = [],
   ) => {
+    // The column from the draft's link. A link can outlive its column: one that is
+    // unknown or removed falls back to the project's default state. The states may
+    // not have loaded yet when a deep link is submitted at once, so ask for them.
+    let stateId: string | null = null;
+    if (projectId === route.project && route.id === "new" && route.stateId) {
+      const { states } = settings[projectId] ?? (await trpc.issues.settings.query({ projectId }));
+      if (states.some((state) => state.id === route.stateId && !state.deletedAt)) stateId = route.stateId;
+    }
     const row = await trpc.issues.create.mutate({
       projectId,
       ...firstMessageFields(title),
+      ...(stateId ? { stateId } : {}),
       projectFileIds,
     });
     apply(row);
@@ -365,7 +394,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       sessionStorage.setItem("issue-view", "chat");
     } catch {}
     await refresh();
-    navigate(projectId, row.id, route.isFlow);
+    navigate(projectId, row.id, route.isFlow, onBoard && projectId === route.project);
     setQuery("");
     setMobileChat(true);
     setModal(null);
@@ -382,9 +411,18 @@ export function useWorkspace(projects: Project[], userId: string) {
     selectedId: task?.id ?? route.id,
     task,
     creatingIssue: route.id === "new",
-    startNewIssue: () => {
-      navigate(route.project, "new", route.isFlow);
+    /** `stateId` starts the issue in that state; it is ignored unless it is a string (click handlers pass events). */
+    startNewIssue: (stateId?: unknown) => {
+      navigate(route.project, "new", route.isFlow, onBoard, typeof stateId === "string" ? stateId : "");
       setMobileChat(true);
+    },
+    newIssueStateId,
+    /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
+    newIssueDraftKey: route.id === "new" ? route.stateId : "",
+    /** Puts away the issue opened over the board. */
+    closeBoardIssue: () => {
+      navigate(route.project, "", false, true);
+      setMobileChat(false);
     },
     tasks,
     snoozeActions,
@@ -415,7 +453,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     openModal: setModal,
     createTask,
     selectTask: (id: string, project: string) => {
-      navigate(project, id, route.isFlow);
+      navigate(project, id, route.isFlow, onBoard && project === route.project);
       setMobileChat(true);
     },
     selectFlow: () => {
@@ -435,7 +473,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     },
     selectOverview: () => {
       history.pushState(null, "", "#overview");
-      setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "" });
+      setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
       setQuery("");
       setMobileChat(false);
     },

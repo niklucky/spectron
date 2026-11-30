@@ -75,10 +75,13 @@ export function IssuePanel({
   issues,
   actions,
   onBack,
+  onClose,
   onCopy,
   onSelect,
   onActivityChange,
 }: {
+  /** Shown over another view (the board): adds a close control at every width. */
+  onClose?: (() => void) | undefined;
   issue: IssueSummary;
   live?: import("@spectron/shared").SubscribeToFlow;
   settings: IssueSettings;
@@ -364,7 +367,9 @@ export function IssuePanel({
     <main className="chat-column relative flex min-w-0 bg-surface" aria-label={`${issue.key} issue`}>
       <div className="relative flex min-w-0 flex-1 flex-col" data-view={detail}>
         <header className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center gap-2.5 py-2.5 pr-3.5 pl-5 glass">
-          <span className="hidden max-[700px]:contents"><IconButton icon="back" label="Back to tasks" onClick={onBack} /></span>
+          {onClose
+            ? <IconButton icon="close" label="Close issue" className="-ml-2" onClick={onClose} />
+            : <span className="hidden max-[700px]:contents"><IconButton icon="back" label="Back to tasks" onClick={onBack} /></span>}
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <button type="button" className="mono shrink-0 text-xs text-ink-3 hover:text-ink" title={keyCopied ? "Copied!" : "Click to copy key"} aria-label={keyCopied ? "Issue key copied" : `Copy issue key ${issue.key}`} onClick={async () => {
               try { await navigator.clipboard.writeText(issue.key); setKeyCopied(true); }

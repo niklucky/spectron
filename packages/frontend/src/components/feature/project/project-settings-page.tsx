@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { boardDoneLimits } from "@spectron/shared";
 import type {
   CreateProjectInput,
   ProjectSummary,
@@ -10,6 +11,7 @@ import { Button } from "../../ui/button";
 import { Avatar } from "../../ui/avatar";
 import { Input } from "../../ui/input";
 import { Pill } from "../../ui/pill";
+import { Segmented } from "../../ui/segmented";
 import { Breadcrumbs } from "../../ui/page-shell";
 import { Feedback, SettingsLayout, SettingsNav, SettingsSection, SettingsTitle } from "../../ui/settings";
 import {
@@ -26,6 +28,7 @@ export type ProjectSettingsActions = {
   fields: FieldActions;
   issueSettings: IssueSettingsActions;
   update: (input: CreateProjectInput) => Promise<void>;
+  setBoardDoneLimit: (limit: number) => Promise<void>;
   members: () => Promise<ProjectMemberSummary[]>;
   invitations: () => Promise<InvitationSummary[]>;
   invite: (email: string) => Promise<InvitationSummary>;
@@ -33,7 +36,7 @@ export type ProjectSettingsActions = {
   discoverLogo: (url: string) => Promise<{ logo: string | null }>;
 };
 
-const tabs = ["general", "members", "states", "priorities", "types", "tags", "fields", "integrations", "local-apps"] as const;
+const tabs = ["general", "members", "states", "priorities", "types", "tags", "fields", "board", "integrations", "local-apps"] as const;
 type Tab = (typeof tabs)[number];
 const titles: Record<Tab, { label: string; description: string }> = {
   general: { label: "General", description: "Name, issue prefix, website and logo." },
@@ -43,6 +46,7 @@ const titles: Record<Tab, { label: string; description: string }> = {
   types: { label: "Types", description: "Kinds of work: bugs, features, chores." },
   tags: { label: "Tags", description: "Free labels for grouping issues." },
   fields: { label: "Fields", description: "Custom fields on this project’s issues." },
+  board: { label: "Board", description: "How the project board lays out its columns." },
   integrations: { label: "Integrations", description: "Services connected to this project, and what else is available." },
   "local-apps": { label: "Local apps", description: "Your Codex and T3 Code workspace on this computer." },
 };
@@ -146,6 +150,13 @@ export function ProjectSettingsPage({
         </>
       ) : tab === "local-apps" ? (
         localAppSettings
+      ) : tab === "board" ? (
+        <BoardSettings
+          owner={owner}
+          limit={project.boardDoneLimit}
+          onSave={actions.setBoardDoneLimit}
+          onBusyChange={setBusy}
+        />
       ) : tab === "fields" ? (
         <ProjectFields actions={actions.fields} owner={owner} onBusyChange={setBusy} />
       ) : tab === "integrations" ? (
@@ -222,6 +233,56 @@ function ArchiveProject({
           <Button variant="secondary" disabled={disabled} onClick={() => setConfirming(true)}>Archive project…</Button>
         </div>
       )}
+    </SettingsSection>
+  );
+}
+
+function BoardSettings({
+  owner,
+  limit,
+  onSave,
+  onBusyChange,
+}: {
+  owner: boolean;
+  limit: number;
+  onSave: (limit: number) => Promise<void>;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  // A limit set through the API stays selectable next to the usual choices.
+  const choices = [...new Set([...boardDoneLimits, limit])].sort((a, b) => a - b);
+  return (
+    <SettingsSection
+      title="Finished columns"
+      description="Done and cancelled columns keep growing, so the board shows only their latest issues. The rest stay one click away under “Show more”."
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <Segmented
+          label="Issues shown in finished columns"
+          value={String(limit)}
+          options={choices.map((value) => ({ value: String(value), label: String(value) }))}
+          onChange={(value) => {
+            if (!owner || busy || Number(value) === limit) return;
+            setBusy(true);
+            onBusyChange(true);
+            setError("");
+            setSaved(false);
+            onSave(Number(value))
+              .then(() => setSaved(true))
+              .catch((cause) => setError(cause instanceof Error ? cause.message : "Couldn’t save the board settings."))
+              .finally(() => {
+                setBusy(false);
+                onBusyChange(false);
+              });
+          }}
+          className={owner && !busy ? undefined : "pointer-events-none opacity-60"}
+        />
+        <span className="text-sm text-ink-2">latest issues per column</span>
+      </div>
+      {!owner && <p className="text-sm text-ink-2">Only the project owner can change this.</p>}
+      <Feedback error={error} feedback={saved ? "Saved for everyone in the project." : undefined} />
     </SettingsSection>
   );
 }
