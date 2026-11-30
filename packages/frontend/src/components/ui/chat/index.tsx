@@ -55,7 +55,7 @@ export type MessageAuthor = {
 
 /**
  * One message. People and agents share the anatomy: avatar, name line, body.
- * `own` renders a right-aligned inverted bubble without avatar or name.
+ * `own` renders a right-aligned muted bubble without avatar or name.
  */
 export function MessageRow({
   author,

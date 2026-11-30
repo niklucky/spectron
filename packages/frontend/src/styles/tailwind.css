@@ -357,22 +357,12 @@
     margin-right: 6px;
     accent-color: var(--sp-accent);
   }
-  /* Own messages: inverted bubble on the right. */
+  /* Own messages: muted bubble on the right. */
   .own-bubble .prose-chat {
-    background: var(--sp-ink);
-    color: var(--sp-surface);
+    background: var(--sp-surface-2);
+    color: var(--sp-ink);
     padding: 8px 14px;
     border-radius: 14px 14px 4px 14px;
-  }
-  .own-bubble .prose-chat code,
-  .own-bubble .mention,
-  .own-bubble .command {
-    background: rgb(255 255 255 / 0.16);
-    color: var(--sp-surface);
-  }
-  .own-bubble .prose-chat a {
-    color: inherit;
-    text-decoration-color: rgb(255 255 255 / 0.4);
   }
 }
 
