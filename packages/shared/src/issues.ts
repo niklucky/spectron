@@ -84,8 +84,8 @@ export function issueSnoozed(
  * have none and read as "Related". `fromJira` links are managed in Jira.
  *
  * The other issue can belong to another project. Links to a project the
- * viewer isn't a member of are left out, except Jira links, which show the
- * Jira key only (`external`).
+ * viewer isn't a member of are left out. Jira links stay within one project:
+ * an issue imported by another project shows as its Jira key (`external`).
  */
 export type IssueLink = {
   id: string;

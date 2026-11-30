@@ -68,7 +68,8 @@ export async function seedIssueSettings(tx: Tx, projectId: string) {
 /**
  * Every issue's links in the project, as seen from each end. The other end can
  * be in another project: links into projects the user isn't a member of are
- * left out, except Jira links, which show only the other issue's Jira key.
+ * left out entirely, so nothing about that project shows, not even whether its
+ * issue is deleted. Jira links stay within one project.
  */
 async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<Map<string, IssueLink[]>> {
   const { issueLink, integrationRecord } = schema;
@@ -82,7 +83,7 @@ async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<
   const others = new Map((ends.length ? await tx
     .select({
       id: issue.id, projectId: issue.projectId, number: issue.number, title: issue.title,
-      externalKey: issue.externalKey, deletedAt: issue.deletedAt, projectKey: project.key,
+      deletedAt: issue.deletedAt, projectKey: project.key,
       stateName: issueState.name, trigger: issueState.trigger, color: issueState.color,
     })
     .from(issue)
@@ -96,14 +97,10 @@ async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<
   // `issueId` is seen from `fromId`, an issue of this project.
   const local = (id: string, fromId: string, otherId: string, label: string | null, fromJira: boolean) => {
     const other = others.get(otherId);
-    if (!other || other.deletedAt) return;
-    if (other.projectId === projectId || memberOf.has(other.projectId)) {
-      const state = other.stateName ? { name: other.stateName, trigger: other.trigger!, color: other.color } : null;
-      const linked = { projectId: other.projectId, key: `${other.projectKey}-${other.number}`, title: other.title, state };
-      add(fromId, { id, issueId: other.id, issue: linked, external: null, label, fromJira });
-    } else if (fromJira && other.externalKey) {
-      add(fromId, { id, issueId: null, issue: null, external: { key: other.externalKey, title: null, status: null, done: false }, label, fromJira });
-    }
+    if (!other || (other.projectId !== projectId && !memberOf.has(other.projectId)) || other.deletedAt) return;
+    const state = other.stateName ? { name: other.stateName, trigger: other.trigger!, color: other.color } : null;
+    const linked = { projectId: other.projectId, key: `${other.projectKey}-${other.number}`, title: other.title, state };
+    add(fromId, { id, issueId: other.id, issue: linked, external: null, label, fromJira });
   };
   for (const { link, record } of rows) {
     const fromJira = !!record;
@@ -125,17 +122,18 @@ async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<
  * Changing a link needs write access to the issue's project and read access to
  * the other end's. Projects lock in id order so links made from both sides at
  * once can't deadlock. Both projects must be active: a link shows on both ends.
+ * The caller's own project is checked first, so its errors never depend on the other end.
  */
 async function linkAccess(tx: Tx, userId: string, projectId: string, otherProjectId: string, missing: string) {
   if (otherProjectId === projectId) return issueAccess(tx, userId, projectId, true);
+  for (const id of [projectId, otherProjectId].sort())
+    await tx.select({ id: project.id }).from(project).where(eq(project.id, id)).for(id === projectId ? "update" : "share");
+  const own = await issueAccess(tx, userId, projectId, true);
   // The other project's issues read as missing to non-members.
-  const readOther = () => issueAccess(tx, userId, otherProjectId).catch((error: unknown) => {
+  const other = await issueAccess(tx, userId, otherProjectId).catch((error: unknown) => {
     throw error instanceof ProjectAccessError ? new ProjectAccessError(missing) : error;
   });
-  const other = otherProjectId < projectId ? await readOther() : undefined;
-  const own = await issueAccess(tx, userId, projectId, true);
-  const target = other ?? await readOther();
-  if (target.state !== "active") throw new IssueInputError("Archived projects are read-only.");
+  if (other.state !== "active") throw new IssueInputError("Archived projects are read-only.");
   return own;
 }
 const summary = (

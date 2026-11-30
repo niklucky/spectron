@@ -17,7 +17,8 @@ export async function attachFlowEvents(server: ServerType, pool: Pool, auth: Aut
   let release: (() => void) | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Map<string, FlowChange>();
+  // `visibleTo`: a project the recipient must also belong to, e.g. the other end of a cross-project link.
+  const pending = new Map<string, FlowChange & { visibleTo?: string }>();
   let sending = false;
 
   function send(ws: WebSocket, message: FlowMessage) {
@@ -38,22 +39,28 @@ export async function attachFlowEvents(server: ServerType, pool: Pool, auth: Aut
     if (!sessions.size || !batch.length) return;
     sending = true;
     try {
-      const { rows } = await pool.query<{ id: string; project_id: string }>(
-        `SELECT s.id, m.project_id FROM sessions s JOIN project_members m ON m.user_id = s.user_id
-         JOIN projects p ON p.id = m.project_id AND p.state = 'active'
+      const { rows } = await pool.query<{ id: string; project_id: string; active: boolean }>(
+        `SELECT s.id, m.project_id, p.state = 'active' AS active FROM sessions s JOIN project_members m ON m.user_id = s.user_id
+         JOIN projects p ON p.id = m.project_id
          WHERE s.id = ANY($1::text[]) AND s.expires_at > now() AND m.project_id = ANY($2::text[])`,
-        [[...new Set([...sessions.values()].map(s => s.id))], [...new Set(batch.map(c => c.projectId))]],
+        [[...new Set([...sessions.values()].map(s => s.id))], [...new Set(batch.flatMap(c => c.visibleTo ? [c.projectId, c.visibleTo] : [c.projectId]))]],
       );
-      const allowed = new Map<string, Set<string>>();
+      const allowed = new Map<string, { active: Set<string>; member: Set<string> }>();
       for (const row of rows) {
-        const projects = allowed.get(row.id) ?? new Set<string>();
-        projects.add(row.project_id);
+        const projects = allowed.get(row.id) ?? { active: new Set<string>(), member: new Set<string>() };
+        projects.member.add(row.project_id);
+        if (row.active) projects.active.add(row.project_id);
         allowed.set(row.id, projects);
       }
       for (const [ws, session] of sessions) {
         const projects = allowed.get(session.id);
         if (!projects) continue;
-        const changes = batch.filter(c => projects.has(c.projectId));
+        const delivered = new Map<string, FlowChange>();
+        for (const { projectId, issueId, kind, visibleTo } of batch) {
+          if (projects.active.has(projectId) && (!visibleTo || projects.member.has(visibleTo)))
+            delivered.set(`${projectId}:${issueId}:${kind}`, { projectId, issueId, kind });
+        }
+        const changes = [...delivered.values()];
         if (changes.length > 256) send(ws, { type: "ready" });
         else if (changes.length) send(ws, { type: "changes", changes });
       }
@@ -107,7 +114,8 @@ export async function attachFlowEvents(server: ServerType, pool: Pool, auth: Aut
         if (typeof change?.projectId !== "string" || typeof change.issueId !== "string" ||
             !flowChangeKinds.includes(change.kind)) return;
         const { projectId, issueId, kind } = change;
-        pending.set(payload, { projectId, issueId, kind });
+        const visibleTo = typeof change.visibleTo === "string" ? change.visibleTo : undefined;
+        pending.set(payload, { projectId, issueId, kind, ...(visibleTo && { visibleTo }) });
         schedule();
       } catch { /* Ignore unrelated or malformed NOTIFY payloads. */ }
     });

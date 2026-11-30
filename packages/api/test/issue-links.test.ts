@@ -227,6 +227,14 @@ test("Issue links: local linking and Jira link import", async (t) => {
     const old = await issues.create("owner", { projectId: archived.id, title: "Old" });
     await db.update(s.project).set({ state: "archived" }).where(eq(s.project.id, archived.id));
     await assert.rejects(issues.link("owner", p.id, a.id, old.id), /Archived projects are read-only/);
+    // The caller's own project is checked first, whichever project id sorts first,
+    // so errors don't reveal issues of projects the caller can't read.
+    await db.insert(s.projectMember).values({ projectId: archived.id, userId: "neighbor", role: "member" });
+    for (const target of [a.id, x.id, "missing-issue"]) {
+      await assert.rejects(issues.link("neighbor", archived.id, old.id, target), /Archived projects are read-only/);
+      for (const fake of ["000000000000", "zzzzzzzzzzzz"])
+        await assert.rejects(issues.link("neighbor", fake, old.id, target), /Project not found/);
+    }
 
     // Either end can remove it.
     notified.length = 0;
@@ -238,7 +246,7 @@ test("Issue links: local linking and Jira link import", async (t) => {
       [[p.id, a.id], [other.id, x.id]].sort());
   });
 
-  await t.test("Jira links resolve to issues imported by another project on the same site", async () => {
+  await t.test("Jira links to issues imported by another project stay key-only", async () => {
     const relates = { id: "2", name: "Relates", inward: "relates to", outward: "relates to" };
     const ref = (id: string, key: string, summary: string) => ({ id, key, fields: { summary, status: { id: "1", name: "Open" } } });
     const issue = (id: string, key: string, summary: string, issuelinks: JiraIssueLink[]): JiraIssue => ({
@@ -268,35 +276,35 @@ test("Issue links: local linking and Jira link import", async (t) => {
     };
     // TEAM-1 keeps a Spectron link from the earlier test.
     const fromJira = async (id: string, projectId = p.id, userId = "owner") => (await linksOf(id, projectId, userId))!.filter(l => l.fromJira);
+    const keyOnly = (key: string) => ({ issueId: null, issue: null, external: { key, title: null, status: null, done: false }, label: "relates to", fromJira: true });
     const first = await jira.import("owner", p.id, "100");
-    assert.deepEqual((await fromJira(first.id))!.map(l => [l.issueId, l.external?.key]), [[null, "OPS-7"]]);
+    assert.deepEqual((await fromJira(first.id))!.map(({ id: _, ...l }) => l), [keyOnly("OPS-7")]);
 
     await jira.save("owner", other.id, {
       baseUrl: "https://team.atlassian.net", projectKey: "OPS", email: "jira@example.test", apiToken: "token", issueTypeId: "10001",
     });
-    // Importing OPS-7 into the other project turns TEAM-1's key-only link into a local one, once.
+    // Each project keeps its own key-only row: the other project's copy is never linked or revealed.
     const ops = await jira.import("owner", other.id, "555");
     await jira.import("owner", p.id, "100");
     await jira.import("owner", other.id, "555");
-    assert.equal((await db.select().from(s.issueLink).where(eq(s.issueLink.label, "relates to"))).length, 1);
-    const [fromTeam] = (await fromJira(first.id))!;
-    assert.deepEqual({ ...fromTeam, id: "" }, { id: "", issueId: ops.id, issue: await shown((await issues.list("owner", other.id)).find(i => i.id === ops.id)!), external: null, label: "relates to", fromJira: true });
-    assert.deepEqual((await fromJira(ops.id, other.id))!.map(l => [l.issueId, l.label]), [[first.id, "relates to"]]);
+    const rows = await db.select().from(s.issueLink).where(eq(s.issueLink.label, "relates to"));
+    assert.deepEqual(rows.map(r => [r.projectId, r.targetIssueId, r.externalTarget?.key]).sort(), [[p.id, null, "OPS-7"], [other.id, null, "TEAM-1"]].sort());
+    for (const userId of ["owner", "member"])
+      assert.deepEqual((await fromJira(first.id, p.id, userId))!.map(({ id: _, ...l }) => l), [keyOnly("OPS-7")]);
+    for (const userId of ["owner", "neighbor"])
+      assert.deepEqual((await fromJira(ops.id, other.id, userId))!.map(({ id: _, ...l }) => l), [keyOnly("TEAM-1")]);
+    // The other project's soft deletes don't show either.
+    await db.update(s.issue).set({ deletedAt: new Date() }).where(eq(s.issue.id, ops.id));
+    assert.deepEqual((await fromJira(first.id, p.id, "member"))!.map(({ id: _, ...l }) => l), [keyOnly("OPS-7")]);
+    await db.update(s.issue).set({ deletedAt: null }).where(eq(s.issue.id, ops.id));
 
-    // Members of only one project still see the Jira key, never the other issue.
-    assert.deepEqual((await fromJira(first.id, p.id, "member"))!.map(({ id: _, ...l }) => l), [
-      { issueId: null, issue: null, external: { key: "OPS-7", title: null, status: null, done: false }, label: "relates to", fromJira: true },
-    ]);
-    assert.deepEqual((await fromJira(ops.id, other.id, "neighbor"))!.map(({ id: _, ...l }) => l), [
-      { issueId: null, issue: null, external: { key: "TEAM-1", title: null, status: null, done: false }, label: "relates to", fromJira: true },
-    ]);
-
-    // Removing the link in Jira removes it from both projects.
+    // Removing the link in Jira removes each project's row when that project re-imports.
     remote.get("100")!.fields.issuelinks = [];
-    remote.get("555")!.fields.issuelinks = [];
     await jira.import("owner", p.id, "100");
-    await jira.import("owner", other.id, "555");
     assert.deepEqual(await fromJira(first.id), []);
+    assert.equal((await fromJira(ops.id, other.id)).length, 1);
+    remote.get("555")!.fields.issuelinks = [];
+    await jira.import("owner", other.id, "555");
     assert.deepEqual(await fromJira(ops.id, other.id), []);
   });
 });

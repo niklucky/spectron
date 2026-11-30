@@ -57,19 +57,22 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
       </div>
       {!!links.length && (
         <ul className="flex flex-col">
-          {links.map(link => (
-            <li key={`${link.id}:${link.issueId ?? link.external?.key}`}>
-              <LinkRow
-                link={link}
-                other={linkedIssue(link, issues, issue.projectId, settings)}
-                jiraBase={jiraBase}
-                className={row}
-                onSelect={onSelect}
-                removing={!!link.localId && removing.has(link.localId)}
-                onRemove={editable && link.localId ? () => void remove(link.localId!) : undefined}
-              />
-            </li>
-          ))}
+          {links.map(link => {
+            const other = linkedIssue(link, issues, issue.projectId, settings);
+            return (
+              <li key={`${link.id}:${link.issueId ?? link.external?.key}`}>
+                <LinkRow
+                  link={link}
+                  other={other}
+                  jiraBase={jiraBase}
+                  className={row}
+                  onSelect={onSelect}
+                  removing={!!link.localId && removing.has(link.localId)}
+                  onRemove={editable && link.localId && other?.loaded ? () => void remove(link.localId!) : undefined}
+                />
+              </li>
+            );
+          })}
         </ul>
       )}
       {adding && (
@@ -92,25 +95,28 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   );
 }
 
+type OtherIssue = LinkedIssue & { id: string; loaded: boolean };
+
 /**
  * The other issue of a local link. Issues of this project read their state
  * from its settings; issues of other projects use the state the link carries,
- * since their settings may not be loaded.
+ * since their settings may not be loaded. An issue that isn't loaded, e.g. in
+ * an archived project, can't be opened and its link can't change.
  */
-function linkedIssue(link: IssueLink, issues: IssueSummary[], projectId: string, settings: IssueSettings): LinkedIssue & { id: string } | undefined {
+function linkedIssue(link: IssueLink, issues: IssueSummary[], projectId: string, settings: IssueSettings): OtherIssue | undefined {
   if (!link.issueId) return undefined;
   const loaded = issues.find(i => i.id === link.issueId);
   if (loaded?.projectId === projectId) {
     const state = settings.states.find(s => s.id === loaded.stateId);
-    return { id: loaded.id, projectId, key: loaded.key, title: loaded.title, state: state ? { name: state.name, trigger: state.trigger, color: state.color } : null };
+    return { id: loaded.id, projectId, key: loaded.key, title: loaded.title, state: state ? { name: state.name, trigger: state.trigger, color: state.color } : null, loaded: true };
   }
   if (!link.issue) return undefined;
-  return { id: link.issueId, ...link.issue, ...(loaded && { key: loaded.key, title: loaded.title }) };
+  return { id: link.issueId, ...link.issue, ...(loaded && { key: loaded.key, title: loaded.title }), loaded: !!loaded };
 }
 
 function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemove }: {
   link: IssueLink;
-  other: (LinkedIssue & { id: string }) | undefined;
+  other: OtherIssue | undefined;
   jiraBase: string | undefined;
   className: string;
   onSelect: (id: string, projectId: string) => void;
@@ -121,14 +127,23 @@ function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemov
   if (other) {
     const state = other.state;
     const done = state?.trigger === "finished" || state?.trigger === "cancelled";
+    const content = (
+      <>
+        {label}
+        <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={7} className="shrink-0" />
+        <span className="mono shrink-0 text-xs text-ink-3">{other.key}</span>
+        <span className={cn("truncate", done && "text-ink-3 line-through")}>{other.title}</span>
+      </>
+    );
     return (
       <div className={className}>
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" title={state?.name} onClick={() => onSelect(other.id, other.projectId)}>
-          {label}
-          <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={7} className="shrink-0" />
-          <span className="mono shrink-0 text-xs text-ink-3">{other.key}</span>
-          <span className={cn("truncate", done && "text-ink-3 line-through")}>{other.title}</span>
-        </button>
+        {other.loaded ? (
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" title={state?.name} onClick={() => onSelect(other.id, other.projectId)}>
+            {content}
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-1" title="In an archived project">{content}</div>
+        )}
         {onRemove ? (
           <button type="button" aria-label={`Unlink ${other.key}`} title="Unlink" disabled={removing} className="grid size-5 shrink-0 place-items-center rounded text-ink-3 opacity-0 hover:bg-surface-3 hover:text-ink focus:opacity-100 group-hover/link:opacity-100 disabled:opacity-50" onClick={onRemove}>
             <Icon name="close" size={11} strokeWidth={2.25} />
