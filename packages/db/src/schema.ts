@@ -686,6 +686,8 @@ export const issueLink = pgTable(
     id: text("id").$defaultFn(createId).primaryKey(),
     projectId: text("project_id").notNull(),
     issueId: text("issue_id").notNull(),
+    /** The target's project: links can join issues of different projects. */
+    targetProjectId: text("target_project_id"),
     targetIssueId: text("target_issue_id"),
     externalTarget: jsonb("external_target").$type<IssueLinkTarget>(),
     label: text("label"),
@@ -697,14 +699,16 @@ export const issueLink = pgTable(
     index("issue_links_issue_idx").on(t.issueId),
     index("issue_links_target_idx").on(t.targetIssueId),
     index("issue_links_project_idx").on(t.projectId),
-    // One local link per pair, whichever side created it.
+    index("issue_links_target_project_idx").on(t.targetProjectId),
+    // One Spectron link per pair, whichever side created it. Issue ids are unique across projects.
     uniqueIndex("issue_links_local_pair_unique")
-      .on(t.projectId, sql`least(${t.issueId}, ${t.targetIssueId})`, sql`greatest(${t.issueId}, ${t.targetIssueId})`)
+      .on(sql`least(${t.issueId}, ${t.targetIssueId})`, sql`greatest(${t.issueId}, ${t.targetIssueId})`)
       .where(sql`${t.label} IS NULL AND ${t.targetIssueId} IS NOT NULL`),
     check("issue_links_one_target", sql`num_nonnulls(${t.targetIssueId}, ${t.externalTarget}) = 1`),
+    check("issue_links_target_project", sql`(${t.targetIssueId} IS NULL) = (${t.targetProjectId} IS NULL)`),
     check("issue_links_not_self", sql`${t.targetIssueId} IS NULL OR ${t.targetIssueId} <> ${t.issueId}`),
     foreignKey({ columns: [t.projectId, t.issueId], foreignColumns: [issue.projectId, issue.id], name: "issue_links_issue_fk" }).onDelete("cascade"),
-    foreignKey({ columns: [t.projectId, t.targetIssueId], foreignColumns: [issue.projectId, issue.id], name: "issue_links_target_fk" }).onDelete("cascade"),
+    foreignKey({ columns: [t.targetProjectId, t.targetIssueId], foreignColumns: [issue.projectId, issue.id], name: "issue_links_target_fk" }).onDelete("cascade"),
   ],
 );
 

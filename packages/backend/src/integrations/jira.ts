@@ -733,7 +733,9 @@ export function createJiraService(
    * Mirrors the issue's Jira links. Jira's link type stays as a read-only label
    * from each side. A link to an issue that isn't imported keeps its Jira key
    * and becomes a local link when that issue is imported. Links removed in
-   * Jira are removed here. Local links are never touched.
+   * Jira are removed here. Local links are never touched. Jira links stay
+   * within the project: an issue imported by another project, even from the
+   * same Jira site, keeps just its key, so each connection alone owns its rows.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
     await db.transaction(async (tx) => {
@@ -757,7 +759,7 @@ export function createJiraService(
         for (const row of resolved) before.set(row.id, row);
         if (resolved.length)
           await tx.update(s.issueLink)
-            .set({ targetIssueId: localId, externalTarget: null })
+            .set({ targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null })
             .where(inArray(s.issueLink.id, resolved.map(row => row.id)));
         // Without the field we can't tell removed links from an incomplete response.
         if (!Array.isArray(remote.fields.issuelinks)) return;
@@ -796,14 +798,14 @@ export function createJiraService(
           if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
           // Keep the stored orientation when this issue is already one end of the row.
           const values = existing?.targetIssueId === localId && otherLocal
-            ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
-            : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
+            ? { issueId: otherLocal.id, targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
+            : { issueId: localId, targetProjectId: otherLocal ? c.projectId : null, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
           let id = existing?.id;
           if (existing && !before.has(existing.id)) before.set(existing.id, existing);
           if (!existing) {
             [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
             before.set(id!, null);
-          } else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
+          } else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetProjectId: existing.targetProjectId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
             await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
           await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
           kept.add(id!);
