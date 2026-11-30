@@ -1,12 +1,16 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
-import { exportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
+import { exportActions, providerExportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import type { JiraService } from "./jira";
 import type { TrackerService } from "./tracker";
+import { removedLinkHash } from "./export-events";
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Setting = typeof s.exportSetting.$inferSelect;
 type Job = typeof s.exportJob.$inferSelect;
 export const defaultExportConfig: ExportConfig = { mode: "off", intervalMinutes: 15, actions: [...exportActions] };
+/** A job that waits for an earlier one; it retries with backoff instead of failing. */
+class ExportWait extends Error {}
 export function createExportService(db: Database, jira: JiraService, tracker: TrackerService) {
   async function access(actor: string, projectId: string, write = false) {
     await db.transaction(tx => issueAccess(tx, actor, projectId, write, true));
@@ -26,12 +30,51 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     const rows = await db.select({ id: s.integrationEntity.externalId }).from(s.integrationEntity).innerJoin(s.projectIntegration, eq(s.projectIntegration.id, s.integrationEntity.integrationId)).where(and(eq(s.projectIntegration.projectId, c.projectId), eq(s.integrationEntity.entityType, kind), eq(s.integrationEntity.localId, issueId)));
     return !!rows[0]?.id;
   }
+  /**
+   * Cancels jobs. A cancelled link export leaves the Jira link in place, so its
+   * removal record goes too and imports show the Jira link again.
+   */
+  async function cancel(tx: Tx, c: Setting, jobs: Job[]) {
+    if (!jobs.length) return;
+    await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() }).where(inArray(s.exportJob.id, jobs.map(job => job.id)));
+    const links = jobs.filter(job => job.action.startsWith("link.")).map(job => job.entityId);
+    if (c.provider !== "jira" || !links.length) return;
+    const [integration] = await tx.select({ id: s.jiraIntegration.id }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, c.projectId));
+    if (!integration) return;
+    await tx.delete(s.integrationRecord).where(and(
+      eq(s.integrationRecord.integrationId, integration.id),
+      eq(s.integrationRecord.kind, "link"),
+      inArray(s.integrationRecord.localId, links),
+      eq(s.integrationRecord.localHash, removedLinkHash),
+    ));
+  }
   async function trackerRun(c: Setting, job: Job, target: Parameters<TrackerService["run"]>[4]) {
     const result = await tracker.run(c.actorId, c.projectId, "push", false, target);
     if (result.errors.length) throw new IssueConflictError(result.errors.join("; "));
   }
   async function dispatch(c: Setting, job: Job, reconcileId?: string) {
     await access(c.actorId, c.projectId, true);
+    // A link is sent only when both issues are already in Jira; it never exports an issue.
+    if (job.action.startsWith("link.")) {
+      if (c.provider !== "jira") return;
+      if (job.action === "link.create" && c.config.actions.includes("issue.create")) {
+        // An end that is still on its way to Jira: send the link after it.
+        const [link] = await db.select().from(s.issueLink).where(and(eq(s.issueLink.id, job.entityId), eq(s.issueLink.projectId, c.projectId)));
+        for (const end of link?.targetIssueId ? [link.issueId, link.targetIssueId] : []) {
+          if (await entityLinked(c, end)) continue;
+          const [earlier] = await db.select({ id: s.exportJob.id }).from(s.exportJob).where(and(
+            eq(s.exportJob.settingId, c.id),
+            eq(s.exportJob.issueId, end),
+            inArray(s.exportJob.status, ["pending", "failed"]),
+            sql`${s.exportJob.action} not like 'link.%'`,
+          )).limit(1);
+          if (earlier) throw new ExportWait("A linked issue is still being sent to Jira. The link follows it.");
+        }
+      }
+      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId);
+      else await jira.deleteLink(c.actorId, c.projectId, job.entityId);
+      return;
+    }
     const [parent] = await db.select().from(s.issue).where(and(eq(s.issue.id, job.issueId), eq(s.issue.projectId, c.projectId)));
     if (!parent || parent.deletedAt) return;
     if (job.action.startsWith("comment.")) {
@@ -88,7 +131,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
             const c = await setting(candidate.projectId, candidate.provider);
             if (!c || c.config.mode === "off" || (c.config.mode === "scheduled" && c.nextRunAt && c.nextRunAt > new Date())) break;
             if (!c.config.actions.includes(job.action)) {
-              await db.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+              await db.transaction(tx => cancel(tx, c, [job]));
               continue;
             }
             const [claimed] = await db.update(s.exportJob).set({ status: "running", attempts: job.attempts + 1, error: null, updatedAt: new Date() }).where(and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "pending"))).returning();
@@ -99,7 +142,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
             } catch (error) {
               const message = error instanceof Error ? error.message : "Export failed.";
               const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
-              const transient = status === 429 || status >= 500 || /busy|current Jira request|Two Tracker sync/.test(message);
+              const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request|Two Tracker sync/.test(message);
               const retry = transient && job.attempts < 4;
               await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
             }
@@ -120,7 +163,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       await access(actor, projectId);
       const c = await setting(projectId, provider);
       const counts: ExportStatus["counts"] = { pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
-      if (!c) return { config: defaultExportConfig, nextRunAt: null, counts, entries: [] };
+      if (!c) return { config: { ...defaultExportConfig, actions: [...providerExportActions(provider)] }, nextRunAt: null, counts, entries: [] };
       const grouped = await db.select({ status: s.exportJob.status, count: sql<number>`count(*)::int` }).from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).groupBy(s.exportJob.status);
       for (const row of grouped) counts[row.status] = row.count;
       const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${s.exportJob.status} = 'failed' then 0 when ${s.exportJob.status} in ('pending','running') then 1 else 2 end`, desc(s.exportJob.createdAt)).limit(50);
@@ -130,12 +173,13 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       await access(actor, projectId, true);
       await connected(projectId, provider);
       if (!["off", "on_save", "scheduled"].includes(config.mode) || ![15,60,1440].includes(config.intervalMinutes) || config.actions.some(a => !exportActions.includes(a)) || new Set(config.actions).size !== config.actions.length) throw new IssueInputError("Invalid export settings.");
+      config = { ...config, actions: config.actions.filter(a => providerExportActions(provider).includes(a)) };
       await db.transaction(async tx => {
         await issueAccess(tx, actor, projectId, true, true);
         const values = { actorId: actor, config, nextRunAt: config.mode === "scheduled" ? new Date(Date.now() + config.intervalMinutes * 60_000) : null, updatedAt: new Date() };
         const [c] = await tx.insert(s.exportSetting).values({ projectId, provider, ...values }).onConflictDoUpdate({ target: [s.exportSetting.projectId, s.exportSetting.provider], set: values }).returning();
         const jobs = await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c!.id), inArray(s.exportJob.status, ["pending", "failed"])));
-        for (const job of jobs) if (config.mode === "off" || !config.actions.includes(job.action)) await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+        await cancel(tx, c!, jobs.filter(job => config.mode === "off" || !config.actions.includes(job.action)));
       });
     },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {

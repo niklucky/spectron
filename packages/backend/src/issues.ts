@@ -1,6 +1,6 @@
 import { recordLinkChange, visibleLinkHistory } from "./link-history";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, linkHistoryText } from "@spectron/shared";
-import { enqueueExport } from "./integrations/export-events";
+import { enqueueExport, removedLinkHash } from "./integrations/export-events";
 import {
   historyChanges as changes,
   normalizeHistoryChanges,
@@ -73,11 +73,10 @@ export async function seedIssueSettings(tx: Tx, projectId: string) {
  * issue is deleted. Jira links stay within one project.
  */
 async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<Map<string, IssueLink[]>> {
-  const { issueLink, integrationRecord } = schema;
+  const { issueLink } = schema;
   const rows = await tx
-    .select({ link: issueLink, record: integrationRecord.id })
+    .select({ link: issueLink })
     .from(issueLink)
-    .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
     .where(or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId)))
     .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
   const ends = [...new Set(rows.flatMap(({ link }) => [link.issueId, link.targetIssueId].filter((id): id is string => !!id)))];
@@ -103,8 +102,8 @@ async function projectLinks(tx: Tx, userId: string, projectId: string): Promise<
     const linked = { projectId: other.projectId, key: `${other.projectKey}-${other.number}`, title: other.title, state };
     add(fromId, { id, issueId: other.id, issue: linked, external: null, label, fromJira });
   };
-  for (const { link, record } of rows) {
-    const fromJira = !!record;
+  for (const { link } of rows) {
+    const fromJira = link.source === "jira";
     if (link.projectId === projectId) {
       const target = link.externalTarget;
       if (target)
@@ -576,7 +575,7 @@ export function createIssueService(db: Database) {
         const { issueLink } = schema;
         // Jira links to the same issue can coexist: they come and go with Jira.
         const [existing] = await tx.select({ id: issueLink.id }).from(issueLink).where(and(
-          isNull(issueLink.label),
+          eq(issueLink.source, "spectron"),
           sql`least(${issueLink.issueId}, ${issueLink.targetIssueId}) = least(${id}::text, ${targetId}::text)`,
           sql`greatest(${issueLink.issueId}, ${issueLink.targetIssueId}) = greatest(${id}::text, ${targetId}::text)`,
         ));
@@ -585,13 +584,16 @@ export function createIssueService(db: Database) {
           .values({ projectId, issueId: id, targetProjectId, targetIssueId: targetId, createdBy: userId })
           .returning();
         await recordLinkChange(tx, userId, row!.id, null, row!);
+        // Sent once both issues are in this project's Jira; otherwise it stays in Spectron.
+        if (targetProjectId === projectId) await enqueueExport(tx, projectId, id, row!.id, "link.create");
         const linked = (await projectLinks(tx, userId, projectId)).get(id)?.find(link => link.id === row!.id);
         return linked ?? { id: row!.id, issueId: targetId, issue: null, external: null, label: null, fromJira: false };
       });
     },
     /**
-     * Removes a local link seen from an issue of the project. Its other end can
-     * be in another project the user can read. Links imported from Jira change only in Jira.
+     * Removes a Spectron link seen from an issue of the project, and through
+     * export its Jira copy. Its other end can be in another project the user
+     * can read. Links imported from Jira change only in Jira.
      */
     async unlink(userId: string, projectId: string, linkId: string) {
       return db.transaction(async (tx) => {
@@ -607,7 +609,13 @@ export function createIssueService(db: Database) {
         const ends = await tx.select({ deletedAt: issue.deletedAt }).from(issue)
           .innerJoin(issueLink, and(eq(issueLink.id, linkId), or(eq(issueLink.issueId, issue.id), eq(issueLink.targetIssueId, issue.id))));
         if (ends.some(end => end.deletedAt)) throw new IssueInputError("Restore the issue before changing its links.");
-        if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
+        if (row.link.source === "jira") throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
+        if (row.record) {
+          // Sent to Jira: export deletes it there, and its record keeps imports from bringing it back.
+          if (!(await enqueueExport(tx, row.link.projectId, row.link.issueId, linkId, "link.delete")).includes("jira"))
+            throw new IssueInputError("This link is also in Jira. Turn on link deletion in Jira export, or remove it in Jira.");
+          await tx.update(integrationRecord).set({ localHash: removedLinkHash }).where(eq(integrationRecord.id, row.record));
+        }
         // The project lock already serializes unlinks; don't record a removal that didn't happen.
         const [deleted] = await tx.delete(issueLink).where(eq(issueLink.id, linkId)).returning({ id: issueLink.id });
         if (!deleted) throw new ProjectAccessError("Link not found.");

@@ -692,6 +692,8 @@ export const issueLink = pgTable(
     externalTarget: jsonb("external_target").$type<IssueLinkTarget>(),
     label: text("label"),
     targetLabel: text("target_label"),
+    // Where the link was made. Jira links are read-only here; Spectron links can be sent to Jira.
+    source: text("source").$type<"spectron" | "jira">().default("spectron").notNull(),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     ...dates(),
   },
@@ -700,10 +702,12 @@ export const issueLink = pgTable(
     index("issue_links_target_idx").on(t.targetIssueId),
     index("issue_links_project_idx").on(t.projectId),
     index("issue_links_target_project_idx").on(t.targetProjectId),
-    // One Spectron link per pair, whichever side created it. Issue ids are unique across projects.
+    // One Spectron link per pair, whichever side created it, also after it is sent to Jira.
+    // Issue ids are unique across projects.
     uniqueIndex("issue_links_local_pair_unique")
       .on(sql`least(${t.issueId}, ${t.targetIssueId})`, sql`greatest(${t.issueId}, ${t.targetIssueId})`)
-      .where(sql`${t.label} IS NULL AND ${t.targetIssueId} IS NOT NULL`),
+      .where(sql`${t.source} = 'spectron' AND ${t.targetIssueId} IS NOT NULL`),
+    check("issue_links_source", sql`${t.source} IN ('spectron', 'jira')`),
     check("issue_links_one_target", sql`num_nonnulls(${t.targetIssueId}, ${t.externalTarget}) = 1`),
     check("issue_links_target_project", sql`(${t.targetIssueId} IS NULL) = (${t.targetProjectId} IS NULL)`),
     check("issue_links_not_self", sql`${t.targetIssueId} IS NULL OR ${t.targetIssueId} <> ${t.issueId}`),

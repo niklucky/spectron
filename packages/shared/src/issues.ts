@@ -81,7 +81,8 @@ export function issueSnoozed(
  * A link as seen from one issue. `issueId` is the other local issue, or null
  * when the other end is a Jira issue that isn't imported (`external`).
  * `label` is Jira's read-only wording from this side ("blocks"); local links
- * have none and read as "Related". `fromJira` links are managed in Jira.
+ * have none and read as "Related" until they are sent to Jira. `fromJira`
+ * links were made in Jira and are managed there.
  *
  * The other issue can belong to another project. Links to a project the
  * viewer isn't a member of are left out. Jira links stay within one project:

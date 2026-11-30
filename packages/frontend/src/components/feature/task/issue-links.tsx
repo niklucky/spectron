@@ -13,7 +13,8 @@ export type IssueLinkActions = {
 /**
  * Issues linked to this one, from any project the user belongs to. Local links
  * have no type; links imported from Jira keep Jira's wording ("blocks") as a
- * read-only label and change in Jira.
+ * read-only label and change in Jira. Local links sent to Jira show the Jira
+ * mark and can still be removed here.
  */
 export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   issue: IssueSummary;
@@ -115,7 +116,7 @@ function linkedIssue(link: IssueLink, issues: IssueSummary[], projectId: string,
 }
 
 function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemove }: {
-  link: IssueLink;
+  link: IssueLink & { sent: boolean };
   other: OtherIssue | undefined;
   jiraBase: string | undefined;
   className: string;
@@ -124,6 +125,8 @@ function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemov
   onRemove?: (() => void) | undefined;
 }) {
   const label = link.label && <span className="shrink-0 text-xs text-ink-3">{link.label}</span>;
+  // In Jira: imported from there, or a Spectron link sent there.
+  const inJira = link.fromJira || link.sent;
   if (other) {
     const state = other.state;
     const done = state?.trigger === "finished" || state?.trigger === "cancelled";
@@ -145,10 +148,14 @@ function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemov
           <div className="flex min-w-0 flex-1 items-center gap-2 py-1" title="In an archived project">{content}</div>
         )}
         {onRemove ? (
-          <button type="button" aria-label={`Unlink ${other.key}`} title="Unlink" disabled={removing} className="grid size-5 shrink-0 place-items-center rounded text-ink-3 opacity-0 hover:bg-surface-3 hover:text-ink focus:opacity-100 group-hover/link:opacity-100 disabled:opacity-50" onClick={onRemove}>
-            <Icon name="close" size={11} strokeWidth={2.25} />
-          </button>
-        ) : link.fromJira && <JiraMark />}
+          <span className="relative grid size-5 shrink-0 place-items-center">
+            {/* Hovering swaps the mark for Unlink. */}
+            {inJira && <JiraMark className="group-focus-within/link:opacity-0 group-hover/link:opacity-0" />}
+            <button type="button" aria-label={`Unlink ${other.key}`} title={link.sent ? "Unlink here and in Jira" : "Unlink"} disabled={removing} className="absolute inset-0 grid place-items-center rounded text-ink-3 opacity-0 hover:bg-surface-3 hover:text-ink focus:opacity-100 group-hover/link:opacity-100 disabled:opacity-50" onClick={onRemove}>
+              <Icon name="close" size={11} strokeWidth={2.25} />
+            </button>
+          </span>
+        ) : inJira && <JiraMark />}
       </div>
     );
   }
@@ -174,9 +181,10 @@ function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemov
 /**
  * One row per linked issue. Jira can relate a pair several ways ("blocks",
  * "relates to") next to a Spectron link: the row lists every Jira label, and
- * only the Spectron link (`localId`) can be removed here.
+ * only the Spectron link (`localId`) can be removed here. A Spectron link gets
+ * Jira's wording once it is sent there (`sent`).
  */
-function groupByIssue(links: IssueLink[]): (IssueLink & { localId: string | null })[] {
+function groupByIssue(links: IssueLink[]): (IssueLink & { localId: string | null; sent: boolean })[] {
   const groups = new Map<string, IssueLink[]>();
   for (const link of links) {
     const key = link.issueId ?? `jira:${link.external?.key}`;
@@ -185,13 +193,13 @@ function groupByIssue(links: IssueLink[]): (IssueLink & { localId: string | null
   return [...groups.values()].map(group => {
     const labels = [...new Set(group.map(link => link.label).filter((label): label is string => !!label))];
     const fromJira = group.some(link => link.fromJira);
-    const localId = group.find(link => !link.fromJira)?.id ?? null;
-    return { ...group[0]!, label: labels.join(" · ") || null, fromJira, localId };
+    const local = group.find(link => !link.fromJira);
+    return { ...group[0]!, label: labels.join(" · ") || null, fromJira, localId: local?.id ?? null, sent: !!local?.label };
   });
 }
 
-function JiraMark() {
-  return <img src="/assets/integrations/jira.svg" alt="" title="Linked in Jira" className="size-3.5 shrink-0 opacity-60" />;
+function JiraMark({ className }: { className?: string }) {
+  return <img src="/assets/integrations/jira.svg" alt="" title="Linked in Jira" className={cn("size-3.5 shrink-0 opacity-60", className)} />;
 }
 
 function IssuePicker({ projectId, candidates, disabled, onPick, onClose }: {

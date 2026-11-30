@@ -44,7 +44,6 @@ const {
   externalIdentity,
   projectField,
   issueLink,
-  integrationRecord,
 } = schema;
 
 export const issueSortFields = ["created", "updated", "due", "start", "key"] as const;
@@ -201,9 +200,8 @@ export function createPublicApiService(db: Database, appURL: string) {
   }
   async function readLinks(tx: Executor, userId: string, issueId: string) {
     const rows = await tx
-      .select({ link: issueLink, record: integrationRecord.id })
+      .select({ link: issueLink })
       .from(issueLink)
-      .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
       .where(or(eq(issueLink.issueId, issueId), eq(issueLink.targetIssueId, issueId)))
       .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
     const otherId = (link: typeof issueLink.$inferSelect) =>
@@ -229,7 +227,7 @@ export function createPublicApiService(db: Database, appURL: string) {
           .where(and(inArray(issue.id, ids), isNull(issue.deletedAt)))
       : [];
     const byId = new Map(others.map((other) => [other.id, other]));
-    const links = rows.flatMap(({ link, record }) => {
+    const links = rows.flatMap(({ link }) => {
       const outbound = link.issueId === issueId;
       const id = otherId(link);
       const other = id ? byId.get(id) : undefined;
@@ -252,7 +250,8 @@ export function createPublicApiService(db: Database, appURL: string) {
             ? { key: target.key, title: target.title, status: target.status, done: target.done }
             : null,
           label: outbound ? link.label : link.targetLabel,
-          fromJira: !!record,
+          // Spectron links sent to Jira stay Spectron's: only imported links are Jira's.
+          fromJira: link.source === "jira",
         },
       ];
     });
@@ -290,13 +289,12 @@ export function createPublicApiService(db: Database, appURL: string) {
               sql`upper(${issueLink.externalTarget}->>'key') = ${other.jiraKey.trim().toUpperCase()}`,
             );
       const rows = await tx
-        .select({ id: issueLink.id, record: integrationRecord.id })
+        .select({ id: issueLink.id, source: issueLink.source })
         .from(issueLink)
-        .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
         .where(pair)
         .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
       return rows
-        .map((row) => ({ id: row.id, fromJira: !!row.record }))
+        .map((row) => ({ id: row.id, fromJira: row.source === "jira" }))
         .sort((a, b) => Number(a.fromJira) - Number(b.fromJira));
     });
   }

@@ -625,7 +625,7 @@ export function JiraSettings({
           </ul>
         </SettingsSection>
       )}
-      {connection && <ExportSettings actions={actions.exports} disabled={locked} onBusyChange={setExportBusy} />}
+      {connection && <ExportSettings provider="jira" actions={actions.exports} disabled={locked} onBusyChange={setExportBusy} />}
       {connection && <IntegrationSyncLog active feedback={feedback} error={error} lastScheduledAt={connection.lastScheduledAt} lastScheduleResult={connection.lastScheduleResult} />}
     </div>
   );
