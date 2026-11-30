@@ -161,7 +161,22 @@ test("Unified issue activity preserves access, history and pagination", async (t
       await pool.query("UPDATE issues SET title = title WHERE id = $1", [issue.id]);
       assert.deepEqual(await ownerAfterRemoval, expected);
       assert.deepEqual(unauthorized, []);
+      const readded = next(b);
       await pool.query("INSERT INTO project_members(project_id,user_id,role) VALUES ($1,$2,'member')", [p.id, member.id]);
+      assert.deepEqual(await readded, { type: "ready" });
+
+      // A link to another project's issue is hidden from members of one side, and so are its events.
+      const memberNext = next(b);
+      const ownerLinked = next(a);
+      await pool.query(
+        "INSERT INTO issue_links(id,project_id,issue_id,target_project_id,target_issue_id,created_by) VALUES ($1,$2,$3,$4,$5,$6)",
+        [createId(), p.id, issue.id, q.id, other.id, owner.id],
+      );
+      assert.deepEqual(await ownerLinked, { type: "changes", changes: [{ ...scope, kind: "issue" }, { projectId: q.id, issueId: other.id, kind: "issue" }] });
+      // The member's next frame is this later marker, not the link's change.
+      await pool.query("SELECT pg_notify('spectron_flow_membership', $1)", [member.id]);
+      assert.deepEqual(await memberNext, { type: "ready" });
+      await pool.query("DELETE FROM issue_links WHERE issue_id = $1", [issue.id]);
     } finally {
       stop();
       await new Promise<void>(resolve => server.close(() => resolve()));

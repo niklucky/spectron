@@ -274,6 +274,13 @@
       "when": 1795987455189,
       "tag": "0038_issue_links",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795989862981,
+      "tag": "0039_cross_project_issue_links",
+      "breakpoints": true
     }
   ]
 }

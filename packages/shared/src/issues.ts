@@ -82,14 +82,26 @@ export function issueSnoozed(
  * when the other end is a Jira issue that isn't imported (`external`).
  * `label` is Jira's read-only wording from this side ("blocks"); local links
  * have none and read as "Related". `fromJira` links are managed in Jira.
+ *
+ * The other issue can belong to another project. Links to a project the
+ * viewer isn't a member of are left out. Jira links stay within one project:
+ * an issue imported by another project shows as its Jira key (`external`).
  */
 export type IssueLink = {
   id: string;
   issueId: string | null;
+  /** The other local issue, enough to show and open it when its project isn't loaded. */
+  issue: LinkedIssue | null;
   /** `title` and `status` are only kept for issues in the connected Jira project. */
   external: { key: string; title: string | null; status: string | null; done: boolean } | null;
   label: string | null;
   fromJira: boolean;
+};
+export type LinkedIssue = {
+  projectId: string;
+  key: string;
+  title: string;
+  state: { name: string; trigger: IssueTrigger; color: string | null } | null;
 };
 
 export type IssueSummary = {
