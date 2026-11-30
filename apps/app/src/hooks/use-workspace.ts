@@ -375,10 +375,14 @@ export function useWorkspace(projects: Project[], userId: string) {
     projectId: string,
     projectFileIds: string[] = [],
   ) => {
-    // Before the project's states have loaded (a deep link submitted at once), the
-    // column can't be checked here: send it as it is and let the server judge it.
-    const stateId = projectId !== route.project || route.id !== "new" ? null
-      : settings[projectId] ? newIssueStateId : route.stateId || null;
+    // The column from the draft's link. A link can outlive its column: one that is
+    // unknown or removed falls back to the project's default state. The states may
+    // not have loaded yet when a deep link is submitted at once, so ask for them.
+    let stateId: string | null = null;
+    if (projectId === route.project && route.id === "new" && route.stateId) {
+      const { states } = settings[projectId] ?? (await trpc.issues.settings.query({ projectId }));
+      if (states.some((state) => state.id === route.stateId && !state.deletedAt)) stateId = route.stateId;
+    }
     const row = await trpc.issues.create.mutate({
       projectId,
       ...firstMessageFields(title),

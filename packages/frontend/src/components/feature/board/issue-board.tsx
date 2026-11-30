@@ -156,17 +156,25 @@ export function IssueBoard({
 
   const body = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  // Whatever had focus outside the panel last: a card, a column's "+", the header's New issue.
+  // The control used last outside the panel: a card, a column's "+", the header's New issue.
   // Focus returns to it when the panel closes.
   const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    const track = (event: FocusEvent) => {
+    const track = (event: Event) => {
       const target = event.target;
+      if (!(target instanceof Element)) return;
       // Asked of the DOM, not the ref: a field that takes focus as the panel mounts does so before the ref is set.
-      if (target instanceof HTMLElement && !target.closest("[data-board-panel]")) opener.current = target;
+      if (target.closest("[data-board-panel]")) return;
+      // Safari doesn't focus a button on click, so a press counts as well as focus.
+      const control = event.type === "focusin" ? target : target.closest("button, a[href], input, select, textarea, [tabindex]");
+      if (control instanceof HTMLElement) opener.current = control;
     };
     document.addEventListener("focusin", track);
-    return () => document.removeEventListener("focusin", track);
+    document.addEventListener("pointerdown", track, true);
+    return () => {
+      document.removeEventListener("focusin", track);
+      document.removeEventListener("pointerdown", track, true);
+    };
   }, []);
   // Keyboard focus follows the issue into the panel, so Tab doesn't walk the cards under it.
   useEffect(() => {
