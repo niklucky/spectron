@@ -375,7 +375,10 @@ export function useWorkspace(projects: Project[], userId: string) {
     projectId: string,
     projectFileIds: string[] = [],
   ) => {
-    const stateId = projectId === route.project ? newIssueStateId : null;
+    // Before the project's states have loaded (a deep link submitted at once), the
+    // column can't be checked here: send it as it is and let the server judge it.
+    const stateId = projectId !== route.project || route.id !== "new" ? null
+      : settings[projectId] ? newIssueStateId : route.stateId || null;
     const row = await trpc.issues.create.mutate({
       projectId,
       ...firstMessageFields(title),
@@ -410,6 +413,8 @@ export function useWorkspace(projects: Project[], userId: string) {
       setMobileChat(true);
     },
     newIssueStateId,
+    /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
+    newIssueDraftKey: route.id === "new" ? route.stateId : "",
     /** Puts away the issue opened over the board. */
     closeBoardIssue: () => {
       navigate(route.project, "", false, true);

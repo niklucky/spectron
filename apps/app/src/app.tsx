@@ -567,7 +567,8 @@ function Workspace({
   );
   const newIssueChat = (onClose?: () => void) => (
     <NewIssueChat
-      key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueStateId ?? ""}`}
+      // Keyed by the link, not the resolved state: a settings refresh must not remount a draft in progress.
+      key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueDraftKey}`}
       project={workspace.project}
       projects={projects}
       isFlow={workspace.isFlow}

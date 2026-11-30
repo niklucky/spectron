@@ -96,7 +96,9 @@ export function IssueBoard({
       const override = moves[item.id];
       const target = override && override !== item.stateId ? moved : byState;
       const stateId = override ?? item.stateId;
-      target.set(stateId, [...(target.get(stateId) ?? []), item]);
+      const group = target.get(stateId);
+      if (group) group.push(item);
+      else target.set(stateId, [item]);
     }
     const statusFilter = filter.values.length > 0;
     return (settings?.states ?? [])
@@ -154,32 +156,41 @@ export function IssueBoard({
 
   const body = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  // The card or control last focused on the board: focus returns to it when the panel closes.
+  // Whatever had focus outside the panel last: a card, a column's "+", the header's New issue.
+  // Focus returns to it when the panel closes.
   const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const track = (event: FocusEvent) => {
+      const target = event.target;
+      // Asked of the DOM, not the ref: a field that takes focus as the panel mounts does so before the ref is set.
+      if (target instanceof HTMLElement && !target.closest("[data-board-panel]")) opener.current = target;
+    };
+    document.addEventListener("focusin", track);
+    return () => document.removeEventListener("focusin", track);
+  }, []);
   // Keyboard focus follows the issue into the panel, so Tab doesn't walk the cards under it.
   useEffect(() => {
     if (open && !panel.current?.contains(document.activeElement)) panel.current?.focus();
   }, [open, selectedId]);
   useEffect(() => {
     if (!open) return;
+    // Runs after the commit that closed the panel, when the board is no longer inert.
     return () => {
       if (opener.current?.isConnected) opener.current.focus();
     };
   }, [open]);
-  // On a narrow board the panel covers every column: the columns are then out of reach, not just out of sight.
-  const [covered, setCovered] = useState(false);
+  // On a narrow board the panel covers everything behind it, which is then out of reach, not just out of sight.
+  const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     const element = body.current;
-    if (!open || !element) {
-      setCovered(false);
-      return;
-    }
-    const measure = () => setCovered(element.clientWidth <= peekWidth);
+    if (!open || !element) return;
+    const measure = () => setNarrow(element.clientWidth <= peekWidth);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [open]);
+  const covered = open && narrow;
 
   const shown = columns.reduce((sum, column) => sum + column.items.length, 0);
   return (
@@ -225,6 +236,8 @@ export function IssueBoard({
         </label>
       </PageToolbar>
       <div ref={body} className="relative flex min-h-0 min-w-0 flex-1">
+        {/* Everything the open issue can cover, so it goes inert as one. */}
+        <div inert={covered} className="relative flex min-h-0 min-w-0 flex-1">
         {error ? (
           <p className="m-auto px-6 text-center text-base text-ink-2" role="alert">
             {error}{" "}
@@ -239,10 +252,6 @@ export function IssueBoard({
         ) : (
           <div
             className="flex min-h-0 min-w-0 flex-1 snap-x scroll-px-3 gap-3 overflow-x-auto overflow-y-hidden p-3 max-[700px]:snap-mandatory"
-            inert={covered}
-            onFocusCapture={(event) => {
-              opener.current = event.target as HTMLElement;
-            }}
             onClick={(event) => {
               // A click on the board itself, not on a card or control, puts the open issue away.
               if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
@@ -311,8 +320,9 @@ export function IssueBoard({
             </button>
           </p>
         )}
+        </div>
         {peek && (
-          <div ref={panel} tabIndex={-1} className="absolute inset-y-0 right-0 z-20 flex w-[min(680px,100%)] border-l border-line bg-surface shadow-pop outline-none [&>*]:min-w-0 [&>*]:flex-1">
+          <div ref={panel} data-board-panel tabIndex={-1} className="absolute inset-y-0 right-0 z-20 flex w-[min(680px,100%)] border-l border-line bg-surface shadow-pop outline-none [&>*]:min-w-0 [&>*]:flex-1">
             {peek}
           </div>
         )}
