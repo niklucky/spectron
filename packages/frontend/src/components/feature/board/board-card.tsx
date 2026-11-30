@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { useId, useState, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
@@ -44,8 +44,10 @@ export function BoardCard({
   onDragStart?: ((event: DragEvent<HTMLDivElement>) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
 }) {
-  const [coverFailed, setCoverFailed] = useState(false);
-  const cover = item.cover && !coverFailed ? item.cover : null;
+  // Remembers which image failed, so a replacement cover still gets its chance.
+  const [failedCover, setFailedCover] = useState<string | null>(null);
+  const cover = item.cover && item.cover.projectFileId !== failedCover ? item.cover : null;
+  const detailsId = useId();
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
   const type = settings?.issueTypes?.find((t) => t.id === item.issueTypeId);
   const tags = (item.tagIds ?? [])
@@ -56,6 +58,17 @@ export function BoardCard({
   const attention = item.readState ? issueAttention(item.readState) : "read";
   const files = item.attachmentCount ?? 0;
   const hasMeta = !!priority || !!type || tags.length > 0 || files > 0 || !!item.finishAt;
+  // The label names the card; this carries the rest of what it shows.
+  const details = [
+    item.deletedAt && "Deleted",
+    attention === "mention" ? "Unread mention" : attention === "unread" ? "Unread activity" : "",
+    item.assignee ? `Assigned to ${item.assignee.name}` : "Unassigned",
+    type && `Type ${type.name}`,
+    priority && `Priority ${priority.name}`,
+    tags.length > 0 && `Tags ${tags.map((tag) => tag.name).join(", ")}`,
+    item.finishAt && `Due ${dueLabel(item.finishAt, now)}${overdue ? ", overdue" : ""}`,
+    files > 0 && `${files} ${files === 1 ? "attachment" : "attachments"}`,
+  ].filter(Boolean).join(". ");
   return (
     <div
       role="button"
@@ -64,6 +77,7 @@ export function BoardCard({
       draggable={draggable}
       aria-current={selected || undefined}
       aria-label={`${item.key} ${item.title}`}
+      aria-describedby={detailsId}
       onClick={onOpen}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -89,10 +103,11 @@ export function BoardCard({
           loading="lazy"
           decoding="async"
           draggable={false}
-          onError={() => setCoverFailed(true)}
+          onError={() => setFailedCover(cover.projectFileId)}
           className="aspect-[2/1] w-full bg-surface-2 object-cover object-top hairline-b"
         />
       )}
+      <span id={detailsId} className="sr-only">{details}</span>
       <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
         <div className="flex h-5 items-center gap-1.5">
           <span className="mono min-w-0 truncate text-xs text-ink-3">

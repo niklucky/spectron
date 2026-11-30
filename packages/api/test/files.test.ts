@@ -275,6 +275,18 @@ test("File uploads, reusable attachments and authorized delivery", async (t) => 
       const withoutCover = listed.find((row) => row.id === bare.id)!;
       assert.equal(withoutCover.cover, null);
       assert.equal(withoutCover.attachmentCount, 0);
+      // A file posted with a comment is the issue's file too; the same file on both counts once.
+      const file = { projectId: p.id, projectFileId: uploaded.projectFileId };
+      const text = [{ type: "text", text: "See the screenshot" }];
+      for (const issueId of [bare.id, created.id])
+        await data(await call("comments.create", owner, { projectId: p.id, issueId, parentId: null, body: text, files: [file] }, true));
+      const afterComments = await data<IssueSummary[]>(
+        await call("issues.list", owner, { projectId: p.id }),
+      );
+      const commented = afterComments.find((row) => row.id === bare.id)!;
+      assert.deepEqual(commented.cover, { projectFileId: uploaded.projectFileId, filename: uploaded.filename });
+      assert.equal(commented.attachmentCount, 1);
+      assert.equal(afterComments.find((row) => row.id === created.id)!.attachmentCount, 1);
       const before = await data<IssueSummary[]>(
         await call("issues.list", owner, { projectId: q.id }),
       );

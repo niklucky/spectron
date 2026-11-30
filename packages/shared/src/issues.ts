@@ -110,7 +110,7 @@ export type IssueCover = { projectFileId: string; filename: string };
 
 export type IssueSummary = {
   readState?: IssueReadState;
-  /** The issue's first image attachment; only the issue list fills it in. */
+  /** The issue's first image file (its own attachments first, then files posted with comments); only the issue list fills it in. */
   cover?: IssueCover | null;
   attachmentCount?: number;
   links?: IssueLink[];

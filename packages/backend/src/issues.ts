@@ -516,9 +516,35 @@ export function createIssueService(db: Database) {
             eq(storedFile.status, "ready"),
           ))
           .orderBy(asc(issueAttachment.position), asc(issueAttachment.id));
+        // Files posted with comments are the issue's files too, as in its Files panel.
+        const { commentAttachment } = schema;
+        const commented = await tx
+          .select({
+            issueId: issueComment.issueId,
+            projectFileId: commentAttachment.projectFileId,
+            filename: storedFile.filename,
+            contentType: storedFile.contentType,
+          })
+          .from(commentAttachment)
+          .innerJoin(issueComment, eq(issueComment.id, commentAttachment.commentId))
+          .innerJoin(projectFile, eq(projectFile.id, commentAttachment.projectFileId))
+          .innerJoin(storedFile, eq(storedFile.id, projectFile.fileId))
+          .where(and(
+            eq(commentAttachment.projectId, projectId),
+            isNull(commentAttachment.deletedAt),
+            isNull(projectFile.deletedAt),
+            isNull(storedFile.deletedAt),
+            eq(storedFile.status, "ready"),
+          ))
+          .orderBy(asc(commentAttachment.createdAt), asc(commentAttachment.position), asc(commentAttachment.id));
         const attachmentCounts = new Map<string, number>();
         const covers = new Map<string, IssueCover>();
-        for (const file of attached) {
+        const counted = new Set<string>();
+        // The issue's own attachments come first, so they win the cover.
+        for (const file of [...attached, ...commented]) {
+          const key = `${file.issueId}:${file.projectFileId}`;
+          if (counted.has(key)) continue;
+          counted.add(key);
           attachmentCounts.set(file.issueId, (attachmentCounts.get(file.issueId) ?? 0) + 1);
           if (!covers.has(file.issueId) && filePreviewKind(file.contentType) === "image")
             covers.set(file.issueId, { projectFileId: file.projectFileId, filename: file.filename });
