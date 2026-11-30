@@ -832,9 +832,16 @@ export function createJiraService(
         }
       };
       await reconcile();
-      const after = before.size ? await tx.select().from(s.issueLink).where(inArray(s.issueLink.id, [...before.keys()])) : [];
-      for (const [id, row] of before)
-        await recordLinkChange(tx, userId, id, row, after.find(link => link.id === id) ?? null);
+      const after = new Map((before.size ? await tx.select().from(s.issueLink).where(inArray(s.issueLink.id, [...before.keys()])) : [])
+        .map(link => [link.id, link]));
+      // Most links come through a re-import untouched; only look up ends of those that changed.
+      const shape = (link: typeof s.issueLink.$inferSelect | null | undefined) => link
+        ? JSON.stringify([link.issueId, link.targetIssueId, link.label, link.targetLabel, link.externalTarget?.key ?? null])
+        : null;
+      for (const [id, row] of before) {
+        const now = after.get(id);
+        if (shape(row) !== shape(now)) await recordLinkChange(tx, userId, id, row, now ?? null);
+      }
     });
   }
 
