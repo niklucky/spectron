@@ -720,7 +720,7 @@ export const issueHistory = pgTable(
       .notNull()
       .references(() => issue.id, { onDelete: "restrict" }),
     entityType: text("entity_type")
-      .$type<"issue" | "attachment" | "comment" | "worklog">()
+      .$type<"issue" | "attachment" | "comment" | "worklog" | "link">()
       .default("issue")
       .notNull(),
     entityId: text("entity_id"),

@@ -5,6 +5,7 @@ import { schema, type Database } from "@spectron/db";
 import { commentText } from "@spectron/shared";
 import type { IssueActivityPage, ProjectFileSummary } from "@spectron/shared";
 import { ProjectAccessError } from "./projects";
+import { visibleLinkHistory } from "./link-history";
 const {
   project,
   projectMember,
@@ -74,6 +75,7 @@ export function createActivityService(db: Database) {
           .where(
             and(
               eq(history.issueId, input.issueId),
+              visibleLinkHistory(actor, input.projectId),
               input.cursor
                 ? sql`(${history.createdAt}, ${history.id}) < (SELECT created_at, id FROM issue_history WHERE id = ${input.cursor} AND issue_id = ${input.issueId})`
                 : undefined,
