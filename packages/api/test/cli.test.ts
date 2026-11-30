@@ -322,6 +322,39 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   const withComments = await json<{ comments: { id: string }[] }>(["issue", "view", "SP-1", "--comments"]);
   assert.deepEqual(withComments.comments.map((c) => c.id), [comment.id]);
 
+  // Links, by issue key; text output reads like the issue table.
+  assert.match((await cli(["issue", "links", "SP-1"])).err, /No linked issues/);
+  assert.equal(await ok(["issue", "link", "sp-1", "SP-2"]), "Linked SP-1 and SP-2.\n");
+  const linked = await json<{ id: string; issue: { key: string } }>(["issue", "link", "SP-3", "SP-1"]);
+  assert.equal(linked.issue.key, "SP-1");
+  assert.deepEqual(
+    (await json<{ links: { issue: { key: string } }[] }>(["issue", "links", "SP-1"])).links.map((l) => l.issue.key),
+    ["SP-2", "SP-3"],
+  );
+  const linkText = await ok(["issue", "links", "SP-2"]);
+  assert.match(linkText, /^RELATION\s+KEY\s+STATUS\s+TITLE\nrelated\s+SP-1\s+In progress\s+Ship the CLI v1\n$/);
+  assert.match(await ok(["issue", "view", "SP-1"]), /\nLinks:\n {2}RELATION\s+KEY\s+STATUS\s+TITLE\n {2}related\s+SP-2\s+Todo\s+Write docs\n {2}related\s+SP-3\s+Todo\s+Undated chore\n/);
+  const duplicate = await cli(["issue", "link", "SP-2", "SP-1", "--json"]);
+  assert.equal(duplicate.code, 1);
+  assert.match(JSON.parse(duplicate.err).error.message, /already linked/);
+  assert.equal((await cli(["issue", "link", "SP-1"])).code, 2);
+  assert.equal((await cli(["issue", "unlink", "SP-1", "SP-2", "SP-3"])).code, 2);
+  assert.equal(await ok(["issue", "unlink", "SP-2", "sp-1"]), "Unlinked SP-2 and SP-1.\n");
+  assert.deepEqual((await json<{ links: unknown[] }>(["issue", "unlink", "SP-1", "SP-3"])).links, []);
+  const notLinked = await cli(["issue", "unlink", "SP-1", "SP-3", "--json"]);
+  assert.equal(notLinked.code, 1);
+  assert.deepEqual([JSON.parse(notLinked.err).error.status, JSON.parse(notLinked.err).error.code], [404, "not_found"]);
+  // Across projects: the other issue's key is looked up in the caller's other projects too.
+  await trpc("projects.create", owner, { name: "Other", key: "OT" });
+  await ok(["issue", "create", "-p", "OT", "-t", "Platform fix"]);
+  assert.equal(await ok(["issue", "link", "SP-1", "ot-1"]), "Linked SP-1 and OT-1.\n");
+  assert.match(await ok(["issue", "links", "OT-1"]), /\nrelated\s+SP-1\s+/);
+  assert.deepEqual(
+    (await json<{ links: { issue: { project: { key: string } } }[] }>(["issue", "links", "SP-1"])).links.map((l) => l.issue.project.key),
+    ["OT"],
+  );
+  assert.equal(await ok(["issue", "unlink", "OT-1", "SP-1"]), "Unlinked OT-1 and SP-1.\n");
+
   // Attachments and downloads.
   await writeFile(join(work, "a.txt"), "alpha");
   await writeFile(join(work, "b.txt"), "beta");

@@ -67,6 +67,7 @@ export {
   issueSortFields,
   type PublicApiService,
   type PublicIssue,
+  type PublicIssueLink,
   type PublicIssueInput,
   type IssueSortField,
 } from "./public-api";

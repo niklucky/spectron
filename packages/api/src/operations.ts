@@ -6,6 +6,8 @@
 import { z } from "zod";
 import {
   FileInputError,
+  IssueInputError,
+  ProjectAccessError,
   issueSortFields,
   type CommentService,
   type FileService,
@@ -79,6 +81,9 @@ export const createCommentInput = z
     parentId: id.nullable().optional(),
     attachments: z.array(id).max(20).default([]),
   })
+  .strict();
+export const linkIssueInput = z
+  .object({ target: z.string().trim().min(1).max(64).describe("The other issue: Spectron key such as SP-13, or its id.") })
   .strict();
 
 export type IssueSearchParams = {
@@ -160,6 +165,23 @@ export function createOperations({
     };
   };
 
+  /**
+   * The other end of a link. An exact issue id wins in any of the caller's
+   * projects; a key is looked up in the issue's own project first, since key
+   * prefixes can repeat.
+   */
+  const resolveOther = async (userId: string, projectId: string, ref: string) => {
+    const byId = await publicApi.resolveIssue(userId, ref).catch((cause: unknown) => {
+      if (cause instanceof ProjectAccessError || cause instanceof IssueInputError) return undefined;
+      throw cause;
+    });
+    if (byId?.id === ref.trim()) return byId;
+    return publicApi.resolveIssue(userId, ref, projectId).catch((cause: unknown) => {
+      if (!(cause instanceof ProjectAccessError)) throw cause;
+      return publicApi.resolveIssue(userId, ref);
+    });
+  };
+
   return {
     presentFile,
     projects: (userId: string) => publicApi.memberProjects(userId),
@@ -200,6 +222,52 @@ export function createOperations({
     },
 
     getIssue: (userId: string, ref: string) => publicApi.issue(userId, ref),
+
+    async listLinks(userId: string, ref: string) {
+      const target = await publicApi.resolveIssue(userId, ref);
+      return { links: await publicApi.issueLinks(userId, target.id) };
+    },
+
+    /**
+     * Links two issues through the issue service, which owns the rules (no
+     * duplicates, not deleted, active projects). The other issue can be in any
+     * project the caller is a member of.
+     */
+    async linkIssues(userId: string, ref: string, otherRef: string) {
+      const source = await publicApi.resolveIssue(userId, ref);
+      const other = await resolveOther(userId, source.projectId, otherRef);
+      const { id: linkId } = await issues.link(userId, source.projectId, source.id, other.id);
+      // Read back so the response matches the links in GET /issues/{issue}.
+      const created = (await publicApi.issueLinks(userId, source.id)).find((link) => link.id === linkId);
+      if (!created) throw new ApiError(404, "not_found", "Link not found.");
+      return created;
+    },
+
+    /**
+     * Removes the link between two issues, addressed by the other issue's key
+     * rather than a link id. The other issue is looked up like a link target:
+     * in the source's project first, then in the caller's other projects. A key
+     * that names no issue there (or several) may still be a Jira issue that
+     * isn't imported. The issue service refuses links that come from Jira.
+     */
+    async unlinkIssues(userId: string, ref: string, otherRef: string) {
+      const source = await publicApi.resolveIssue(userId, ref);
+      let other: Awaited<ReturnType<typeof publicApi.resolveIssue>> | undefined;
+      let unresolved: ProjectAccessError | IssueInputError | undefined;
+      try {
+        other = await resolveOther(userId, source.projectId, otherRef);
+      } catch (cause) {
+        if (!(cause instanceof ProjectAccessError || cause instanceof IssueInputError)) throw cause;
+        unresolved = cause;
+      }
+      let found = other ? await publicApi.linksBetween(userId, source.id, { issueId: other.id }) : [];
+      // A Jira issue that isn't imported is addressed by its Jira key.
+      if (!found.length) found = await publicApi.linksBetween(userId, source.id, { jiraKey: otherRef });
+      const link = found[0];
+      if (!link) throw unresolved ?? new ProjectAccessError(`${source.key} and ${other!.key} aren't linked.`);
+      await issues.unlink(userId, source.projectId, link.id);
+      return { links: await publicApi.issueLinks(userId, source.id) };
+    },
 
     async createIssue(userId: string, input: z.infer<typeof createIssueInput>) {
       const p = await publicApi.resolveProject(userId, input.project);

@@ -2,6 +2,14 @@
 export type Named = { id: string; name: string };
 export type Person = { id: string; name: string; email: string | null };
 export type Project = { id: string; key: string; name: string; state?: string; role?: string };
+/** A link as seen from one issue: another issue, or a Jira issue that isn't imported. */
+export type IssueLink = {
+  id: string;
+  issue: { id: string; key: string; project: { id: string; key: string }; title: string; status: Named & { category: string }; url: string } | null;
+  jira: { key: string; title: string | null; status: string | null; done: boolean } | null;
+  label: string | null;
+  fromJira: boolean;
+};
 export type Issue = {
   id: string;
   key: string;
@@ -17,6 +25,7 @@ export type Issue = {
   parent: { id: string; key: string } | null;
   tags?: string[];
   fields?: Record<string, unknown>;
+  links?: IssueLink[];
   startAt: string | null;
   dueAt: string | null;
   estimateSeconds: number | null;
@@ -135,8 +144,21 @@ export function issueDetail(issue: Issue) {
   const custom = Object.entries(issue.fields ?? {}).filter(([, value]) => value !== null && value !== "");
   if (custom.length)
     lines.push("", ...custom.map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`));
+  if (issue.links?.length) lines.push("", "Links:", indent(linkTable(issue.links)));
   if (issue.description?.trim()) lines.push("", issue.description.trimEnd());
   return lines.join("\n");
+}
+
+/** Spectron links read as "related"; Jira links keep Jira's wording and say they live in Jira. */
+const linkRow = (link: IssueLink) => [
+  link.fromJira ? `${link.label ?? "related"} (Jira)` : (link.label ?? "related"),
+  link.issue?.key ?? link.jira?.key ?? "",
+  link.issue?.status.name ?? link.jira?.status ?? "",
+  link.issue?.title ?? link.jira?.title ?? (link.jira ? "Not imported from Jira" : ""),
+];
+
+export function linkTable(links: IssueLink[], width?: number) {
+  return table(["RELATION", "KEY", "STATUS", "TITLE"], links.map(linkRow), width);
 }
 
 export const personLabel = (p: Person) => (p.email ? `${p.name} <${p.email}>` : p.name);
