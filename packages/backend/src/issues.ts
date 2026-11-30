@@ -1,4 +1,5 @@
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS } from "@spectron/shared";
+import { recordLinkChange, visibleLinkHistory } from "./link-history";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, linkHistoryText } from "@spectron/shared";
 import { enqueueExport } from "./integrations/export-events";
 import {
   historyChanges as changes,
@@ -295,6 +296,10 @@ async function validate(
   }
 }
 function activityPreview(entry: typeof issueHistory.$inferSelect): string {
+  if (entry.entityType === "link") {
+    const text = linkHistoryText(entry);
+    return (text[0]!.toUpperCase() + text.slice(1)).slice(0, 240);
+  }
   if (entry.action === "deleted")
     return `${entry.entityType === "issue" ? "Issue" : entry.entityType === "comment" ? "Comment" : entry.entityType === "worklog" ? "Worklog" : "Attachment"} deleted`;
   const changes = normalizeHistoryChanges(entry.changes);
@@ -430,7 +435,7 @@ export function createIssueService(db: Database) {
           .from(issueHistory)
           .innerJoin(issue, eq(issue.id, issueHistory.issueId))
           .innerJoin(user, eq(user.id, issueHistory.actorUserId))
-          .where(eq(issue.projectId, projectId))
+          .where(and(eq(issue.projectId, projectId), visibleLinkHistory(userId, projectId)))
           .orderBy(
             issueHistory.issueId,
             desc(issueHistory.createdAt),
@@ -579,6 +584,7 @@ export function createIssueService(db: Database) {
         const [row] = await tx.insert(issueLink)
           .values({ projectId, issueId: id, targetProjectId, targetIssueId: targetId, createdBy: userId })
           .returning();
+        await recordLinkChange(tx, userId, row!.id, null, row!);
         const linked = (await projectLinks(tx, userId, projectId)).get(id)?.find(link => link.id === row!.id);
         return linked ?? { id: row!.id, issueId: targetId, issue: null, external: null, label: null, fromJira: false };
       });
@@ -594,7 +600,7 @@ export function createIssueService(db: Database) {
           .where(and(eq(issueLink.id, linkId), or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId))));
         const otherProjectId = located?.projectId === projectId ? located.targetProjectId ?? projectId : located?.projectId ?? projectId;
         await linkAccess(tx, userId, projectId, otherProjectId, "Link not found.");
-        const [row] = await tx.select({ id: issueLink.id, record: integrationRecord.id }).from(issueLink)
+        const [row] = await tx.select({ link: issueLink, record: integrationRecord.id }).from(issueLink)
           .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
           .where(and(eq(issueLink.id, linkId), or(eq(issueLink.projectId, projectId), eq(issueLink.targetProjectId, projectId))));
         if (!row) throw new ProjectAccessError("Link not found.");
@@ -602,7 +608,10 @@ export function createIssueService(db: Database) {
           .innerJoin(issueLink, and(eq(issueLink.id, linkId), or(eq(issueLink.issueId, issue.id), eq(issueLink.targetIssueId, issue.id))));
         if (ends.some(end => end.deletedAt)) throw new IssueInputError("Restore the issue before changing its links.");
         if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
-        await tx.delete(issueLink).where(eq(issueLink.id, linkId));
+        // The project lock already serializes unlinks; don't record a removal that didn't happen.
+        const [deleted] = await tx.delete(issueLink).where(eq(issueLink.id, linkId)).returning({ id: issueLink.id });
+        if (!deleted) throw new ProjectAccessError("Link not found.");
+        await recordLinkChange(tx, userId, linkId, row.link, null);
       });
     },
     async unsnooze(userId: string, projectId: string, id: string) {
@@ -961,7 +970,7 @@ export function createIssueService(db: Database) {
           .select({ entry: issueHistory, actorName: user.name })
           .from(issueHistory)
           .innerJoin(user, eq(user.id, issueHistory.actorUserId))
-          .where(eq(issueHistory.issueId, id))
+          .where(and(eq(issueHistory.issueId, id), visibleLinkHistory(userId, projectId)))
           .orderBy(asc(issueHistory.createdAt), asc(issueHistory.id))
           .limit(100)
           .offset(offset);

@@ -281,6 +281,13 @@
       "when": 1795989862981,
       "tag": "0039_cross_project_issue_links",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1795989962981,
+      "tag": "0040_link_history_visibility",
+      "breakpoints": true
     }
   ]
 }
