@@ -42,6 +42,8 @@ import {
   LocalAppSettings,
   ProjectEmptyState,
   ProjectPage,
+  projectTabs,
+  defaultProjectSection,
   type ProjectSection,
 } from "@spectron/frontend/components/feature/project";
 import { IssueBoard } from "@spectron/frontend/components/feature/board";
@@ -222,14 +224,7 @@ function Workspace({
     const go = (section: ProjectSection) => () => {
       if (!integrationBusy && project) workspace.selectProject(project.id, section);
     };
-    const sections: { section: ProjectSection; label: string; icon: "overview" | "book" | "issues" | "board" | "gantt" | "settings" }[] = [
-      { section: "overview", label: "Overview", icon: "overview" },
-      { section: "wiki", label: "Wiki", icon: "book" },
-      { section: "issues", label: "Issues", icon: "issues" },
-      { section: "board", label: "Board", icon: "board" },
-      { section: "gantt", label: "Gantt", icon: "gantt" },
-      { section: "settings", label: "Settings", icon: "settings" },
-    ];
+    const sections = projectTabs.map((tab) => ({ section: tab.value, label: tab.label, icon: tab.icon! }));
     const recent = [...workspace.allIssues]
       .filter((issue) => !issue.deletedAt)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -707,7 +702,7 @@ function Workspace({
           project={project}
           section={workspace.section}
           onSectionChange={(section) => { if (!integrationBusy) workspace.selectSection(section); }}
-          onOpenOverview={() => { if (!integrationBusy) workspace.selectSection("overview"); }}
+          onOpenHome={() => { if (!integrationBusy) workspace.selectSection(defaultProjectSection); }}
           actions={
             <>
               {commandTrigger}

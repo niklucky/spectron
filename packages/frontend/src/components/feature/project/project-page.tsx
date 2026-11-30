@@ -5,18 +5,21 @@ import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
 import type { Project } from "../task/types";
 
-export const projectSections = ["overview", "wiki", "issues", "board", "gantt", "settings"] as const;
+export const projectSections = ["board", "issues", "settings", "overview", "wiki", "gantt"] as const;
 export type ProjectSection = (typeof projectSections)[number];
 export const isProjectSection = (value: string | undefined): value is ProjectSection =>
   projectSections.includes(value as ProjectSection);
+/** Where a project opens: the first built section. */
+export const defaultProjectSection: ProjectSection = "board";
 
-const tabs: PageTab<ProjectSection>[] = [
-  { value: "overview", label: "Overview", icon: "overview" },
-  { value: "wiki", label: "Wiki", icon: "book" },
-  { value: "issues", label: "Issues", icon: "issues" },
+/** Built sections first; the rest are muted until they ship. */
+export const projectTabs: PageTab<ProjectSection>[] = [
   { value: "board", label: "Board", icon: "board" },
-  { value: "gantt", label: "Gantt", icon: "gantt" },
+  { value: "issues", label: "Issues", icon: "issues" },
   { value: "settings", label: "Settings", icon: "settings" },
+  { value: "overview", label: "Overview", icon: "overview", soon: true },
+  { value: "wiki", label: "Wiki", icon: "book", soon: true },
+  { value: "gantt", label: "Gantt", icon: "gantt", soon: true },
 ];
 
 /**
@@ -27,31 +30,31 @@ export function ProjectPage({
   project,
   section,
   onSectionChange,
-  onOpenOverview,
+  onOpenHome,
   actions,
   children,
 }: {
   project: Project;
   section: ProjectSection;
   onSectionChange: (section: ProjectSection) => void;
-  onOpenOverview?: (() => void) | undefined;
+  onOpenHome?: (() => void) | undefined;
   /** Header actions for the current section, e.g. search and new issue. */
   actions?: ReactNode;
   /** Body of sections the app owns (issues, board, settings). */
   children?: ReactNode;
 }) {
-  const current = tabs.find((tab) => tab.value === section)!;
+  const current = projectTabs.find((tab) => tab.value === section)!;
   return (
     <PageShell label={`${project.name} · ${current.label}`}>
       <PageHeader
         breadcrumbs={[
-          { label: project.name, mark: <ProjectMark project={project} size="sm" />, onClick: onOpenOverview },
+          { label: project.name, mark: <ProjectMark project={project} size="sm" />, onClick: onOpenHome },
         ]}
-        tabs={<PageTabs label="Project sections" value={section} tabs={tabs} onChange={onSectionChange} />}
+        tabs={<PageTabs label="Project sections" value={section} tabs={projectTabs} onChange={onSectionChange} />}
         actions={actions}
       />
       <nav aria-label="Project sections" className="flex gap-0.5 overflow-x-auto px-2 py-1.5 hairline-b md:hidden">
-        {tabs.map((tab) => (
+        {projectTabs.map((tab) => (
           <button
             key={tab.value}
             type="button"
@@ -59,7 +62,7 @@ export function ProjectPage({
             onClick={() => onSectionChange(tab.value)}
             className={cn(
               "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm",
-              tab.value === section ? "bg-surface-3 font-medium text-ink" : "text-ink-2",
+              tab.value === section ? "bg-surface-3 font-medium text-ink" : tab.soon ? "text-ink-3" : "text-ink-2",
             )}
           >
             <Icon name={tab.icon!} size={14} />
