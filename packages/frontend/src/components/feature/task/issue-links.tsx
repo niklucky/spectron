@@ -103,6 +103,8 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
   onRemove?: (() => void) | undefined;
 }) {
   const label = link.label && <span className="shrink-0 text-xs text-ink-3">{link.label}</span>;
+  // In Jira: imported from there, or a Spectron link sent there.
+  const inJira = link.fromJira || link.sent;
   if (other) {
     const state = settings.states.find(s => s.id === other.stateId);
     const done = state?.trigger === "finished" || state?.trigger === "cancelled";
@@ -116,13 +118,13 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
         </button>
         {onRemove ? (
           <span className="relative grid size-5 shrink-0 place-items-center">
-            {/* A link sent to Jira keeps the mark; hovering swaps it for Unlink. */}
-            {link.sent && <JiraMark className="group-focus-within/link:opacity-0 group-hover/link:opacity-0" />}
+            {/* Hovering swaps the mark for Unlink. */}
+            {inJira && <JiraMark className="group-focus-within/link:opacity-0 group-hover/link:opacity-0" />}
             <button type="button" aria-label={`Unlink ${other.key}`} title={link.sent ? "Unlink here and in Jira" : "Unlink"} disabled={removing} className="absolute inset-0 grid place-items-center rounded text-ink-3 opacity-0 hover:bg-surface-3 hover:text-ink focus:opacity-100 group-hover/link:opacity-100 disabled:opacity-50" onClick={onRemove}>
               <Icon name="close" size={11} strokeWidth={2.25} />
             </button>
           </span>
-        ) : link.fromJira && <JiraMark />}
+        ) : inJira && <JiraMark />}
       </div>
     );
   }

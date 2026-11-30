@@ -215,6 +215,9 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
   let remoteLinks: { id: string; type: typeof types[number]; from: string; to: string }[] = [];
   let sequence = 9000, creates = 0, deletes = 0;
   let failCreate: "" | "forbidden" | "lost" = "";
+  let linkTypes = types, failDelete = 0;
+  // Runs while Jira is creating a link, before it answers.
+  let duringCreate: (() => Promise<unknown>) | null = null;
   const ref = (id: string) => ({ id, key: keys[id]!, fields: { summary: keys[id]!, status: { id: "1", name: "Open" } } });
   const issuelinks = (id: string): JiraIssueLink[] => remoteLinks.flatMap((l): JiraIssueLink[] =>
     l.from === id ? [{ id: l.id, type: l.type, outwardIssue: ref(l.to) }] : l.to === id ? [{ id: l.id, type: l.type, inwardIssue: ref(l.from) }] : []);
@@ -225,17 +228,21 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
     if (path.endsWith("/project/TEAM")) return json({ id: "10", key: "TEAM", name: "Team" });
     if (path.endsWith("/project/TEAM/statuses")) return json([{ id: "10001", name: "Task", statuses: [{ id: "1", name: "Open" }] }]);
     if (path.endsWith("/priority") || path.endsWith("/field") || path.endsWith("/user/assignable/search")) return json([]);
-    if (path.endsWith("/issueLinkType")) return json({ issueLinkTypes: types });
+    if (path.endsWith("/issueLinkType")) return json({ issueLinkTypes: linkTypes });
     if (path.endsWith("/issueLink") && method === "POST") {
       creates++;
       if (failCreate === "forbidden") { failCreate = ""; return json({ errorMessages: ["No permission"] }, 403); }
       const body = JSON.parse(String(init!.body));
       remoteLinks.push({ id: String(++sequence), type: types.find(x => x.id === body.type.id)!, from: body.inwardIssue.id, to: body.outwardIssue.id });
       if (failCreate === "lost") { failCreate = ""; throw new Error("socket hang up"); }
+      const hook = duringCreate;
+      duringCreate = null;
+      await hook?.();
       return new Response(null, { status: 201 });
     }
     const removed = path.match(/\/issueLink\/([^/]+)$/);
     if (removed && method === "DELETE") {
+      if (failDelete) { const status = failDelete; failDelete = 0; return json({ errorMessages: ["Delete failed"] }, status); }
       deletes++;
       remoteLinks = remoteLinks.filter(l => l.id !== removed[1]);
       return new Response(null, { status: 204 });
@@ -344,5 +351,128 @@ test("Issue links: Spectron links are sent to Jira through export", async (t) =>
     assert.equal(imported.fromJira, true);
     await assert.rejects(issues.unlink("owner", p.id, imported.id), /comes from Jira/);
     assert.equal(deletes, 1);
+  });
+
+  const reset = async () => {
+    remoteLinks = [];
+    await db.delete(s.integrationRecord).where(eq(s.integrationRecord.kind, "link"));
+    await db.delete(s.issueLink);
+  };
+  const jobOf = async (action: string, entityId: string) => (await jobs(action)).find(j => j.entityId === entityId)!;
+  const linkRecords = async () => (await db.select().from(s.integrationRecord).where(eq(s.integrationRecord.kind, "link"))).map(r => [r.localId, r.externalId, r.localHash === "removed"]);
+
+  await t.test("without a Relates type in Jira the export fails instead of using another type", async () => {
+    await reset();
+    linkTypes = [types[0]!];
+    const link = await issues.link("owner", p.id, first.id, second.id);
+    await exports.tick();
+    const job = await jobOf("link.create", link.id);
+    assert.equal(job.status, "failed");
+    assert.match(job.error!, /no "Relates" link type/);
+    assert.equal(remoteLinks.length, 0);
+    linkTypes = types;
+    await exports.retry("owner", p.id, "jira", job.id);
+    await exports.tick();
+    assert.deepEqual(remoteLinks.map(l => l.type.name), ["Relates"]);
+  });
+
+  await t.test("a Relates link imported from Jira first is taken over by the Spectron link of the pair", async () => {
+    await reset();
+    remoteLinks.push({ id: "8200", type: types[1]!, from: "100", to: "101" });
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["relates to", true]]);
+    const before = creates;
+    const link = await issues.link("owner", p.id, first.id, second.id);
+    await exports.tick();
+    assert.equal(creates, before, "adopted, not duplicated");
+    assert.deepEqual((await db.select().from(s.issueLink)).map(l => [l.id, l.source]), [[link.id, "spectron"]]);
+    assert.deepEqual(await linkRecords(), [[link.id, "8200", false]]);
+    assert.deepEqual(await linksOf(first.id), [{ id: link.id, issueId: second.id, external: null, label: "relates to", fromJira: false }]);
+    await issues.unlink("owner", p.id, link.id);
+    await exports.tick();
+    assert.deepEqual(remoteLinks, [], "unlinking deletes it in Jira, as in the other order");
+    assert.deepEqual(await linkRecords(), []);
+  });
+
+  await t.test("re-linking while the Jira deletion waits takes the Jira link over", async () => {
+    await reset();
+    const old = await issues.link("owner", p.id, first.id, second.id);
+    await exports.tick();
+    const [remote] = remoteLinks;
+    failDelete = 403;
+    await issues.unlink("owner", p.id, old.id);
+    await exports.tick();
+    const deletion = await jobOf("link.delete", old.id);
+    assert.equal(deletion.status, "failed");
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual(await linksOf(first.id), [], "the waiting deletion still hides the Jira link");
+
+    const before = creates;
+    const link = await issues.link("owner", p.id, first.id, second.id);
+    await exports.tick();
+    assert.equal((await jobOf("link.create", link.id)).status, "succeeded");
+    assert.equal(creates, before);
+    assert.deepEqual(await linkRecords(), [[link.id, remote!.id, false]]);
+    await exports.retry("owner", p.id, "jira", deletion.id);
+    await exports.tick();
+    assert.equal((await jobOf("link.delete", old.id)).status, "succeeded");
+    assert.deepEqual(remoteLinks.map(l => l.id), [remote!.id], "the old deletion leaves the new link alone");
+    assert.deepEqual((await linksOf(first.id)).map(l => [l.id, l.label]), [[link.id, "relates to"]]);
+  });
+
+  await t.test("cancelling a waiting deletion shows the Jira link again", async () => {
+    const [link] = await linksOf(first.id);
+    failDelete = 403;
+    await issues.unlink("owner", p.id, link!.id);
+    await exports.tick();
+    assert.equal((await jobOf("link.delete", link!.id)).status, "failed");
+    await exports.save("owner", p.id, "jira", { ...config, mode: "off" });
+    assert.equal((await jobOf("link.delete", link!.id)).status, "cancelled");
+    assert.deepEqual(await linkRecords(), []);
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual((await linksOf(first.id)).map(l => [l.label, l.fromJira]), [["relates to", true]], "it is still in Jira");
+    await exports.save("owner", p.id, "jira", config);
+  });
+
+  await t.test("a link removed while it is being sent is taken back in Jira, also after a failed attempt", async () => {
+    await reset();
+    const link = await issues.link("owner", p.id, first.id, second.id);
+    duringCreate = () => issues.unlink("owner", p.id, link.id);
+    failDelete = 500;
+    await exports.tick();
+    const job = await jobOf("link.create", link.id);
+    assert.equal(job.status, "pending", "a failed take-back retries");
+    assert.equal(remoteLinks.length, 1);
+    assert.deepEqual(await linkRecords(), [[link.id, remoteLinks[0]!.id, true]]);
+    await jira.import("owner", p.id, "100");
+    assert.deepEqual(await linksOf(first.id), [], "imports don't bring it back meanwhile");
+    await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.id, job.id));
+    await exports.tick();
+    assert.equal((await jobOf("link.create", link.id)).status, "succeeded");
+    assert.deepEqual(remoteLinks, []);
+    assert.deepEqual(await linkRecords(), []);
+  });
+
+  await t.test("a link waits for an issue that is still being sent to Jira", async () => {
+    await reset();
+    const [setting] = await db.select().from(s.exportSetting);
+    const [issueJob] = await db.insert(s.exportJob).values({
+      settingId: setting!.id, issueId: localOnly.id, entityId: localOnly.id, action: "issue.create", availableAt: new Date(Date.now() + 60_000),
+    }).returning();
+    const link = await issues.link("owner", p.id, first.id, localOnly.id);
+    await exports.tick();
+    const job = await jobOf("link.create", link.id);
+    assert.equal(job.status, "pending");
+    assert.match(job.error!, /still being sent to Jira/);
+
+    // The issue arrives in Jira.
+    keys["103"] = "TEAM-4";
+    const [integration] = await db.select().from(s.jiraIntegration);
+    await db.insert(s.integrationRecord).values({ integrationId: integration!.id, kind: "issue", localId: localOnly.id, externalId: "103" });
+    await db.update(s.exportJob).set({ status: "succeeded" }).where(eq(s.exportJob.id, issueJob!.id));
+    await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.id, job.id));
+    await exports.tick();
+    assert.equal((await jobOf("link.create", link.id)).status, "succeeded");
+    assert.deepEqual(remoteLinks.map(l => [l.type.name, l.from, l.to]), [["Relates", "100", "103"]]);
   });
 });
