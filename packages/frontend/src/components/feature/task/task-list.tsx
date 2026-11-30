@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
@@ -46,6 +46,47 @@ function groupLabel(value: string, now = new Date()): string {
   return "Earlier";
 }
 
+type SnoozedSectionProps = {
+  tasks: TaskListItem[];
+  workspaceClock: number;
+  renderTask: (item: TaskListItem, now: number) => ReactNode;
+};
+
+function SnoozedRows({ tasks, renderTask, workspaceClock }: SnoozedSectionProps) {
+  const [countdownClock, setCountdownClock] = useState(Date.now);
+  const now = Math.max(workspaceClock, countdownClock);
+  useEffect(() => {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    let next = Infinity;
+    for (const task of tasks) {
+      if (!task.snooze?.until) continue;
+      const until = Date.parse(task.snooze.until);
+      if (until <= now) continue;
+      next = Math.min(next, until - now > hour ? until - hour : now + minute);
+    }
+    // The workspace clock already refreshes timed snoozes at least once an hour.
+    if (next > now + hour) return;
+    const timer = window.setTimeout(() => setCountdownClock(Date.now()), Math.max(0, next - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [tasks, now]);
+  return tasks.map((item) => renderTask(item, now));
+}
+
+function SnoozedSection(props: SnoozedSectionProps) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details onToggle={(event) => setExpanded(event.currentTarget.open)} className="group/snoozed mt-auto pt-2">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+        Snoozed
+        <span className="ml-auto font-normal tabular-nums">{props.tasks.length}</span>
+        <Icon name="chevron-right" size={12} className="group-open/snoozed:rotate-90" />
+      </summary>
+      {expanded && <SnoozedRows {...props} />}
+    </details>
+  );
+}
+
 export function TaskList({
   loading = false,
   error = "",
@@ -88,7 +129,7 @@ export function TaskList({
     if (isFlow && issueSnoozed(item, now)) snoozedTasks.push(item);
     else activeTasks.push(item);
   }
-  const renderTask = (item: TaskListItem) => (
+  const renderTask = (item: TaskListItem, rowClock = now) => (
     <TaskItem
       key={item.id}
       isFlow={isFlow}
@@ -96,7 +137,7 @@ export function TaskList({
       project={projects.find((p) => p.id === item.project)!}
       selectedId={selectedId}
       onSelect={onSelectTask}
-      now={now}
+      now={rowClock}
       snoozeActions={isFlow ? snoozeActions : undefined}
       onCustomSnooze={() => setCustomSnooze(item)}
     />
@@ -176,14 +217,7 @@ export function TaskList({
           );
         })}
         {snoozedTasks.length > 0 && (
-          <details className="group/snoozed mt-auto pt-2">
-            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
-              Snoozed
-              <span className="ml-auto font-normal tabular-nums">{snoozedTasks.length}</span>
-              <Icon name="chevron-right" size={12} className="group-open/snoozed:rotate-90" />
-            </summary>
-            {snoozedTasks.map(renderTask)}
-          </details>
+          <SnoozedSection workspaceClock={now} tasks={snoozedTasks} renderTask={renderTask} />
         )}
         {!loading && !error && !tasks.length && (
           <div className="px-4 py-10 text-center text-base text-ink-2">

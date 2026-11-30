@@ -188,7 +188,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     if (deadlines.some(t => t > snoozeClock && t <= now)) { setSnoozeClock(now); return; }
     const next = Math.min(...deadlines.filter(t => t > now));
     if (!Number.isFinite(next)) return;
-    const timer = window.setTimeout(() => setSnoozeClock(Date.now()), Math.min(next - now + 250, 60_000));
+    const timer = window.setTimeout(() => setSnoozeClock(Date.now()), Math.min(next - now + 250, 3_600_000));
     return () => window.clearTimeout(timer);
   }, [issues, snoozeClock]);
   useEffect(() => {
