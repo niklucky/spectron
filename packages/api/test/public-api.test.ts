@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase } from "@spectron/db";
-import { createAuth } from "@spectron/backend";
+import { createAuth, createPublicApiService, ProjectAccessError } from "@spectron/backend";
 import type { ApiTokenSummary, ProjectSummary } from "@spectron/shared";
 import { createAPI } from "../src/index";
 
@@ -478,6 +478,30 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   const twinLink = await ok<Link>(await call("POST", `/issues/${twinIssue.id}/links`, token, { target: "SP-2" }), 201);
   assert.equal(twinLink.issue?.id, twinChild.id);
   assert.deepEqual((await ok<{ links: Link[] }>(await call("DELETE", `/issues/${twinChild.id}/links/SP-1`, token))).links, []);
+  // Unlinking looks only in the issue's project: SP-1 and SP-2 exist in two
+  // other projects, which neither hides a Jira key nor makes the lookup ambiguous.
+  const otFirst = (await search("project=OT")).issues[0]!;
+  await pool.query(
+    "INSERT INTO jira_integrations (id, project_id, base_url, project_key, email, encrypted_token, issue_type_id) VALUES ('jira_links_fixture_02', $1, 'https://jira.example.test', 'OT', 'bot@example.test', 'x', '1')",
+    [q.id],
+  );
+  await pool.query(
+    `INSERT INTO issue_links (id, project_id, issue_id, target_issue_id, external_target, label, target_label)
+     VALUES ('linkFixtureExternal02', $1, $2, NULL, '{"key":"SP-2","title":null,"status":null,"done":false}', 'relates to', NULL)`,
+    [q.id, otFirst.id],
+  );
+  await pool.query(
+    "INSERT INTO integration_records (id, integration_id, kind, local_id, external_id) VALUES ('recFixtureExternal002', 'jira_links_fixture_02', 'link', 'linkFixtureExternal02', '10003')",
+  );
+  assert.match((await error(await call("DELETE", `/issues/${otFirst.id}/links/SP-2`, token), 422)).message, /comes from Jira/);
+  await error(await call("DELETE", `/issues/${otFirst.id}/links/SP-1`, token), 404);
+  // Jira links are read only by members of the issue's project.
+  const publicApi = createPublicApiService(db, origin);
+  assert.deepEqual((await publicApi.issueLinks(owner.id, otFirst.id)).map((l) => l.jira?.key), ["SP-2"]);
+  await assert.rejects(publicApi.issueLinks(outsider.id, otFirst.id), ProjectAccessError);
+  await pool.query("DELETE FROM integration_records WHERE integration_id = 'jira_links_fixture_02'");
+  await pool.query("DELETE FROM issue_links WHERE project_id = $1", [q.id]);
+  await pool.query("DELETE FROM jira_integrations WHERE id = 'jira_links_fixture_02'");
 
   // Ids that happen to look like keys still resolve as ids.
   const todo = (await pool.query("SELECT id FROM issue_states WHERE project_id = $1 AND is_default", [p.id])).rows[0].id;

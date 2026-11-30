@@ -222,14 +222,9 @@ export function createOperations({
     async linkIssues(userId: string, ref: string, otherRef: string) {
       const source = await publicApi.resolveIssue(userId, ref);
       const other = await resolveOther(userId, source.projectId, otherRef);
-      let linkId: string;
-      try {
-        ({ id: linkId } = await issues.link(userId, source.projectId, source.id, other.id));
-      } catch (cause) {
-        if (cause instanceof ProjectAccessError && other.projectId !== source.projectId)
-          throw new IssueInputError(`${other.key} is in another project. Only issues in the same project can be linked.`);
-        throw cause;
-      }
+      if (other.projectId !== source.projectId)
+        throw new IssueInputError(`${other.key} is in another project. Only issues in the same project can be linked.`);
+      const { id: linkId } = await issues.link(userId, source.projectId, source.id, other.id);
       // Read back so the response matches the links in GET /issues/{issue}.
       const created = (await publicApi.issueLinks(userId, source.id)).find((link) => link.id === linkId);
       if (!created) throw new ApiError(404, "not_found", "Link not found.");
@@ -238,14 +233,16 @@ export function createOperations({
 
     /**
      * Removes the link between two issues, addressed by the other issue's key
-     * rather than a link id. The issue service refuses links that come from Jira.
+     * rather than a link id. Links never cross projects, so the other issue is
+     * looked up only in the source's project; a key found nowhere there may
+     * still name a Jira issue. The issue service refuses links that come from Jira.
      */
     async unlinkIssues(userId: string, ref: string, otherRef: string) {
       const source = await publicApi.resolveIssue(userId, ref);
-      let other: Awaited<ReturnType<typeof resolveOther>> | undefined;
+      let other: Awaited<ReturnType<typeof publicApi.resolveIssue>> | undefined;
       let missing: ProjectAccessError | undefined;
       try {
-        other = await resolveOther(userId, source.projectId, otherRef);
+        other = await publicApi.resolveIssue(userId, otherRef, source.projectId);
       } catch (cause) {
         if (!(cause instanceof ProjectAccessError)) throw cause;
         missing = cause;

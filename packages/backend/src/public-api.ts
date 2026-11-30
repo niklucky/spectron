@@ -184,10 +184,16 @@ export function createPublicApiService(db: Database, appURL: string) {
    * One issue's links, as seen from that issue. Like the app, links to deleted
    * issues are left out, and so are issues in projects the person can't read.
    * Jira links come first, grouped by their wording; Spectron links follow in
-   * the order they were made.
+   * the order they were made. Reads hold the caller's membership of the
+   * issue's project, which also guards links to Jira issues.
    */
   async function issueLinks(userId: string, issueId: string) {
-    const rows = await db
+    const [own] = await db.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, issueId));
+    if (!own) throw new ProjectAccessError("Issue not found.");
+    return asMember(userId, own.projectId, (tx) => readLinks(tx, userId, issueId));
+  }
+  async function readLinks(tx: Executor, userId: string, issueId: string) {
+    const rows = await tx
       .select({ link: issueLink, record: integrationRecord.id })
       .from(issueLink)
       .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
@@ -197,7 +203,7 @@ export function createPublicApiService(db: Database, appURL: string) {
       link.issueId === issueId ? link.targetIssueId : link.issueId;
     const ids = [...new Set(rows.map((row) => otherId(row.link)).filter((id): id is string => !!id))];
     const others = ids.length
-      ? await db
+      ? await tx
           .select({
             id: issue.id,
             projectId: issue.projectId,
