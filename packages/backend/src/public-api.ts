@@ -260,26 +260,40 @@ export function createPublicApiService(db: Database, appURL: string) {
    * imported, from either end. Spectron links come first: there is at most
    * one per pair, while Jira may link the same issues several times.
    */
-  async function linksBetween(issueId: string, other: { issueId: string } | { jiraKey: string }) {
-    const pair =
-      "issueId" in other
-        ? or(
-            and(eq(issueLink.issueId, issueId), eq(issueLink.targetIssueId, other.issueId)),
-            and(eq(issueLink.issueId, other.issueId), eq(issueLink.targetIssueId, issueId)),
-          )
-        : and(
-            eq(issueLink.issueId, issueId),
-            sql`upper(${issueLink.externalTarget}->>'key') = ${other.jiraKey.trim().toUpperCase()}`,
-          );
-    const rows = await db
-      .select({ id: issueLink.id, record: integrationRecord.id })
-      .from(issueLink)
-      .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
-      .where(pair)
-      .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
-    return rows
-      .map((row) => ({ id: row.id, fromJira: !!row.record }))
-      .sort((a, b) => Number(a.fromJira) - Number(b.fromJira));
+  async function linksBetween(userId: string, issueId: string, other: { issueId: string } | { jiraKey: string }) {
+    const [source] = await db.select({ projectId: issue.projectId }).from(issue).where(eq(issue.id, issueId));
+    if (!source) throw new ProjectAccessError("Issue not found.");
+    // Both local ends must be readable: links into other projects are visible
+    // only to members of both.
+    return asMember(userId, source.projectId, async (tx) => {
+      if ("issueId" in other) {
+        const [visible] = await tx
+          .select({ id: issue.id })
+          .from(issue)
+          .innerJoin(projectMember, and(eq(projectMember.projectId, issue.projectId), eq(projectMember.userId, userId)))
+          .where(eq(issue.id, other.issueId));
+        if (!visible) return [];
+      }
+      const pair =
+        "issueId" in other
+          ? or(
+              and(eq(issueLink.issueId, issueId), eq(issueLink.targetIssueId, other.issueId)),
+              and(eq(issueLink.issueId, other.issueId), eq(issueLink.targetIssueId, issueId)),
+            )
+          : and(
+              eq(issueLink.issueId, issueId),
+              sql`upper(${issueLink.externalTarget}->>'key') = ${other.jiraKey.trim().toUpperCase()}`,
+            );
+      const rows = await tx
+        .select({ id: issueLink.id, record: integrationRecord.id })
+        .from(issueLink)
+        .leftJoin(integrationRecord, and(eq(integrationRecord.kind, "link"), eq(integrationRecord.localId, issueLink.id)))
+        .where(pair)
+        .orderBy(asc(issueLink.createdAt), asc(issueLink.id));
+      return rows
+        .map((row) => ({ id: row.id, fromJira: !!row.record }))
+        .sort((a, b) => Number(a.fromJira) - Number(b.fromJira));
+    });
   }
 
   type Executor = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];

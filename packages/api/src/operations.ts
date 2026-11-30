@@ -165,12 +165,22 @@ export function createOperations({
     };
   };
 
-  /** The other end of a link: looked up in the issue's own project first, since key prefixes can repeat. */
-  const resolveOther = (userId: string, projectId: string, ref: string) =>
-    publicApi.resolveIssue(userId, ref, projectId).catch((cause: unknown) => {
+  /**
+   * The other end of a link. An exact issue id wins in any of the caller's
+   * projects; a key is looked up in the issue's own project first, since key
+   * prefixes can repeat.
+   */
+  const resolveOther = async (userId: string, projectId: string, ref: string) => {
+    const byId = await publicApi.resolveIssue(userId, ref).catch((cause: unknown) => {
+      if (cause instanceof ProjectAccessError || cause instanceof IssueInputError) return undefined;
+      throw cause;
+    });
+    if (byId?.id === ref.trim()) return byId;
+    return publicApi.resolveIssue(userId, ref, projectId).catch((cause: unknown) => {
       if (!(cause instanceof ProjectAccessError)) throw cause;
       return publicApi.resolveIssue(userId, ref);
     });
+  };
 
   return {
     presentFile,
@@ -250,9 +260,9 @@ export function createOperations({
         if (!(cause instanceof ProjectAccessError || cause instanceof IssueInputError)) throw cause;
         unresolved = cause;
       }
-      let found = other ? await publicApi.linksBetween(source.id, { issueId: other.id }) : [];
+      let found = other ? await publicApi.linksBetween(userId, source.id, { issueId: other.id }) : [];
       // A Jira issue that isn't imported is addressed by its Jira key.
-      if (!found.length) found = await publicApi.linksBetween(source.id, { jiraKey: otherRef });
+      if (!found.length) found = await publicApi.linksBetween(userId, source.id, { jiraKey: otherRef });
       const link = found[0];
       if (!link) throw unresolved ?? new ProjectAccessError(`${source.key} and ${other!.key} aren't linked.`);
       await issues.unlink(userId, source.projectId, link.id);

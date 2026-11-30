@@ -555,6 +555,23 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
     [p.id, todo, owner.id],
   );
   assert.equal((await ok<Issue>(await call("GET", "/issues/AbCdEfGhIjKlMnOpQr-12", token))).title, "Id like a key");
+  // ...also as a link target from another project whose key it matches: the id wins.
+  await pool.query("UPDATE projects SET key = 'ABCDEFGHIJKLMNOPQR' WHERE id = $1", [q.id]);
+  const otTodo = (await pool.query("SELECT id FROM issue_states WHERE project_id = $1 AND is_default", [q.id])).rows[0].id;
+  await pool.query(
+    "INSERT INTO issues (id, project_id, number, title, state_id, author_id) VALUES ('key_shaped_decoy_12', $1, 12, 'Decoy', $2, $3)",
+    [q.id, otTodo, owner.id],
+  );
+  const viaId = await ok<Link>(await call("POST", `/issues/${otFirst.id}/links`, token, { target: "AbCdEfGhIjKlMnOpQr-12" }), 201);
+  assert.equal(viaId.issue?.id, "AbCdEfGhIjKlMnOpQr-12");
+  assert.deepEqual((await ok<{ links: Link[] }>(await call("DELETE", `/issues/${otFirst.id}/links/AbCdEfGhIjKlMnOpQr-12`, token))).links, []);
+  await pool.query("DELETE FROM issues WHERE id = 'key_shaped_decoy_12'");
+  await pool.query("UPDATE projects SET key = 'OT' WHERE id = $1", [q.id]);
+  // The service itself only reports links between issues the caller can read.
+  await ok(await call("POST", `/issues/${otFirst.id}/links`, token, { target: first.id }), 201);
+  assert.equal((await publicApi.linksBetween(owner.id, otFirst.id, { issueId: first.id })).length, 1);
+  await assert.rejects(publicApi.linksBetween(outsider.id, otFirst.id, { issueId: first.id }), ProjectAccessError);
+  await ok(await call("DELETE", `/issues/${otFirst.id}/links/${first.id}`, token));
 
   // Content-Length must be a byte count; zero is an empty file.
   await error(await call("POST", `/issues/${first.id}/attachments?filename=empty.txt`, token, new Uint8Array(0), { "content-length": "0" }), 422);
