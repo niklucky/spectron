@@ -228,7 +228,7 @@ export function IssueBoard({
           <Icon name="search" size={13} />
           <input
             type="search"
-            placeholder="Search…"
+            placeholder="Quick search"
             aria-label="Search issues on the board"
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
