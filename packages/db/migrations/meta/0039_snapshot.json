@@ -1,5 +1,5 @@
 {
-  "id": "6e7c9d11-22aa-485e-a856-db67a473a29c",
+  "id": "fd2ee395-f46f-479f-b42b-260f51a84c81",
   "prevId": "ef2c166c-c415-493e-8c2d-ac13a4bbb391",
   "version": "7",
   "dialect": "postgresql",
@@ -4318,6 +4318,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "target_project_id": {
+          "name": "target_project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "target_issue_id": {
           "name": "target_issue_id",
           "type": "text",
@@ -4341,13 +4347,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'spectron'"
         },
         "created_by": {
           "name": "created_by",
@@ -4416,15 +4415,24 @@
           "method": "btree",
           "with": {}
         },
-        "issue_links_local_pair_unique": {
-          "name": "issue_links_local_pair_unique",
+        "issue_links_target_project_idx": {
+          "name": "issue_links_target_project_idx",
           "columns": [
             {
-              "expression": "project_id",
+              "expression": "target_project_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            },
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "issue_links_local_pair_unique": {
+          "name": "issue_links_local_pair_unique",
+          "columns": [
             {
               "expression": "least(\"issue_id\", \"target_issue_id\")",
               "asc": true,
@@ -4439,7 +4447,7 @@
             }
           ],
           "isUnique": true,
-          "where": "\"issue_links\".\"source\" = 'spectron' AND \"issue_links\".\"target_issue_id\" IS NOT NULL",
+          "where": "\"issue_links\".\"label\" IS NULL AND \"issue_links\".\"target_issue_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -4479,7 +4487,7 @@
           "tableFrom": "issue_links",
           "tableTo": "issues",
           "columnsFrom": [
-            "project_id",
+            "target_project_id",
             "target_issue_id"
           ],
           "columnsTo": [
@@ -4494,13 +4502,13 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "issue_links_source": {
-          "name": "issue_links_source",
-          "value": "\"issue_links\".\"source\" IN ('spectron', 'jira')"
-        },
         "issue_links_one_target": {
           "name": "issue_links_one_target",
           "value": "num_nonnulls(\"issue_links\".\"target_issue_id\", \"issue_links\".\"external_target\") = 1"
+        },
+        "issue_links_target_project": {
+          "name": "issue_links_target_project",
+          "value": "(\"issue_links\".\"target_issue_id\" IS NULL) = (\"issue_links\".\"target_project_id\" IS NULL)"
         },
         "issue_links_not_self": {
           "name": "issue_links_not_self",

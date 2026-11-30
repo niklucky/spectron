@@ -30,7 +30,7 @@ import { formatWorklogDuration } from "@spectron/shared";
 import type { CommentActions } from "./issue-comments";
 import { SnoozeMenu, type SnoozeActions } from "./snooze";
 import { IssueLinks, type IssueLinkActions } from "./issue-links";
-import { issueSnoozed } from "@spectron/shared";
+import { issueSnoozed, linkHistoryText } from "@spectron/shared";
 import { commentText, type CommentBody } from "@spectron/shared";
 
 export type IssuePanelActions = {
@@ -593,10 +593,10 @@ export function IssuePanel({
                   <ol className="flex flex-col gap-2.5 text-sm">
                     {entries.map((entry) => (
                       <li key={entry.id}>
-                        <div className="text-ink-2"><b className="font-semibold text-ink">{entry.entityType === "issue" && entry.action === "created" ? (issue.author?.name ?? entry.actorName) : entry.actorName}</b> {entry.action} {entry.entityType === "worklog" ? "a worklog" : entry.entityType === "comment" ? "a comment" : entry.entityType === "attachment" ? "an attachment" : "this issue"} <time className="text-xs text-ink-3">{formatDateTime(entry.createdAt)}</time></div>
+                        <div className="text-ink-2"><b className="font-semibold text-ink">{entry.entityType === "issue" && entry.action === "created" ? (issue.author?.name ?? entry.actorName) : entry.actorName}</b> {entry.entityType === "link" ? linkHistoryText(entry) : <>{entry.action} {entry.entityType === "worklog" ? "a worklog" : entry.entityType === "comment" ? "a comment" : entry.entityType === "attachment" ? "an attachment" : "this issue"}</>} <time className="text-xs text-ink-3">{formatDateTime(entry.createdAt)}</time></div>
                         {entry.action === "created" && entry.entityType === "issue" ? (
                           <p className="text-ink-3">{valueLabel("title", entry.changes.title?.after)}</p>
-                        ) : (
+                        ) : entry.entityType === "link" ? null : (
                           <dl className="mt-0.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs text-ink-3">
                             {Object.entries(entry.changes).filter(([field]) => !(entry.entityType === "comment" && field === "parentId")).map(([field, change]) => (
                               <div key={field} className="contents">

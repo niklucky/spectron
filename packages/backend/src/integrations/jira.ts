@@ -3,6 +3,7 @@ import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
 import { removedLinkHash } from "./export-events";
 import { historyChanges } from "../history-changes";
+import { recordLinkChange } from "../link-history";
 import {
   createCipheriv,
   createDecipheriv,
@@ -747,88 +748,116 @@ export function createJiraService(
    * from each side. A link to an issue that isn't imported keeps its Jira key
    * and becomes a local link when that issue is imported. Links removed in
    * Jira are removed here, including Spectron links that were sent to Jira.
-   * Spectron links that were never sent are not touched.
+   * Spectron links that were never sent are not touched. Jira links stay
+   * within the project: an issue imported by another project, even from the
+   * same Jira site, keeps just its key, so each connection alone owns its rows.
    */
   async function importLinks(userId: string, c: Connection, api: JiraClient, localId: string, remote: JiraIssue) {
     await db.transaction(async (tx) => {
       await api.checkpoint();
       await issueAccess(tx, userId, c.projectId, true, true);
-      // Links that reached this issue before it was imported now point at it.
-      await tx.update(s.issueLink)
-        .set({ targetIssueId: localId, externalTarget: null })
-        .where(and(
+      // History compares each link before and after the whole import, so a link
+      // that is resolved and then retyped or removed here records only its net change.
+      const before = new Map<string, typeof s.issueLink.$inferSelect | null>();
+      for (const row of await tx.select().from(s.issueLink).where(and(
+        eq(s.issueLink.projectId, c.projectId),
+        or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)),
+      )))
+        before.set(row.id, row);
+      const reconcile = async () => {
+        // Links that reached this issue before it was imported now point at it.
+        const resolved = await tx.select().from(s.issueLink).where(and(
           eq(s.issueLink.projectId, c.projectId),
           sql`${s.issueLink.externalTarget}->>'id' = ${remote.id}`,
           sql`${s.issueLink.issueId} <> ${localId}`,
         ));
-      // Without the field we can't tell removed links from an incomplete response.
-      if (!Array.isArray(remote.fields.issuelinks)) return;
-      const remoteLinks = remote.fields.issuelinks
-        .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
-      const kept = new Set<string>();
-      for (const remoteLink of remoteLinks) {
-        // This issue reads `outward` ("blocks") when Jira lists the other issue as outward.
-        const outward = !!remoteLink.outwardIssue;
-        const other = (remoteLink.outwardIssue ?? remoteLink.inwardIssue)!;
-        const name = remoteLink.type?.name || "Related";
-        const label = (outward ? remoteLink.type?.outward : remoteLink.type?.inward) || name;
-        const otherLabel = (outward ? remoteLink.type?.inward : remoteLink.type?.outward) || name;
-        // The connection only authorizes sharing its own project. Issues elsewhere in
-        // Jira keep just their key: opening it in Jira applies Jira's permissions.
-        // An issue moved out of the project is no longer its old local copy.
-        const inProject = other.key.startsWith(`${c.projectKey}-`);
-        const otherRecord = inProject ? await record(tx, c.id, "issue", "externalId", other.id) : undefined;
-        const [otherLocal] = otherRecord
-          ? await tx.select({ id: s.issue.id }).from(s.issue)
-              .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
-          : [];
-        if (otherLocal?.id === localId) continue;
-        const external = otherLocal ? null : {
-          id: other.id,
-          key: other.key,
-          title: inProject ? (other.fields?.summary ?? null) : null,
-          status: inProject ? (other.fields?.status?.name ?? null) : null,
-          done: inProject && other.fields?.status?.statusCategory?.key === "done",
-        };
-        const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
-        // Removed in Spectron; the export deletes it in Jira.
-        if (rec?.localHash === removedLinkHash) continue;
-        const [existing] = rec
-          ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
-          : [];
-        // The row can be gone while its record stays, e.g. after its issue was purged.
-        if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
-        // Keep the stored orientation when this issue is already one end of the row.
-        const values = existing?.targetIssueId === localId && otherLocal
-          ? { issueId: otherLocal.id, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
-          : { issueId: localId, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
-        let id = existing?.id;
-        if (!existing)
-          [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, source: "jira", createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
-        else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
-          await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
-        await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
-        kept.add(id!);
-      }
-      // Jira lists every link of an issue, so a Jira link of ours that is missing was removed there.
-      const stale = await tx.select({ id: s.issueLink.id }).from(s.issueLink)
-        .innerJoin(s.integrationRecord, and(
-          eq(s.integrationRecord.integrationId, c.id),
-          eq(s.integrationRecord.kind, "link"),
-          eq(s.integrationRecord.localId, s.issueLink.id),
-        ))
-        .where(and(
-          eq(s.issueLink.projectId, c.projectId),
-          or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)),
-        ));
-      const removed = stale.map(row => row.id).filter(id => !kept.has(id));
-      if (removed.length) {
-        await tx.delete(s.integrationRecord).where(and(
-          eq(s.integrationRecord.integrationId, c.id),
-          eq(s.integrationRecord.kind, "link"),
-          inArray(s.integrationRecord.localId, removed),
-        ));
-        await tx.delete(s.issueLink).where(inArray(s.issueLink.id, removed));
+        for (const row of resolved) before.set(row.id, row);
+        if (resolved.length)
+          await tx.update(s.issueLink)
+            .set({ targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null })
+            .where(inArray(s.issueLink.id, resolved.map(row => row.id)));
+        // Without the field we can't tell removed links from an incomplete response.
+        if (!Array.isArray(remote.fields.issuelinks)) return;
+        const remoteLinks = remote.fields.issuelinks
+          .filter((l): l is JiraIssueLink => !!l?.id && !!(l.outwardIssue ?? l.inwardIssue)?.id);
+        const kept = new Set<string>();
+        for (const remoteLink of remoteLinks) {
+          // This issue reads `outward` ("blocks") when Jira lists the other issue as outward.
+          const outward = !!remoteLink.outwardIssue;
+          const other = (remoteLink.outwardIssue ?? remoteLink.inwardIssue)!;
+          const name = remoteLink.type?.name || "Related";
+          const label = (outward ? remoteLink.type?.outward : remoteLink.type?.inward) || name;
+          const otherLabel = (outward ? remoteLink.type?.inward : remoteLink.type?.outward) || name;
+          // The connection only authorizes sharing its own project. Issues elsewhere in
+          // Jira keep just their key: opening it in Jira applies Jira's permissions.
+          // An issue moved out of the project is no longer its old local copy.
+          const inProject = other.key.startsWith(`${c.projectKey}-`);
+          const otherRecord = inProject ? await record(tx, c.id, "issue", "externalId", other.id) : undefined;
+          const [otherLocal] = otherRecord
+            ? await tx.select({ id: s.issue.id }).from(s.issue)
+                .where(and(eq(s.issue.id, otherRecord.localId), eq(s.issue.projectId, c.projectId)))
+            : [];
+          if (otherLocal?.id === localId) continue;
+          const external = otherLocal ? null : {
+            id: other.id,
+            key: other.key,
+            title: inProject ? (other.fields?.summary ?? null) : null,
+            status: inProject ? (other.fields?.status?.name ?? null) : null,
+            done: inProject && other.fields?.status?.statusCategory?.key === "done",
+          };
+          const rec = await record(tx, c.id, "link", "externalId", remoteLink.id);
+          // Removed in Spectron; the export deletes it in Jira.
+          if (rec?.localHash === removedLinkHash) continue;
+          const [existing] = rec
+            ? await tx.select().from(s.issueLink).where(and(eq(s.issueLink.id, rec.localId), eq(s.issueLink.projectId, c.projectId)))
+            : [];
+          // The row can be gone while its record stays, e.g. after its issue was purged.
+          if (rec && !existing) await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, rec.id));
+          // Keep the stored orientation when this issue is already one end of the row.
+          const values = existing?.targetIssueId === localId && otherLocal
+            ? { issueId: otherLocal.id, targetProjectId: c.projectId, targetIssueId: localId, externalTarget: null, label: otherLabel, targetLabel: label }
+            : { issueId: localId, targetProjectId: otherLocal ? c.projectId : null, targetIssueId: otherLocal?.id ?? null, externalTarget: external, label, targetLabel: otherLabel };
+          let id = existing?.id;
+          if (existing && !before.has(existing.id)) before.set(existing.id, existing);
+          if (!existing) {
+            [{ id }] = (await tx.insert(s.issueLink).values({ projectId: c.projectId, source: "jira", createdBy: userId, ...values }).returning({ id: s.issueLink.id })) as [{ id: string }];
+            before.set(id!, null);
+          } else if (stable({ ...values }) !== stable({ issueId: existing.issueId, targetProjectId: existing.targetProjectId, targetIssueId: existing.targetIssueId, externalTarget: existing.externalTarget, label: existing.label, targetLabel: existing.targetLabel }))
+            await tx.update(s.issueLink).set(values).where(eq(s.issueLink.id, existing.id));
+          await remember(tx, c, "link", id!, remoteLink.id, values, remoteLink.type?.name ?? null);
+          kept.add(id!);
+        }
+        // Jira lists every link of an issue, so a Jira link of ours that is missing was removed there.
+        const stale = await tx.select({ id: s.issueLink.id }).from(s.issueLink)
+          .innerJoin(s.integrationRecord, and(
+            eq(s.integrationRecord.integrationId, c.id),
+            eq(s.integrationRecord.kind, "link"),
+            eq(s.integrationRecord.localId, s.issueLink.id),
+          ))
+          .where(and(
+            eq(s.issueLink.projectId, c.projectId),
+            or(eq(s.issueLink.issueId, localId), eq(s.issueLink.targetIssueId, localId)),
+          ));
+        const removed = stale.map(row => row.id).filter(id => !kept.has(id));
+        if (removed.length) {
+          await tx.delete(s.integrationRecord).where(and(
+            eq(s.integrationRecord.integrationId, c.id),
+            eq(s.integrationRecord.kind, "link"),
+            inArray(s.integrationRecord.localId, removed),
+          ));
+          await tx.delete(s.issueLink).where(inArray(s.issueLink.id, removed));
+        }
+      };
+      await reconcile();
+      const after = new Map((before.size ? await tx.select().from(s.issueLink).where(inArray(s.issueLink.id, [...before.keys()])) : [])
+        .map(link => [link.id, link]));
+      // Most links come through a re-import untouched; only look up ends of those that changed.
+      const shape = (link: typeof s.issueLink.$inferSelect | null | undefined) => link
+        ? JSON.stringify([link.issueId, link.targetIssueId, link.label, link.targetLabel, link.externalTarget?.key ?? null])
+        : null;
+      for (const [id, row] of before) {
+        const now = after.get(id);
+        if (shape(row) !== shape(now)) await recordLinkChange(tx, userId, id, row, now ?? null);
       }
     });
   }
@@ -1930,8 +1959,9 @@ export function createJiraService(
           return { sent: false };
         }
         const [link] = await db.select().from(s.issueLink).where(and(eq(s.issueLink.id, id), eq(s.issueLink.projectId, projectId)));
-        // Removed before the queue reached it, or already in Jira.
-        if (!link?.targetIssueId || link.source !== "spectron" || rec) return { sent: false };
+        // Removed before the queue reached it, or already in Jira. A link to another
+        // project's issue stays in Spectron: each project's connection owns only its own links.
+        if (!link?.targetIssueId || link.targetProjectId !== projectId || link.source !== "spectron" || rec) return { sent: false };
         const ends: string[] = [];
         for (const issueId of [link.issueId, link.targetIssueId]) {
           const end = await record(db, c.id, "issue", "localId", issueId);
@@ -1981,7 +2011,10 @@ export function createJiraService(
             await tx.delete(s.integrationRecord).where(eq(s.integrationRecord.id, owner.id));
             if (row) await tx.delete(s.issueLink).where(eq(s.issueLink.id, owner.localId));
           }
-          const values = { issueId: link.issueId, targetIssueId: link.targetIssueId, externalTarget: null, label, targetLabel };
+          // Same shape as the import's values, so a re-import finds the record unchanged.
+          const values = { issueId: link.issueId, targetProjectId: projectId, targetIssueId: link.targetIssueId, externalTarget: null, label, targetLabel };
+          // No history: the issues stay linked. Jira's wording replaces "Related", and an
+          // imported copy of the same Jira link merges into this one.
           await tx.update(s.issueLink).set({ label, targetLabel }).where(eq(s.issueLink.id, id));
           await remember(tx, c, "link", id, remoteId, values, name);
           return "sent";

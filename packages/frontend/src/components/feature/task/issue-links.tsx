@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { IssueLink, IssueSettings, IssueSummary } from "@spectron/shared";
+import type { IssueLink, IssueSettings, IssueSummary, LinkedIssue } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { IconButton } from "../../ui/button";
 import { StatusDot } from "../../ui/status";
@@ -11,9 +11,10 @@ export type IssueLinkActions = {
 };
 
 /**
- * Issues linked to this one. Local links have no type; links imported from
- * Jira keep Jira's wording ("blocks") as a read-only label and change in Jira.
- * Local links sent to Jira show the Jira mark and can still be removed here.
+ * Issues linked to this one, from any project the user belongs to. Local links
+ * have no type; links imported from Jira keep Jira's wording ("blocks") as a
+ * read-only label and change in Jira. Local links sent to Jira show the Jira
+ * mark and can still be removed here.
  */
 export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   issue: IssueSummary;
@@ -25,7 +26,7 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   const links = groupByIssue((issue.links ?? []).filter(link => {
     if (!link.issueId) return true;
     const other = issues.find(i => i.id === link.issueId);
-    return !!other && !other.deletedAt;
+    return other ? !other.deletedAt : !!link.issue;
   }));
   const editable = !!actions && !issue.deletedAt;
   const [adding, setAdding] = useState(false);
@@ -46,7 +47,7 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
     setRemoving(previous => { const next = new Set(previous); next.delete(linkId); return next; });
   }
   const linked = new Set(links.map(link => link.issueId).filter(Boolean));
-  const candidates = issues.filter(i => i.projectId === issue.projectId && i.id !== issue.id && !i.deletedAt && !linked.has(i.id));
+  const candidates = issues.filter(i => i.id !== issue.id && !i.deletedAt && !linked.has(i.id));
   const row = "group/link -mx-1 flex min-h-7 items-center gap-2 rounded-md px-1 text-sm hover:bg-surface-2";
 
   return (
@@ -57,24 +58,27 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
       </div>
       {!!links.length && (
         <ul className="flex flex-col">
-          {links.map(link => (
-            <li key={`${link.id}:${link.issueId ?? link.external?.key}`}>
-              <LinkRow
-                link={link}
-                other={link.issueId ? issues.find(i => i.id === link.issueId) : undefined}
-                settings={settings}
-                jiraBase={jiraBase}
-                className={row}
-                onSelect={onSelect}
-                removing={!!link.localId && removing.has(link.localId)}
-                onRemove={editable && link.localId ? () => void remove(link.localId!) : undefined}
-              />
-            </li>
-          ))}
+          {links.map(link => {
+            const other = linkedIssue(link, issues, issue.projectId, settings);
+            return (
+              <li key={`${link.id}:${link.issueId ?? link.external?.key}`}>
+                <LinkRow
+                  link={link}
+                  other={other}
+                  jiraBase={jiraBase}
+                  className={row}
+                  onSelect={onSelect}
+                  removing={!!link.localId && removing.has(link.localId)}
+                  onRemove={editable && link.localId && other?.loaded ? () => void remove(link.localId!) : undefined}
+                />
+              </li>
+            );
+          })}
         </ul>
       )}
       {adding && (
         <IssuePicker
+          projectId={issue.projectId}
           candidates={candidates}
           disabled={saving}
           onClose={() => setAdding(false)}
@@ -92,10 +96,28 @@ export function IssueLinks({ issue, issues, settings, actions, onSelect }: {
   );
 }
 
-function LinkRow({ link, other, settings, jiraBase, className, onSelect, removing, onRemove }: {
+type OtherIssue = LinkedIssue & { id: string; loaded: boolean };
+
+/**
+ * The other issue of a local link. Issues of this project read their state
+ * from its settings; issues of other projects use the state the link carries,
+ * since their settings may not be loaded. An issue that isn't loaded, e.g. in
+ * an archived project, can't be opened and its link can't change.
+ */
+function linkedIssue(link: IssueLink, issues: IssueSummary[], projectId: string, settings: IssueSettings): OtherIssue | undefined {
+  if (!link.issueId) return undefined;
+  const loaded = issues.find(i => i.id === link.issueId);
+  if (loaded?.projectId === projectId) {
+    const state = settings.states.find(s => s.id === loaded.stateId);
+    return { id: loaded.id, projectId, key: loaded.key, title: loaded.title, state: state ? { name: state.name, trigger: state.trigger, color: state.color } : null, loaded: true };
+  }
+  if (!link.issue) return undefined;
+  return { id: link.issueId, ...link.issue, ...(loaded && { key: loaded.key, title: loaded.title }), loaded: !!loaded };
+}
+
+function LinkRow({ link, other, jiraBase, className, onSelect, removing, onRemove }: {
   link: IssueLink & { sent: boolean };
-  other: IssueSummary | undefined;
-  settings: IssueSettings;
+  other: OtherIssue | undefined;
   jiraBase: string | undefined;
   className: string;
   onSelect: (id: string, projectId: string) => void;
@@ -106,16 +128,25 @@ function LinkRow({ link, other, settings, jiraBase, className, onSelect, removin
   // In Jira: imported from there, or a Spectron link sent there.
   const inJira = link.fromJira || link.sent;
   if (other) {
-    const state = settings.states.find(s => s.id === other.stateId);
+    const state = other.state;
     const done = state?.trigger === "finished" || state?.trigger === "cancelled";
+    const content = (
+      <>
+        {label}
+        <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={7} className="shrink-0" />
+        <span className="mono shrink-0 text-xs text-ink-3">{other.key}</span>
+        <span className={cn("truncate", done && "text-ink-3 line-through")}>{other.title}</span>
+      </>
+    );
     return (
       <div className={className}>
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" title={state?.name} onClick={() => onSelect(other.id, other.projectId)}>
-          {label}
-          <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={7} className="shrink-0" />
-          <span className="mono shrink-0 text-xs text-ink-3">{other.key}</span>
-          <span className={cn("truncate", done && "text-ink-3 line-through")}>{other.title}</span>
-        </button>
+        {other.loaded ? (
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" title={state?.name} onClick={() => onSelect(other.id, other.projectId)}>
+            {content}
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-1" title="In an archived project">{content}</div>
+        )}
         {onRemove ? (
           <span className="relative grid size-5 shrink-0 place-items-center">
             {/* Hovering swaps the mark for Unlink. */}
@@ -171,7 +202,8 @@ function JiraMark({ className }: { className?: string }) {
   return <img src="/assets/integrations/jira.svg" alt="" title="Linked in Jira" className={cn("size-3.5 shrink-0 opacity-60", className)} />;
 }
 
-function IssuePicker({ candidates, disabled, onPick, onClose }: {
+function IssuePicker({ projectId, candidates, disabled, onPick, onClose }: {
+  projectId: string;
   candidates: IssueSummary[];
   disabled: boolean;
   onPick: (issue: IssueSummary) => void | Promise<void>;
@@ -184,7 +216,10 @@ function IssuePicker({ candidates, disabled, onPick, onClose }: {
   const terms = query.trim().toLowerCase();
   const matches = candidates
     .filter(i => !terms || `${i.key} ${i.title}`.toLowerCase().includes(terms))
-    .sort((a, b) => Number(b.key.toLowerCase() === terms) - Number(a.key.toLowerCase() === terms) || b.updatedAt.localeCompare(a.updatedAt))
+    // An exact key first, then this project's issues, then the most recently updated.
+    .sort((a, b) => Number(b.key.toLowerCase() === terms) - Number(a.key.toLowerCase() === terms)
+      || Number(b.projectId === projectId) - Number(a.projectId === projectId)
+      || b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 8);
   const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
   // Hand focus back after a failed save so the picker keeps working.
@@ -223,7 +258,7 @@ function IssuePicker({ candidates, disabled, onPick, onClose }: {
             <span className="truncate">{candidate.title}</span>
           </button>
         ))}
-        {!matches.length && <p className="px-2 py-1.5 text-sm text-ink-3">{candidates.length ? "No matching issues" : "No other issues in this project"}</p>}
+        {!matches.length && <p className="px-2 py-1.5 text-sm text-ink-3">{candidates.length ? "No matching issues" : "No other issues"}</p>}
       </div>
     </div>
   );

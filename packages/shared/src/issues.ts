@@ -83,14 +83,26 @@ export function issueSnoozed(
  * `label` is Jira's read-only wording from this side ("blocks"); local links
  * have none and read as "Related" until they are sent to Jira. `fromJira`
  * links were made in Jira and are managed there.
+ *
+ * The other issue can belong to another project. Links to a project the
+ * viewer isn't a member of are left out. Jira links stay within one project:
+ * an issue imported by another project shows as its Jira key (`external`).
  */
 export type IssueLink = {
   id: string;
   issueId: string | null;
+  /** The other local issue, enough to show and open it when its project isn't loaded. */
+  issue: LinkedIssue | null;
   /** `title` and `status` are only kept for issues in the connected Jira project. */
   external: { key: string; title: string | null; status: string | null; done: boolean } | null;
   label: string | null;
   fromJira: boolean;
+};
+export type LinkedIssue = {
+  projectId: string;
+  key: string;
+  title: string;
+  state: { name: string; trigger: IssueTrigger; color: string | null } | null;
 };
 
 export type IssueSummary = {
@@ -158,7 +170,7 @@ export type HistoryChanges = Record<
 export type IssueHistoryEntry = {
   id: string;
   issueId: string;
-  entityType: "issue" | "attachment" | "comment" | "worklog";
+  entityType: "issue" | "attachment" | "comment" | "worklog" | "link";
   entityId: string | null;
   actorUserId: string;
   actorName: string;
@@ -166,6 +178,37 @@ export type IssueHistoryEntry = {
   changes: HistoryChanges;
   createdAt: string;
 };
+/**
+ * The other end of a link as history saw it: `changes.link` holds one before
+ * and/or after, so the entry reads without the link row.
+ */
+export type HistoryLinkRef = {
+  /** The linked Spectron issue; null for a Jira issue that isn't imported. */
+  issueId: string | null;
+  /**
+   * The linked issue's project. Entries naming another project are shown only
+   * to its members, as its links are; null for a Jira issue that isn't imported.
+   */
+  projectId: string | null;
+  key: string;
+  title: string | null;
+  /** Jira's wording from this side, e.g. "blocks"; null for Spectron links. */
+  label: string | null;
+};
+export function historyLinkRef(value: HistoryValue | undefined): HistoryLinkRef | null {
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.key !== "string") return null;
+  const text = (v: HistoryValue | undefined) => (typeof v === "string" ? v : null);
+  return { issueId: text(value.issueId), projectId: text(value.projectId), key: value.key, title: text(value.title), label: text(value.label) };
+}
+/** "linked SP-12 Title (blocks)", "unlinked …" or "updated the link to …". */
+export function linkHistoryText(entry: Pick<IssueHistoryEntry, "action" | "changes">): string {
+  const before = historyLinkRef(entry.changes.link?.before);
+  const after = historyLinkRef(entry.changes.link?.after);
+  const ref = entry.action === "deleted" ? (before ?? after) : (after ?? before);
+  const verb = entry.action === "created" ? "linked" : entry.action === "deleted" ? "unlinked" : "updated the link to";
+  if (!ref) return `${verb} an issue`;
+  return [verb, ref.key, ref.title, ref.label && `(${ref.label})`].filter(Boolean).join(" ");
+}
 export type IssueOptionInput = {
   projectId: string;
   kind: "state" | "priority" | "type" | "tag";
