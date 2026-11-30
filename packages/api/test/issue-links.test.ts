@@ -74,7 +74,10 @@ test("Issue links: local linking and Jira link import", async (t) => {
     await db.update(s.issue).set({ deletedAt: new Date() }).where(eq(s.issue.id, b.id));
     await assert.rejects(issues.unlink("owner", p.id, link.id), /Restore the issue/);
     await db.update(s.issue).set({ deletedAt: null }).where(eq(s.issue.id, b.id));
-    await issues.unlink("member", p.id, link.id);
+    // Concurrent unlinks remove the link once.
+    const results = await Promise.allSettled([issues.unlink("member", p.id, link.id), issues.unlink("member", p.id, link.id)]);
+    assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
+    assert.match(String((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason), /not found/i);
     assert.deepEqual(await linksOf(a.id), []);
     assert.deepEqual(await linksOf(b.id), []);
     // The entries still name the other issue after the link row is gone.
@@ -207,5 +210,39 @@ test("Issue links: local linking and Jira link import", async (t) => {
     assert.equal((await linkHistory(third.id)).at(-1), `deleted: unlinked ${firstKey} Empty ticket (is blocked by)`);
     assert.equal((await linkHistory(first.id)).at(-1), `updated: updated the link to OPS-9 (blocks)`);
     assert.ok((await linksOf(first.id))!.some(l => l.label === "blocks" && JSON.stringify(l.external) === JSON.stringify({ key: "OPS-9", title: null, status: null, done: false })));
+
+    // History records each link's net change over an import, not its intermediate steps.
+    remote.set("200", issue("200", "TEAM-20", "Alpha", [
+      { id: "9100", type: blocks, outwardIssue: ref("201", "TEAM-21", "Beta") },
+      { id: "9101", type: relates, outwardIssue: ref("202", "TEAM-22", "Gamma") },
+    ]));
+    const alpha = await jira.import("owner", p.id, "200");
+    const alphaKey = await keyOf(alpha.id);
+    const alphaLinks = [`created: linked TEAM-21 Beta (blocks)`, `created: linked TEAM-22 Gamma (relates to)`];
+    assert.deepEqual((await linkHistory(alpha.id)).sort(), alphaLinks);
+    // A Jira issue's new title or status isn't a link change.
+    remote.get("200")!.fields.issuelinks![0]!.outwardIssue = ref("201", "TEAM-21", "Beta renamed", true);
+    await jira.import("owner", p.id, "200");
+    assert.deepEqual((await linksOf(alpha.id))!.find(l => l.external?.key === "TEAM-21")!.external, { key: "TEAM-21", title: "Beta renamed", status: "Done", done: true });
+    assert.deepEqual((await linkHistory(alpha.id)).sort(), alphaLinks);
+    // The link was removed in Jira before its other end was imported: it never reached that end.
+    remote.get("200")!.fields.issuelinks!.shift();
+    remote.set("201", issue("201", "TEAM-21", "Beta renamed", []));
+    const beta = await jira.import("owner", p.id, "201");
+    assert.deepEqual(await linksOf(beta.id), []);
+    assert.deepEqual(await linkHistory(beta.id), []);
+    assert.deepEqual((await linkHistory(alpha.id)).slice(2), [`deleted: unlinked TEAM-21 Beta renamed (blocks)`]);
+    // The link was retyped in Jira before its other end was imported: one entry per end.
+    remote.get("200")!.fields.issuelinks![0]!.type = blocks;
+    remote.set("202", issue("202", "TEAM-22", "Gamma", [{ id: "9101", type: blocks, inwardIssue: ref("200", "TEAM-20", "Alpha") }]));
+    const gamma = await jira.import("owner", p.id, "202");
+    const gammaKey = await keyOf(gamma.id);
+    assert.deepEqual(await linkHistory(gamma.id), [`created: linked ${alphaKey} Alpha (is blocked by)`]);
+    assert.deepEqual((await linkHistory(alpha.id)).slice(3), [`updated: updated the link to ${gammaKey} Gamma (blocks)`]);
+    // Retyping a link between two imported issues updates both ends.
+    remote.get("202")!.fields.issuelinks![0]!.type = relates;
+    await jira.import("owner", p.id, "202");
+    assert.deepEqual((await linkHistory(gamma.id)).slice(1), [`updated: updated the link to ${alphaKey} Alpha (relates to)`]);
+    assert.deepEqual((await linkHistory(alpha.id)).slice(4), [`updated: updated the link to ${gammaKey} Gamma (relates to)`]);
   });
 });

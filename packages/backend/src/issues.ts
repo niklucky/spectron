@@ -537,7 +537,9 @@ export function createIssueService(db: Database) {
           .innerJoin(issueLink, and(eq(issueLink.id, linkId), or(eq(issueLink.issueId, issue.id), eq(issueLink.targetIssueId, issue.id))));
         if (ends.some(end => end.deletedAt)) throw new IssueInputError("Restore the issue before changing its links.");
         if (row.record) throw new IssueInputError("This link comes from Jira. Remove it in Jira, then re-import.");
-        await tx.delete(issueLink).where(eq(issueLink.id, linkId));
+        // The project lock already serializes unlinks; don't record a removal that didn't happen.
+        const [deleted] = await tx.delete(issueLink).where(eq(issueLink.id, linkId)).returning({ id: issueLink.id });
+        if (!deleted) throw new ProjectAccessError("Link not found.");
         await recordLinkChange(tx, userId, linkId, row.link, null);
       });
     },

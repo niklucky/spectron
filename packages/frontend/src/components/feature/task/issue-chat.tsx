@@ -412,7 +412,6 @@ export function IssueChat({
             }
             if (!showHistory) return null;
             lastAuthor = "";
-            const expanded = expandedHistory.has(e.id);
             const entity = e.entityType === "issue" ? "the issue" : e.entityType === "attachment" ? "an attachment" : e.entityType === "worklog" ? "a worklog" : "a message";
             const changes = e.entityType === "link" ? [] : Object.entries(e.changes).filter(([field, change]) =>
               !["id", "projectId", "number", "createdAt", "updatedAt"].includes(field) &&
@@ -425,14 +424,22 @@ export function IssueChat({
               : changes.length === 1 && e.action === "updated" && changes[0]![0] === "stateId"
                 ? `moved the issue to ${valueLabel("stateId", changes[0]![1].after)}`
                 : `${e.action} ${entity}`;
+            // Events with nothing to show (e.g. link changes) read as plain lines.
+            const expandable = changes.length > 0 || event.files.length > 0;
+            const expanded = expandable && expandedHistory.has(e.id);
+            const line = <><b>{e.entityType === "issue" && e.action === "created" ? (issue.author?.name ?? e.actorName) : e.actorName}</b> {headline} · {timeOf(e.createdAt)}</>;
             return (
               <div key={e.id} className="contents">
                 {separator}
                 <EventLine icon={e.entityType === "link" ? "link" : e.entityType === "worklog" ? "clock" : e.action === "deleted" ? "trash" : "check-circle"}>
-                  <button type="button" className="inline-flex items-center gap-1.5 hover:text-ink" aria-expanded={expanded} onClick={() => setExpandedHistory((previous) => { const next = new Set(previous); if (next.has(e.id)) next.delete(e.id); else next.add(e.id); return next; })}>
-                    <b>{e.entityType === "issue" && e.action === "created" ? (issue.author?.name ?? e.actorName) : e.actorName}</b> {headline} · {timeOf(e.createdAt)}
-                    {changes.length > 0 && <Icon name="chevron" size={11} className={cn("transition-transform", expanded && "rotate-180")} />}
-                  </button>
+                  {expandable ? (
+                    <button type="button" className="inline-flex items-center gap-1.5 hover:text-ink" aria-expanded={expanded} onClick={() => setExpandedHistory((previous) => { const next = new Set(previous); if (next.has(e.id)) next.delete(e.id); else next.add(e.id); return next; })}>
+                      {line}
+                      {changes.length > 0 && <Icon name="chevron" size={11} className={cn("transition-transform", expanded && "rotate-180")} />}
+                    </button>
+                  ) : (
+                    <span>{line}</span>
+                  )}
                 </EventLine>
                 {expanded && (
                   <div className="mx-auto mb-2 w-fit max-w-full rounded-lg bg-surface-2 px-3 py-2 text-sm">
