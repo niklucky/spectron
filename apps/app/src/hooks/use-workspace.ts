@@ -1,4 +1,4 @@
-import { equalJson, firstMessageFields, issueSnoozed } from "@spectron/shared";
+import { equalJson, firstMessageFields } from "@spectron/shared";
 import {
   defaultTaskFiltersForView,
   matchesResolvedDatePeriod,
@@ -196,7 +196,6 @@ export function useWorkspace(projects: Project[], userId: string) {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
-  const [showSnoozed, setShowSnoozed] = useState(false);
   // Mutations resolve later; refresh with the project set current at that time.
   const latestRefreshSnapshot = useRef(refreshSnapshot);
   latestRefreshSnapshot.current = refreshSnapshot;
@@ -299,13 +298,7 @@ export function useWorkspace(projects: Project[], userId: string) {
           .toLowerCase()
           .includes(query.toLowerCase()),
     );
-  const snoozed = new Set(route.isFlow ? matching.filter(i => issueSnoozed(i, snoozeClock)).map(i => i.id) : []);
-  const listingSnoozed = route.isFlow && showSnoozed && snoozed.size > 0;
-  useEffect(() => {
-    if (!snoozed.size) setShowSnoozed(false);
-  }, [snoozed.size]);
   const tasks = matching
-    .filter((i) => !route.isFlow || snoozed.has(i.id) === listingSnoozed)
     .sort(
       (a, b) =>
         (b.lastActivity?.createdAt && b.lastActivity.createdAt > b.updatedAt
@@ -394,9 +387,6 @@ export function useWorkspace(projects: Project[], userId: string) {
       setMobileChat(true);
     },
     tasks,
-    snoozedCount: snoozed.size,
-    showSnoozed: listingSnoozed,
-    setShowSnoozed,
     snoozeActions,
     snoozeClock,
     allIssues: issues,

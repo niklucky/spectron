@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { IssueSettings } from "@spectron/shared";
+import { useEffect, useState, type ReactNode } from "react";
+import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
 import { Icon } from "../../ui/icon";
@@ -32,10 +32,6 @@ type TaskListProps = {
   onClearFilters: () => void;
   onSelectTask: (id: string, project: string) => void;
   onNewTask: () => void;
-  /** Flow: issues hidden by snooze that match the filters, and the toggle to list them. */
-  snoozedCount?: number | undefined;
-  showSnoozed?: boolean | undefined;
-  onShowSnoozedChange?: ((show: boolean) => void) | undefined;
   snoozeActions?: SnoozeActions | undefined;
   now?: number | undefined;
 };
@@ -48,6 +44,51 @@ function groupLabel(value: string, now = new Date()): string {
   if (days === 1) return "Yesterday";
   if (days < 7) return "This week";
   return "Earlier";
+}
+
+type SnoozedSectionProps = {
+  tasks: TaskListItem[];
+  workspaceClock: number;
+  renderTask: (item: TaskListItem, now: number) => ReactNode;
+};
+
+function SnoozedRows({ tasks, renderTask, workspaceClock }: SnoozedSectionProps) {
+  const [countdownClock, setCountdownClock] = useState(Date.now);
+  const now = Math.max(workspaceClock, countdownClock);
+  useEffect(() => {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    let next = Infinity;
+    for (const task of tasks) {
+      if (!task.snooze?.until) continue;
+      const until = Date.parse(task.snooze.until);
+      const remaining = until - now;
+      if (remaining <= minute) continue; // The workspace handles expiry after the final minute.
+      const nextChange = remaining > hour
+        ? until - hour
+        : until - (Math.ceil(remaining / minute) - 1) * minute;
+      next = Math.min(next, nextChange);
+    }
+    // The workspace clock already refreshes timed snoozes at least once an hour.
+    if (next > now + hour) return;
+    const timer = window.setTimeout(() => setCountdownClock(Date.now()), Math.max(0, next - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [tasks, now]);
+  return tasks.map((item) => renderTask(item, now));
+}
+
+function SnoozedSection(props: SnoozedSectionProps) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details onToggle={(event) => setExpanded(event.currentTarget.open)} className="group/snoozed mt-auto pt-2">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+        Snoozed
+        <span className="ml-auto font-normal tabular-nums">{props.tasks.length}</span>
+        <Icon name="chevron-right" size={12} className="group-open/snoozed:rotate-90" />
+      </summary>
+      {expanded && <SnoozedRows {...props} />}
+    </details>
+  );
 }
 
 export function TaskList({
@@ -71,11 +112,8 @@ export function TaskList({
   onClearFilters,
   onSelectTask,
   onNewTask,
-  snoozedCount = 0,
-  showSnoozed = false,
-  onShowSnoozedChange,
   snoozeActions,
-  now,
+  now = Date.now(),
 }: TaskListProps) {
   const current = projects.find((p) => p.id === project);
   const projectName = current?.name || "Project";
@@ -89,6 +127,25 @@ export function TaskList({
     !!filter.dateTo;
   // Lives here, not in the row: a row can leave the list (its snooze ends) while the form is open.
   const [customSnooze, setCustomSnooze] = useState<TaskListItem | null>(null);
+  const activeTasks: TaskListItem[] = [];
+  const snoozedTasks: TaskListItem[] = [];
+  for (const item of tasks) {
+    if (isFlow && issueSnoozed(item, now)) snoozedTasks.push(item);
+    else activeTasks.push(item);
+  }
+  const renderTask = (item: TaskListItem, rowClock = now) => (
+    <TaskItem
+      key={item.id}
+      isFlow={isFlow}
+      item={item}
+      project={projects.find((p) => p.id === item.project)!}
+      selectedId={selectedId}
+      onSelect={onSelectTask}
+      now={rowClock}
+      snoozeActions={isFlow ? snoozeActions : undefined}
+      onCustomSnooze={() => setCustomSnooze(item)}
+    />
+  );
   let lastGroup = "";
   return (
     <section
@@ -136,24 +193,9 @@ export function TaskList({
           projects={isFlow ? projects : projects.filter((p) => p.id === project)}
           settings={settings}
         />
-        {isFlow && onShowSnoozedChange && (showSnoozed || snoozedCount > 0) && (
-          <button
-            type="button"
-            aria-pressed={showSnoozed}
-            title={showSnoozed ? "Back to Flow" : "Show snoozed issues"}
-            className={cn(
-              "ml-auto inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink",
-              showSnoozed ? "font-medium text-accent-ink" : "text-ink-3",
-            )}
-            onClick={() => onShowSnoozedChange(!showSnoozed)}
-          >
-            <Icon name="clock" size={13} />
-            {showSnoozed ? "Snoozed" : `${snoozedCount} snoozed`}
-          </button>
-        )}
-        <span className={cn("text-sm text-ink-3 tabular-nums", !(isFlow && onShowSnoozedChange && (showSnoozed || snoozedCount > 0)) && "ml-auto")}>{tasks.length}</span>
+        <span className="ml-auto text-sm text-ink-3 tabular-nums">{activeTasks.length}</span>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4 [&>*]:shrink-0">
         {loading && (
           <p className="px-4 py-10 text-center text-base text-ink-2" role="status">
             Loading issues…
@@ -167,26 +209,20 @@ export function TaskList({
             </button>
           </p>
         )}
-        {tasks.map((item) => {
+        {activeTasks.map((item) => {
           const group = groupLabel(taskActivityTime(item));
           const showGroup = group !== lastGroup;
           lastGroup = group;
           return (
             <div key={item.id}>
               {showGroup && <ListGroup>{group}</ListGroup>}
-              <TaskItem
-                isFlow={isFlow}
-                item={item}
-                project={projects.find((p) => p.id === item.project)!}
-                selectedId={selectedId}
-                onSelect={onSelectTask}
-                now={now}
-                snoozeActions={isFlow ? snoozeActions : undefined}
-                onCustomSnooze={() => setCustomSnooze(item)}
-              />
+              {renderTask(item)}
             </div>
           );
         })}
+        {snoozedTasks.length > 0 && (
+          <SnoozedSection workspaceClock={now} tasks={snoozedTasks} renderTask={renderTask} />
+        )}
         {!loading && !error && !tasks.length && (
           <div className="px-4 py-10 text-center text-base text-ink-2">
             {filtered ? (
