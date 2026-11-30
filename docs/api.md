@@ -131,26 +131,26 @@ POST /issues/SP-12/links
 { "target": "SP-13" }
 ```
 
-Links connect two issues of the same project and read from both ends. Links made in Spectron have no type: they are "related" from both sides. Links imported from Jira keep Jira's wording for each side (`SP-12` "blocks" `SP-13`, which "is blocked by" `SP-12`) and can only be changed in Jira. Linking issues that are already linked, an issue to itself, an issue in another project or a deleted issue returns `422`.
+Links connect two issues and read from both ends. The issues can be in different projects, as long as you are a member of both. `target` is looked up in the issue's own project first, then in your other projects; if several of them use the same key, send the issue id. Links made in Spectron have no type: they are "related" from both sides. Links imported from Jira keep Jira's wording for each side (`SP-12` "blocks" `SP-13`, which "is blocked by" `SP-12`), stay within one project and can only be changed in Jira. Linking issues that are already linked, an issue to itself, a deleted issue or an issue in an archived project returns `422`. An issue in a project you aren't a member of returns `404`, like any missing issue.
 
 Each link, as seen from the issue you read:
 
 ```json
 {
   "id": "…",
-  "issue": { "id": "…", "key": "SP-13", "title": "…", "status": { "id": "…", "name": "Todo", "category": "opened" }, "url": "…" },
+  "issue": { "id": "…", "key": "SP-13", "project": { "id": "…", "key": "SP" }, "title": "…", "status": { "id": "…", "name": "Todo", "category": "opened" }, "url": "…" },
   "jira": null,
   "label": null,
   "fromJira": false
 }
 ```
 
-- `issue` is the other Spectron issue. Links to deleted issues are left out.
+- `issue` is the other Spectron issue, with its `project`. Links to deleted issues, and links to issues in projects you aren't a member of, are left out.
 - `jira` replaces `issue` when the other end is a Jira issue that isn't imported: `{ "key": "OLD-9", "title": "…", "status": "To Do", "done": false }`. `title` and `status` are only known for issues in the connected Jira project.
 - `label` is Jira's wording from this side, such as `"blocks"`, or `null` for links made in Spectron.
 - `fromJira` links can't be removed here.
 
-`DELETE /issues/SP-12/links/SP-13` removes the link between the two issues, whichever side made it, and returns the issue's remaining `{ "links": [...] }`. For a Jira issue that isn't imported, use its Jira key. If two issues are linked both in Spectron and in Jira, only the Spectron link is removed. Two issues that aren't linked return `404`, and links from Jira return `422`.
+`DELETE /issues/SP-12/links/SP-13` removes the link between the two issues, whichever side made it and whichever project the other issue is in. It returns the issue's remaining `{ "links": [...] }`. `{other}` is looked up like `target`. For a Jira issue that isn't imported, use its Jira key. If two issues are linked both in Spectron and in Jira, only the Spectron link is removed. Two issues that aren't linked return `404`, and links from Jira return `422`.
 
 ### Files
 

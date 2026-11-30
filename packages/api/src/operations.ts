@@ -218,12 +218,14 @@ export function createOperations({
       return { links: await publicApi.issueLinks(userId, target.id) };
     },
 
-    /** Links two issues through the issue service, which owns the rules (same project, no duplicates, not deleted). */
+    /**
+     * Links two issues through the issue service, which owns the rules (no
+     * duplicates, not deleted, active projects). The other issue can be in any
+     * project the caller is a member of.
+     */
     async linkIssues(userId: string, ref: string, otherRef: string) {
       const source = await publicApi.resolveIssue(userId, ref);
       const other = await resolveOther(userId, source.projectId, otherRef);
-      if (other.projectId !== source.projectId)
-        throw new IssueInputError(`${other.key} is in another project. Only issues in the same project can be linked.`);
       const { id: linkId } = await issues.link(userId, source.projectId, source.id, other.id);
       // Read back so the response matches the links in GET /issues/{issue}.
       const created = (await publicApi.issueLinks(userId, source.id)).find((link) => link.id === linkId);
@@ -233,25 +235,26 @@ export function createOperations({
 
     /**
      * Removes the link between two issues, addressed by the other issue's key
-     * rather than a link id. Links never cross projects, so the other issue is
-     * looked up only in the source's project; a key found nowhere there may
-     * still name a Jira issue. The issue service refuses links that come from Jira.
+     * rather than a link id. The other issue is looked up like a link target:
+     * in the source's project first, then in the caller's other projects. A key
+     * that names no issue there (or several) may still be a Jira issue that
+     * isn't imported. The issue service refuses links that come from Jira.
      */
     async unlinkIssues(userId: string, ref: string, otherRef: string) {
       const source = await publicApi.resolveIssue(userId, ref);
       let other: Awaited<ReturnType<typeof publicApi.resolveIssue>> | undefined;
-      let missing: ProjectAccessError | undefined;
+      let unresolved: ProjectAccessError | IssueInputError | undefined;
       try {
-        other = await publicApi.resolveIssue(userId, otherRef, source.projectId);
+        other = await resolveOther(userId, source.projectId, otherRef);
       } catch (cause) {
-        if (!(cause instanceof ProjectAccessError)) throw cause;
-        missing = cause;
+        if (!(cause instanceof ProjectAccessError || cause instanceof IssueInputError)) throw cause;
+        unresolved = cause;
       }
       let found = other ? await publicApi.linksBetween(source.id, { issueId: other.id }) : [];
       // A Jira issue that isn't imported is addressed by its Jira key.
       if (!found.length) found = await publicApi.linksBetween(source.id, { jiraKey: otherRef });
       const link = found[0];
-      if (!link) throw missing ?? new ProjectAccessError(`${source.key} and ${other!.key} aren't linked.`);
+      if (!link) throw unresolved ?? new ProjectAccessError(`${source.key} and ${other!.key} aren't linked.`);
       await issues.unlink(userId, source.projectId, link.id);
       return { links: await publicApi.issueLinks(userId, source.id) };
     },

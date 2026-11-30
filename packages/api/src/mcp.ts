@@ -159,7 +159,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor) {
     "get_issue",
     {
       description:
-        "An issue with its description, tags, custom fields and linked issues. Each link has the other issue (key, title, status) or, for a Jira issue that isn't imported, its Jira key; label is Jira's wording from this side (\"blocks\"), null for links made in Spectron.",
+        "An issue with its description, tags, custom fields and linked issues. Each link has the other issue (key, project, title, status), which can be in another of your projects, or, for a Jira issue that isn't imported, its Jira key; label is Jira's wording from this side (\"blocks\"), null for links made in Spectron.",
       inputSchema: z.object({ issue: issueRef }),
       annotations: read,
     },
@@ -194,7 +194,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor) {
     "link_issues",
     {
       description:
-        "Link an issue to another issue in the same project. Links made in Spectron have no type and read as related from both sides. Returns the new link as seen from issue.",
+        "Link an issue to another issue, in the same project or another project you are a member of. target is looked up in issue's project first, then in your other projects; use the issue id if several projects share the key. Links made in Spectron have no type and read as related from both sides. Returns the new link as seen from issue.",
       inputSchema: linkIssueInput.extend({ issue: issueRef }),
       annotations: write,
     },
@@ -204,7 +204,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor) {
     "unlink_issues",
     {
       description:
-        "Remove the link between two issues, given both keys. Links that come from Jira (fromJira) can only be removed in Jira. Returns the issue's remaining links.",
+        "Remove the link between two issues, given both keys. The other issue can be in another project you are a member of. Links that come from Jira (fromJira) can only be removed in Jira. Returns the issue's remaining links.",
       inputSchema: z.object({
         issue: issueRef,
         target: z.string().trim().min(1).max(64).describe("The linked issue's Spectron key or id, or the Jira key of a Jira issue that isn't imported."),

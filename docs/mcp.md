@@ -46,7 +46,7 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 | `get_issue` | Issue with description, tags, custom fields and linked issues |
 | `create_issue` | Create an issue |
 | `update_issue` | Change fields, including status. `null` clears a field |
-| `link_issues` | Link two issues of a project by key |
+| `link_issues` | Link two issues by key, in one project or across your projects |
 | `unlink_issues` | Remove the link between two issues, given both keys. Links from Jira can only change in Jira |
 | `list_comments` | Comments, or one thread's replies |
 | `add_comment` | Comment, with `<@email>` mentions, replies and attachments |

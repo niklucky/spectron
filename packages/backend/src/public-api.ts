@@ -181,8 +181,9 @@ export function createPublicApiService(db: Database, appURL: string) {
   }
 
   /**
-   * One issue's links, as seen from that issue. Like the app, links to deleted
-   * issues are left out, and so are issues in projects the person can't read.
+   * One issue's links, as seen from that issue. The other issue can be in
+   * another project. Like the app, links to deleted issues are left out, and so
+   * are links into projects the person isn't a member of.
    * Jira links come first, grouped by their wording; Spectron links follow in
    * the order they were made. Reads hold the caller's membership of the
    * issue's project, which also guards links to Jira issues.
@@ -235,6 +236,7 @@ export function createPublicApiService(db: Database, appURL: string) {
             ? {
                 id: other.id,
                 key: `${other.projectKey}-${other.number}`,
+                project: { id: other.projectId, key: other.projectKey },
                 title: other.title,
                 status: other.state,
                 url: issueURL(other.projectId, other.id),

@@ -344,6 +344,16 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   const notLinked = await cli(["issue", "unlink", "SP-1", "SP-3", "--json"]);
   assert.equal(notLinked.code, 1);
   assert.deepEqual([JSON.parse(notLinked.err).error.status, JSON.parse(notLinked.err).error.code], [404, "not_found"]);
+  // Across projects: the other issue's key is looked up in the caller's other projects too.
+  await trpc("projects.create", owner, { name: "Other", key: "OT" });
+  await ok(["issue", "create", "-p", "OT", "-t", "Platform fix"]);
+  assert.equal(await ok(["issue", "link", "SP-1", "ot-1"]), "Linked SP-1 and OT-1.\n");
+  assert.match(await ok(["issue", "links", "OT-1"]), /\nrelated\s+SP-1\s+/);
+  assert.deepEqual(
+    (await json<{ links: { issue: { project: { key: string } } }[] }>(["issue", "links", "SP-1"])).links.map((l) => l.issue.project.key),
+    ["OT"],
+  );
+  assert.equal(await ok(["issue", "unlink", "OT-1", "SP-1"]), "Unlinked OT-1 and SP-1.\n");
 
   // Attachments and downloads.
   await writeFile(join(work, "a.txt"), "alpha");

@@ -639,7 +639,7 @@ const commands: Command[] = [
     name: "issue link",
     args: "<issue> <other-issue>",
     group: "Issues",
-    summary: "Link two issues of a project",
+    summary: "Link two issues, in one project or across projects",
     async run(ctx) {
       need(ctx, 2, "two issue keys, e.g. SP-12 SP-13");
       const [ref, target] = ctx.args as [string, string];

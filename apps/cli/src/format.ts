@@ -5,7 +5,7 @@ export type Project = { id: string; key: string; name: string; state?: string; r
 /** A link as seen from one issue: another issue, or a Jira issue that isn't imported. */
 export type IssueLink = {
   id: string;
-  issue: { id: string; key: string; title: string; status: Named & { category: string }; url: string } | null;
+  issue: { id: string; key: string; project: { id: string; key: string }; title: string; status: Named & { category: string }; url: string } | null;
   jira: { key: string; title: string | null; status: string | null; done: boolean } | null;
   label: string | null;
   fromJira: boolean;

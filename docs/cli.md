@@ -125,7 +125,7 @@ The URL and token are saved to `~/.config/spectron/config.json`, readable only b
 | `issue comment SP-12 "text"` | Comment, mention, reply, attach files |
 | `issue comments SP-12` | Comments, oldest first (`--replies-to <id>` for a thread) |
 | `issue links SP-12` | Linked issues |
-| `issue link SP-12 SP-13` | Link two issues of a project |
+| `issue link SP-12 SP-13` | Link two issues, also across projects |
 | `issue unlink SP-12 SP-13` | Remove the link between two issues |
 | `issue attach SP-12 file…` | Upload and attach files |
 | `issue attachments SP-12` | List attached files |
@@ -179,7 +179,7 @@ spectron issue links SP-12
 spectron issue unlink SP-12 SP-13
 ```
 
-Links made in Spectron show as `related`. Links imported from Jira show Jira's wording, such as `blocks (Jira)`, and can only be removed in Jira. A linked Jira issue that isn't imported shows its Jira key; `unlink` takes that key too. `--json` returns the API's link objects (see [api.md](api.md#links)).
+The other issue can be in another project you are a member of; its key is looked up in the issue's project first. Links made in Spectron show as `related`. Links imported from Jira show Jira's wording, such as `blocks (Jira)`, and can only be removed in Jira. A linked Jira issue that isn't imported shows its Jira key; `unlink` takes that key too. `--json` returns the API's link objects (see [api.md](api.md#links)).
 
 ### Raw API
 

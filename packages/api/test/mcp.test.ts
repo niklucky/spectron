@@ -477,6 +477,19 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
   assert.match((await tool(access, "unlink_issues", { issue: "SP-1", target: "SP-404" }) as { error: string }).error, /^not_found:/);
   assert.deepEqual((await ok(access, "unlink_issues", { issue: "SP-2", target: "sp-1" })).links, []);
   assert.match((await tool(access, "unlink_issues", { issue: "SP-1", target: "SP-2" }) as { error: string }).error, /^not_found: SP-1 and SP-2 aren't linked/);
+  // Across projects the caller is a member of; the other end carries its project.
+  await trpc("projects.create", owner, { name: "Other", key: "OT" });
+  await ok(access, "create_issue", { project: "OT", title: "Platform fix" });
+  const crossed = await ok(access, "link_issues", { issue: "SP-1", target: "ot-1" });
+  assert.deepEqual([crossed.issue.key, crossed.issue.project.key], ["OT-1", "OT"]);
+  const fromOther = await ok(access, "get_issue", { issue: "OT-1" });
+  assert.deepEqual(fromOther.links.map((l: { issue: { key: string } }) => l.issue.key), ["SP-1"]);
+  // A member of SP alone sees no trace of it, and OT-1 reads as missing.
+  const spOnly = (await trpc<{ token: string }>("apiTokens.create", member, { name: "Links", expiresInDays: 30 })).token;
+  assert.deepEqual((await ok(spOnly, "get_issue", { issue: "SP-1" })).links, []);
+  assert.match((await tool(spOnly, "unlink_issues", { issue: "SP-1", target: "OT-1" }) as { error: string }).error, /^not_found: Issue OT-1 not found/);
+  assert.match((await tool(spOnly, "link_issues", { issue: "SP-2", target: "OT-1" }) as { error: string }).error, /^not_found: Issue OT-1 not found/);
+  assert.deepEqual((await ok(access, "unlink_issues", { issue: "OT-1", target: "SP-1" })).links, []);
   const history = await pool.query("SELECT actor_user_id FROM issue_history WHERE issue_id = $1", [created.id]);
   assert.ok(history.rows.every((row) => row.actor_user_id === owner.id));
 
