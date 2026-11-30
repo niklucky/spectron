@@ -1,7 +1,7 @@
 export const productName = "Spectron";
 export * from "./ai";
 export * from "./local-handoffs";
-export { normalizeProjectURL } from "./projects";
+export { BOARD_DONE_LIMIT_MAX, boardDoneLimits, normalizeProjectURL } from "./projects";
 export type {
   CreateProjectInput,
   ProjectSummary,

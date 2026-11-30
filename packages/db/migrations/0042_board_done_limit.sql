@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "board_done_limit" integer DEFAULT 10 NOT NULL;

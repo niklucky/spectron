@@ -233,6 +233,16 @@ test("Project tRPC endpoints and membership isolation", async (t) => {
       );
     },
   );
+  await t.test("only the owner sets how many finished issues the board shows", async () => {
+    const limit = (cookie: string, value: unknown) =>
+      call("setBoardDoneLimit", cookie, { id: project.id, limit: value }, true);
+    assert.equal((await data<ProjectSummary>(await call("get", member, { id: project.id }))).boardDoneLimit, 10);
+    assert.equal((await limit(member, 20)).status, 404);
+    assert.equal((await limit(outsider, 20)).status, 404);
+    for (const invalid of [0, 201, 2.5, "20"]) assert.equal((await limit(owner, invalid)).status, 400);
+    assert.equal((await data<ProjectSummary>(await limit(owner, 20))).boardDoneLimit, 20);
+    assert.equal((await data<ProjectSummary[]>(await call("list", member)))[0]!.boardDoneLimit, 20);
+  });
   await t.test("validates fields and rejects ownership spoofing", async () => {
     for (const input of [
       { name: " ", key: "SP" },

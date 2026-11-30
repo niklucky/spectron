@@ -262,6 +262,19 @@ test("File uploads, reusable attachments and authorized delivery", async (t) => 
       assert.equal(linked.length, 1);
       assert.equal(linked[0]!.id, uploaded.id);
       assert.equal(created.description, "**Details**");
+      // The issue list carries what a board card needs: the first image as its cover.
+      const bare = await data<IssueSummary>(
+        await call("issues.create", owner, { projectId: p.id, title: "No attachments" }, true),
+      );
+      const listed = await data<IssueSummary[]>(
+        await call("issues.list", owner, { projectId: p.id }),
+      );
+      const withCover = listed.find((row) => row.id === created.id)!;
+      assert.deepEqual(withCover.cover, { projectFileId: uploaded.projectFileId, filename: uploaded.filename });
+      assert.equal(withCover.attachmentCount, 1);
+      const withoutCover = listed.find((row) => row.id === bare.id)!;
+      assert.equal(withoutCover.cover, null);
+      assert.equal(withoutCover.attachmentCount, 0);
       const before = await data<IssueSummary[]>(
         await call("issues.list", owner, { projectId: q.id }),
       );
