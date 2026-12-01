@@ -21,6 +21,7 @@ export type IssueState = {
   deletedAt: string | null;
 };
 export type IssuePriority = Omit<IssueState, "trigger" | "isDefault">;
+export type IssueType = IssuePriority & { isDefault: boolean };
 export type ExternalIdentitySummary = {
   id: string;
   externalId: string;
@@ -28,7 +29,7 @@ export type ExternalIdentitySummary = {
   localUserId: string | null;
 };
 export type IssueSettings = {
-  issueTypes?: IssuePriority[];
+  issueTypes?: IssueType[];
   tags?: IssuePriority[];
   externalIdentities?: ExternalIdentitySummary[];
   jiraConnected?: boolean;

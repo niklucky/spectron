@@ -706,6 +706,51 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
     assert.deepEqual((await service.list(owner.id, p.id)).find(row => row.id === another.id)!.tagIds, [tag.id]);
     await assert.rejects(create("Deleted tag", { tagIds: [tag.id] }));
   });
+  await t.test("chat creation uses the destination project's current default issue type", async () => {
+    const [story, epic] = settings.issueTypes!;
+    assert.ok(story && epic);
+    const otherType = otherSettings.issueTypes![0]!;
+    const saveType = (
+      type: { id: string; projectId: string; name: string },
+      isDefault?: boolean,
+      actor = owner,
+    ) => call("issues.saveOption", actor, {
+      kind: "type", id: type.id, projectId: type.projectId, name: type.name, isDefault,
+    }, true);
+    const createFromChat = async (projectId = p.id, actor = member) =>
+      data<IssueSummary>(await call("issues.create", actor, {
+        projectId, title: "From chat", useDefaultIssueType: true,
+      }, true));
+    const readSettings = async () =>
+      data<IssueSettings>(await call("issues.settings", member, { projectId: p.id }));
+
+    assert.equal((await createFromChat()).issueTypeId, null);
+    assert.equal((await saveType(story, true, member)).status, 404);
+    await data(await saveType(story, true));
+    await data(await saveType(story));
+    const original = await createFromChat();
+    assert.equal(original.issueTypeId, story.id);
+    assert.equal((await create("Regular creation")).issueTypeId, null);
+    assert.equal((await create("Explicit type", { useDefaultIssueType: true, issueTypeId: epic.id })).issueTypeId, epic.id);
+    assert.equal((await create("Explicit untyped", { useDefaultIssueType: true, issueTypeId: null })).issueTypeId, null);
+
+    await data(await saveType(otherType, true));
+    await data(await saveType(epic, true));
+    assert.deepEqual((await readSettings()).issueTypes!.filter((type) => type.isDefault).map((type) => type.id), [epic.id]);
+    assert.equal((await createFromChat()).issueTypeId, epic.id);
+    assert.equal((await createFromChat(q.id, owner)).issueTypeId, otherType.id);
+
+    await data(await saveType(epic, false));
+    assert.equal((await createFromChat()).issueTypeId, null);
+    await data(await saveType(story, true));
+    await data(await call("issues.deleteOption", owner, { projectId: p.id, kind: "type", id: story.id }, true));
+    const deletedType = (await readSettings()).issueTypes!.find((type) => type.id === story.id)!;
+    assert.ok(deletedType.deletedAt);
+    assert.equal(deletedType.isDefault, false);
+    assert.equal((await createFromChat()).issueTypeId, null);
+    const issues = await data<IssueSummary[]>(await call("issues.list", member, { projectId: p.id }));
+    assert.equal(issues.find((row) => row.id === original.id)!.issueTypeId, story.id);
+  });
   await t.test("per-user snooze: until it changes, timed, validation and access", async () => {
     const row = await create("Waiting for review");
     const listed = async (actor = owner) =>

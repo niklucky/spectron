@@ -786,6 +786,7 @@ export function createIssueService(db: Database) {
         projectId: string;
         title: string;
         projectFileIds?: string[] | undefined;
+        useDefaultIssueType?: boolean | undefined;
       } & Omit<OptionalFields, "title">,
     ) {
       return db.transaction(async (tx) => {
@@ -804,6 +805,13 @@ export function createIssueService(db: Database) {
           throw new IssueInputError(
             "Select a default Opened state in project settings.",
           );
+        let issueTypeId = input.issueTypeId;
+        if (issueTypeId === undefined && input.useDefaultIssueType) {
+          const [defaultType] = await tx.select({ id: issueType.id }).from(issueType).where(
+            and(eq(issueType.projectId, p.id), eq(issueType.isDefault, true), isNull(issueType.deletedAt)),
+          );
+          issueTypeId = defaultType?.id;
+        }
         const values: IssueFields = {
           estimateTime: input.estimateTime ?? null,
           startAt: issueTimestamp(input.startAt),
@@ -814,7 +822,7 @@ export function createIssueService(db: Database) {
           parentId: input.parentId ?? null,
           assigneeId: input.assigneeId ?? null,
           priorityId: input.priorityId ?? null,
-          issueTypeId: input.issueTypeId ?? null,
+          issueTypeId: issueTypeId ?? null,
           tagIds: [...(input.tagIds ?? [])].sort(),
           stateId: input.stateId ?? defaultState.id,
         };
@@ -1105,70 +1113,46 @@ export function createIssueService(db: Database) {
           color: input.color === undefined ? (before?.color ?? null) : input.color,
           icon: input.icon === undefined ? (before?.icon ?? null) : input.icon,
         };
-        let result;
+        const defaultTable = input.kind === "state" ? issueState : input.kind === "type" ? issueType : undefined;
+        const wasDefault = before && "isDefault" in before ? before.isDefault : false;
+        const isDefault = input.isDefault ?? wasDefault;
         if (input.kind === "state") {
           if (!input.trigger)
             throw new IssueInputError("Choose a canonical state.");
-          const stateBefore = before as
-            typeof issueState.$inferSelect | undefined;
-          const isDefault = input.isDefault ?? stateBefore?.isDefault ?? false;
           if (isDefault && input.trigger !== "opened")
             throw new IssueInputError("The default state must map to Opened.");
-          if (stateBefore?.isDefault && !isDefault)
+          if (wasDefault && !isDefault)
             throw new IssueInputError("Choose another default state first.");
           // Historical use also locks the mapping, including after issues move away.
-          if (stateBefore && stateBefore.trigger !== input.trigger) {
+          if (before && "trigger" in before && before.trigger !== input.trigger) {
             throw new IssueInputError(
               "Canonical mappings are fixed. Create a replacement state instead.",
             );
           }
-          if (isDefault) {
-            const [previousDefault] = await tx
-              .select()
-              .from(issueState)
-              .where(
-                and(
-                  eq(issueState.projectId, input.projectId),
-                  eq(issueState.isDefault, true),
-                ),
-              );
-            if (previousDefault && previousDefault.id !== input.id) {
-              await tx
-                .update(issueState)
-                .set({ isDefault: false })
-                .where(eq(issueState.id, previousDefault.id));
-              await tx.insert(projectHistory).values({
-                projectId: input.projectId,
-                actorUserId: userId,
-                entityId: previousDefault.id,
-                entityType: "state",
-                changes: { isDefault: { before: true, after: false } },
-              });
-            }
-          }
-          const values = { ...common, trigger: input.trigger, isDefault };
-          [result] = input.id
-            ? await tx
-                .update(issueState)
-                .set(values)
-                .where(eq(issueState.id, input.id))
-                .returning()
-            : await tx
-                .insert(issueState)
-                .values({ ...values, projectId: input.projectId })
-                .returning();
-        } else {
-          [result] = input.id
-            ? await tx
-                .update(table)
-                .set(common)
-                .where(eq(table.id, input.id))
-                .returning()
-            : await tx
-                .insert(table)
-                .values({ ...common, projectId: input.projectId })
-                .returning();
         }
+        if (defaultTable && isDefault && !wasDefault) {
+          const [previousDefault] = await tx
+            .update(defaultTable)
+            .set({ isDefault: false })
+            .where(and(eq(defaultTable.projectId, input.projectId), eq(defaultTable.isDefault, true)))
+            .returning({ id: defaultTable.id });
+          if (previousDefault)
+            await tx.insert(projectHistory).values({
+              projectId: input.projectId,
+              actorUserId: userId,
+              entityId: previousDefault.id,
+              entityType: input.kind,
+              changes: { isDefault: { before: true, after: false } },
+            });
+        }
+        const values = {
+          ...common,
+          ...(input.kind === "state" ? { trigger: input.trigger } : {}),
+          ...(defaultTable ? { isDefault } : {}),
+        };
+        const [result] = input.id
+          ? await tx.update(table).set(values).where(eq(table.id, input.id)).returning()
+          : await tx.insert(table).values({ ...values, projectId: input.projectId }).returning();
         await tx.insert(projectHistory).values({
           projectId: input.projectId,
           actorUserId: userId,
@@ -1256,20 +1240,19 @@ export function createIssueService(db: Database) {
           );
         if (!row) throw new IssueInputError("Option not found.");
         if (row.deletedAt) return;
-        if ("isDefault" in row && row.isDefault)
+        const wasDefault = "isDefault" in row && row.isDefault;
+        if (input.kind === "state" && wasDefault)
           throw new IssueInputError(
             "Choose another default state before deleting this one.",
           );
-        const deletedAt = new Date();
-        await tx.update(table).set({ deletedAt }).where(eq(table.id, row.id));
+        const patch = { deletedAt: new Date(), ...(wasDefault ? { isDefault: false } : {}) };
+        await tx.update(table).set(patch).where(eq(table.id, row.id));
         await tx.insert(projectHistory).values({
           projectId: input.projectId,
           actorUserId: userId,
           entityId: row.id,
           entityType: input.kind,
-          changes: {
-            deletedAt: { before: null, after: deletedAt.toISOString() },
-          },
+          changes: changes(row, patch),
         });
       });
     },

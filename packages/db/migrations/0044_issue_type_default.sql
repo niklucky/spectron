@@ -1,0 +1,3 @@
+ALTER TABLE "issue_types" ADD COLUMN "is_default" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "issue_types_default_unique" ON "issue_types" USING btree ("project_id") WHERE "issue_types"."is_default" AND "issue_types"."deleted_at" IS NULL;--> statement-breakpoint
+ALTER TABLE "issue_types" ADD CONSTRAINT "issue_types_default_active" CHECK (NOT "issue_types"."is_default" OR "issue_types"."deleted_at" IS NULL);

@@ -8,6 +8,7 @@ import {
   type IssuePriority,
   type IssueState,
   type IssueSettings,
+  type IssueType,
 } from "@spectron/shared";
 import { Button, IconButton } from "../../ui/button";
 import { Input, Select } from "../../ui/input";
@@ -161,7 +162,7 @@ export function ProjectIssueSettings({
     kind === "state" ? from.states : kind === "type" ? from.issueTypes ?? [] : kind === "tag" ? from.tags ?? [] : from.priorities;
   const withList = (from: IssueSettings, list: Row[]): IssueSettings =>
     kind === "state" ? { ...from, states: list as IssueState[] }
-    : kind === "type" ? { ...from, issueTypes: list }
+    : kind === "type" ? { ...from, issueTypes: list as IssueType[] }
     : kind === "tag" ? { ...from, tags: list }
     : { ...from, priorities: list };
   const withPendingStyles = (from: IssueSettings) =>
@@ -360,16 +361,16 @@ export function ProjectIssueSettings({
                           const editable = {
                             color: row.color,
                             ...(hasIcon(kind) ? { icon: row.icon ?? null } : {}),
-                            ...(row.trigger !== undefined ? { isDefault: row.isDefault } : {}),
+                            isDefault: row.isDefault,
                           };
                           draftTouched.current = new Set();
                           setDraft({ projectId, kind, id: row.id, name: row.name, trigger: row.trigger, ...editable });
                         }}
                       />
                       <IconButton icon="trash" label={`Delete ${row.name}`}
-                        title={row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
+                        title={kind === "state" && row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
                         className="hover:not-disabled:text-bad"
-                        disabled={busy || !!row.isDefault}
+                        disabled={busy || (kind === "state" && !!row.isDefault)}
                         onClick={() => void run(() => queued(() => actions.remove(kind, row.id)))}
                       />
                     </div>
@@ -424,48 +425,43 @@ export function ProjectIssueSettings({
               </div>
             </div>
             {kind === "state" && (
-              <>
-                <label className="flex flex-col gap-1.5 text-sm text-ink-2">
-                  Canonical state
-                  <Select
-                    value={draft.trigger}
-                    disabled={!!draft.id}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        trigger: e.target.value as typeof draft.trigger,
-                        isDefault: false,
-                      })
-                    }
-                  >
-                    {issueTriggers.map((t) => (
-                      <option key={t} value={t}>
-                        {triggerLabel(t)}
-                      </option>
-                    ))}
-                  </Select>
-                </label>
-                <label className="flex flex-col gap-1.5 text-sm text-ink-2">
-                  <span>
-                    <input
-                      type="checkbox"
-                      checked={draft.isDefault ?? false}
-                      disabled={
-                        draft.trigger !== "opened" ||
-                        (!!draft.id &&
-                          settings.states.some(
-                            (s) => s.id === draft.id && s.isDefault,
-                          ))
-                      }
-                      onChange={(e) => {
-                        touch("isDefault");
-                        setDraft({ ...draft, isDefault: e.target.checked });
-                      }}
-                    />{" "}
-                    Default for new issues
-                  </span>
-                </label>
-              </>
+              <label className="flex flex-col gap-1.5 text-sm text-ink-2">
+                Canonical state
+                <Select
+                  value={draft.trigger}
+                  disabled={!!draft.id}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      trigger: e.target.value as typeof draft.trigger,
+                      isDefault: false,
+                    })
+                  }
+                >
+                  {issueTriggers.map((t) => (
+                    <option key={t} value={t}>
+                      {triggerLabel(t)}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
+            {(kind === "state" || kind === "type") && (
+              <label className="flex items-center gap-1.5 text-sm text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={draft.isDefault ?? false}
+                  disabled={kind === "state" && (
+                    draft.trigger !== "opened" ||
+                    settings.states.some((s) => s.id === draft.id && s.isDefault)
+                  )}
+                  onChange={(e) => {
+                    touch("isDefault");
+                    setDraft({ ...draft, isDefault: e.target.checked });
+                  }}
+                />
+                {kind === "type" ? "Default for issues created from chat" : "Default for new issues"}
+              </label>
             )}
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setDraft(null)}>
