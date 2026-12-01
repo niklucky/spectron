@@ -125,10 +125,19 @@ function ListProgress({ shown, total, root, onMore }: ListProgressProps) {
   );
 }
 
-function SnoozedSection(props: SnoozedSectionProps) {
-  const [expanded, setExpanded] = useState(false);
+type SnoozedDisclosureProps = SnoozedSectionProps & {
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+};
+
+/** The open state lives with the list: a new list remounts its scroller, Snoozed included. */
+function SnoozedSection({ expanded, onExpandedChange, ...props }: SnoozedDisclosureProps) {
   return (
-    <details onToggle={(event) => setExpanded(event.currentTarget.open)} className="group/snoozed mt-auto pt-2">
+    <details
+      open={expanded}
+      onToggle={(event) => onExpandedChange(event.currentTarget.open)}
+      className="group/snoozed mt-auto pt-2"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
         Snoozed
         <span className="ml-auto font-normal tabular-nums">{props.tasks.length}</span>
@@ -206,13 +215,15 @@ export function TaskList({
   const reveal = selectedIndex >= 0 && selectedId !== paging.revealedId;
   const revealed = reveal ? Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize : 0;
   const limit = Math.max(sameList ? paging.limit : taskListPageSize, revealed);
-  const revealedId = selectedIndex >= 0 ? selectedId : paging.revealedId;
+  // The mark belongs to the open issue: closing it lets a reopen reveal the row again.
+  const revealedId = selectedIndex >= 0 || paging.revealedId === selectedId ? selectedId : "";
   // Store resets and revealed pages, so the window only grows until the list changes.
   if (!sameList || paging.limit !== limit || paging.revealedId !== revealedId)
     setPaging({ key: listKey, limit, revealedId });
   const shownTasks = activeTasks.slice(0, limit);
   const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize, revealedId });
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
   let lastGroup = "";
   return (
     <section
@@ -291,7 +302,13 @@ export function TaskList({
         })}
         <ListProgress shown={shownTasks.length} total={activeTasks.length} root={scroller} onMore={showMore} />
         {snoozedTasks.length > 0 && (
-          <SnoozedSection workspaceClock={now} tasks={snoozedTasks} renderTask={renderTask} />
+          <SnoozedSection
+            workspaceClock={now}
+            tasks={snoozedTasks}
+            renderTask={renderTask}
+            expanded={snoozedOpen}
+            onExpandedChange={setSnoozedOpen}
+          />
         )}
         {!loading && !error && !tasks.length && (
           <div className="px-4 py-10 text-center text-base text-ink-2">
