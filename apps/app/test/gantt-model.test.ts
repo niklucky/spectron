@@ -10,6 +10,7 @@ import {
   ganttHeader,
   ganttRange,
   ganttRows,
+  keptScroll,
   localToday,
   newBar,
   parentIds,
@@ -91,6 +92,35 @@ test("a bar shrunk to one day never saves a finish before its start", () => {
   const dates = barDates(stored, dragBar(barOf(stored)!, "end", -6));
   assert.equal(dates.startAt, stored.startAt);
   assert.equal(dates.finishAt, stored.startAt);
+});
+
+test("a start dragged onto the due day gives way to the finish, which is left alone", () => {
+  const stored = { startAt: iso("2026-12-01", "17:00:00.000"), finishAt: iso("2026-12-02", "09:00:00.000") };
+  const dates = barDates(stored, dragBar(barOf(stored)!, "start", 1));
+  assert.equal(dates.finishAt, stored.finishAt, "the finish was not dragged");
+  assert.equal(dates.startAt, stored.finishAt);
+  // A new start set on the due day of a due-only issue does the same.
+  const due = { finishAt: iso("2026-12-07", "09:00:00.000") };
+  const moved = barDates({ ...due, startAt: iso("2026-12-05", "17:00:00.000") }, { start: day("2026-12-07"), end: day("2026-12-07"), hasStart: true, hasEnd: true });
+  assert.deepEqual(moved, { startAt: due.finishAt, finishAt: due.finishAt });
+});
+
+test("a move never reorders the two dates", () => {
+  const stored = { startAt: iso("2026-12-01", "17:00:00.000"), finishAt: iso("2026-12-01", "18:00:00.000") };
+  assert.deepEqual(barDates(stored, dragBar(barOf(stored)!, "move", 5)), { startAt: iso("2026-12-06", "17:00:00.000"), finishAt: iso("2026-12-06", "18:00:00.000") });
+});
+
+test("the days in view stay put when the step or the range changes", () => {
+  // Week step (36px a day), 1000px of lanes, left edge at day 1300 of a chart starting at day 0.
+  const center = 1300 + 500 / 36;
+  const year = keptScroll(1300, 36, 0, 1.5, 1000);
+  assert.ok(Math.abs((year + 500) / 1.5 - center) < 1e-9, "the middle day stays in the middle");
+  // Back again lands where it started.
+  assert.ok(Math.abs(keptScroll(year / 1.5, 1.5, 0, 36, 1000) - 1300 * 36) < 1e-6);
+  // The range grows 70 days to the left: the same day stays at the left edge.
+  assert.equal(keptScroll(1300, 36, -70, 36, 1000), 1370 * 36);
+  // The range now starts after the day that was in view: the browser clamps the negative value to the start.
+  assert.ok(keptScroll(1300, 36, 1400, 36, 1000) < 0);
 });
 
 test("clearing a bar clears both dates", () => {

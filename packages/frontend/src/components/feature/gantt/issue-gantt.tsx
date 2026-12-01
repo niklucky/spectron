@@ -33,6 +33,7 @@ import {
   ganttRows,
   ganttScales,
   isGanttScale,
+  keptScroll,
   localToday,
   newBar,
   parentIds,
@@ -149,7 +150,16 @@ export function IssueGantt({
   }, []);
   const today = todayProp ?? clock;
 
-  const rows = useMemo(() => ganttRows(tasks, issues, collapsed), [tasks, issues, collapsed]);
+  // A search starts with every parent open, so a collapsed parent never hides a result.
+  // Rows collapsed while searching are forgotten with the search; the saved ones return.
+  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const searching = !!query;
+  useEffect(() => {
+    if (!searching) setSearchCollapsed(new Set());
+  }, [searching]);
+  const folded = searching ? searchCollapsed : collapsed;
+  const setFolded = searching ? setSearchCollapsed : setCollapsed;
+  const rows = useMemo(() => ganttRows(tasks, issues, folded), [tasks, issues, folded]);
   const parents = useMemo(() => parentIds(rows), [rows]);
   const states = useMemo(() => new Map((settings?.states ?? []).map((state) => [state.id, state])), [settings?.states]);
 
@@ -178,6 +188,9 @@ export function IssueGantt({
 
   const scroller = useRef<HTMLDivElement>(null);
   const corner = useRef<HTMLDivElement>(null);
+  /** The range and step the chart was last laid out with, and the day at the left edge of its lanes. */
+  const anchor = useRef<{ start: number; dayWidth: number } | null>(null);
+  const leftDay = useRef(0);
   const [view, setView] = useState<View>({ top: 0, left: 0, width: 0, height: 0, pane: 0 });
   const hasChart = !error && rows.length > 0;
   useEffect(() => {
@@ -202,13 +215,18 @@ export function IssueGantt({
     const request = () => {
       if (!frame) frame = requestAnimationFrame(measure);
     };
+    // Where the chart was last scrolled to, as a day: read here, while the canvas still has the size it was scrolled at.
+    const scrolled = () => {
+      if (anchor.current) leftDay.current = anchor.current.start + element.scrollLeft / anchor.current.dayWidth;
+      request();
+    };
     measure();
-    element.addEventListener("scroll", request, { passive: true });
+    element.addEventListener("scroll", scrolled, { passive: true });
     const observer = new ResizeObserver(request);
     observer.observe(element);
     return () => {
       if (frame) cancelAnimationFrame(frame);
-      element.removeEventListener("scroll", request);
+      element.removeEventListener("scroll", scrolled);
       observer.disconnect();
     };
   }, [hasChart]);
@@ -220,8 +238,9 @@ export function IssueGantt({
   }, [rows, scale, today, view.width, view.pane, dayWidth]);
   const width = (range.end - range.start) * dayWidth;
 
-  // Keep the same days in view when the chart grows to the left or changes scale.
-  const anchor = useRef<{ start: number; dayWidth: number } | null>(null);
+  // Keep the same days in view when the range moves or the step changes. The
+  // browser has already clamped scrollLeft to the new canvas by now, so the
+  // day comes from the last scroll, not from the element.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) {
@@ -231,11 +250,10 @@ export function IssueGantt({
     const lanes = element.clientWidth - (corner.current?.offsetWidth ?? 0);
     const previous = anchor.current;
     if (!previous) element.scrollLeft = (today - range.start) * dayWidth - lanes * 0.25;
-    else if (previous.dayWidth !== dayWidth) {
-      const center = previous.start + (element.scrollLeft + lanes / 2) / previous.dayWidth;
-      element.scrollLeft = (center - range.start) * dayWidth - lanes / 2;
-    } else if (previous.start !== range.start) element.scrollLeft += (previous.start - range.start) * dayWidth;
+    else if (previous.dayWidth !== dayWidth || previous.start !== range.start)
+      element.scrollLeft = keptScroll(leftDay.current, previous.dayWidth, range.start, dayWidth, lanes);
     anchor.current = { start: range.start, dayWidth };
+    leftDay.current = range.start + element.scrollLeft / dayWidth;
     // `today` only places the first view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.start, dayWidth, hasChart]);
@@ -257,17 +275,31 @@ export function IssueGantt({
   const header = useMemo(() => ganttHeader(scale, range, visible), [scale, range, visible]);
   const x = (day: number) => (day - range.start) * dayWidth;
 
-  const toggle = useCallback((id: string) => {
-    setCollapsed((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  }, []);
-  const allCollapsed = parents.length > 0 && parents.every((id) => collapsed.has(id));
+  const toggle = useCallback(
+    (id: string) => {
+      setFolded((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      });
+    },
+    [setFolded],
+  );
+  const allCollapsed = parents.length > 0 && parents.every((id) => folded.has(id));
   const open = useRef(onOpen);
   open.current = onOpen;
   const openIssue = useCallback((id: string) => open.current(id), []);
+
+  // A focused row can leave the chart (its dates cleared under a date filter, a
+  // live update, scrolling far away). Focus then stays in the chart instead of
+  // falling back to the page.
+  const focused = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const last = focused.current;
+    if (!last || last.isConnected) return;
+    focused.current = null;
+    if (!document.activeElement || document.activeElement === document.body) scroller.current?.focus({ preventScroll: true });
+  });
 
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
   // Collapsing a parent hides rows, not issues: the count is what the filters left.
@@ -342,8 +374,10 @@ export function IssueGantt({
         ) : (
           <div
             ref={scroller}
+            tabIndex={-1}
+            onFocus={(event) => (focused.current = event.target)}
             // Its own stacking context: the sticky header and column stay under the open issue.
-            className="isolate min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain [--gantt-pane:clamp(136px,34vw,340px)]"
+            className="isolate min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain -outline-offset-2 [--gantt-pane:clamp(136px,34vw,340px)]"
             onClick={(event) => {
               // A click on the chart itself, not on a row's controls, puts the open issue away.
               if (peek && !(event.target as Element).closest("button, a, input, [data-gantt-lane='empty']")) onClosePeek?.();
@@ -357,7 +391,7 @@ export function IssueGantt({
                       icon={allCollapsed ? "chevron-right" : "chevron"}
                       size="sm"
                       label={allCollapsed ? "Expand all" : "Collapse all"}
-                      onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(parents))}
+                      onClick={() => setFolded(allCollapsed ? new Set() : new Set(parents))}
                     />
                   )}
                 </div>
@@ -467,7 +501,7 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
   const trigger = state?.trigger ?? "opened";
   const closed = trigger === "finished" || trigger === "cancelled";
   return (
-    <div className="group/row absolute left-0 flex" style={{ top, height: rowHeight }}>
+    <div data-gantt-row className="group/row absolute left-0 flex" style={{ top, height: rowHeight }}>
       <div
         className={cn(
           "sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-center gap-1 border-r border-line-soft pr-2",
@@ -488,7 +522,7 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
         ) : (
           <span className="w-5 shrink-0" />
         )}
-        <button type="button" onClick={() => onOpen(issue.id)} title={`${issue.key} ${issue.title}`} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
+        <button type="button" data-gantt-title onClick={() => onOpen(issue.id)} title={`${issue.key} ${issue.title}`} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
           <StatusDot trigger={trigger} color={state?.color} />
           <span className="shrink-0 text-xs text-ink-3 tabular-nums max-[900px]:hidden">{issue.key}</span>
           <span className={cn("truncate text-sm", row.matched && !closed ? "text-ink" : "text-ink-3", row.hasChildren && "font-medium", issue.deletedAt && "line-through")}>
@@ -580,11 +614,25 @@ function Bar({
   onOpen: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 }) {
-  const [drag, setDrag] = useState<{ mode: GanttDragMode; delta: number } | null>(null);
-  const gesture = useRef<{ mode: GanttDragMode; x: number; scroll: number; moved: boolean; delta: number; cancelled: boolean } | null>(null);
+  // A drag works from the issue and the bar as they were when it started. A
+  // live update that arrives mid-drag changes neither the preview nor what is
+  // saved: the save then carries the old version and the server refuses it,
+  // instead of quietly replacing someone else's dates.
+  const [drag, setDrag] = useState<{ mode: GanttDragMode; delta: number; origin: GanttBar } | null>(null);
+  const gesture = useRef<{
+    pointerId: number;
+    mode: GanttDragMode;
+    x: number;
+    scroll: number;
+    moved: boolean;
+    delta: number;
+    cancelled: boolean;
+    issue: IssueSummary;
+    bar: GanttBar;
+  } | null>(null);
   // The click that ends a drag must not open the issue.
   const dragged = useRef(false);
-  const shown = drag ? dragBar(bar, drag.mode, drag.delta) : bar;
+  const shown = drag ? dragBar(drag.origin, drag.mode, drag.delta) : bar;
   const dragging = !!drag;
   useEffect(() => {
     if (!dragging) return;
@@ -602,32 +650,46 @@ function Bar({
   }, [dragging]);
 
   const down = (event: PointerEvent<HTMLButtonElement>) => {
-    if (!editable || event.button !== 0) return;
+    // One pointer at a time: a second finger must not take over a drag in progress.
+    if (!editable || event.button !== 0 || gesture.current) return;
     const edge = (event.target as Element).closest("[data-edge]")?.getAttribute("data-edge");
     event.currentTarget.setPointerCapture(event.pointerId);
-    gesture.current = { mode: edge === "start" || edge === "end" ? edge : "move", x: event.clientX, scroll: scroller.current?.scrollLeft ?? 0, moved: false, delta: 0, cancelled: false };
+    gesture.current = {
+      pointerId: event.pointerId,
+      mode: edge === "start" || edge === "end" ? edge : "move",
+      x: event.clientX,
+      scroll: scroller.current?.scrollLeft ?? 0,
+      moved: false,
+      delta: 0,
+      cancelled: false,
+      issue,
+      bar,
+    };
   };
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     const current = gesture.current;
-    if (!current || current.cancelled) return;
+    if (!current || current.cancelled || event.pointerId !== current.pointerId) return;
     // The chart may scroll under a held bar.
     const distance = event.clientX - current.x + (scroller.current?.scrollLeft ?? 0) - current.scroll;
     if (!current.moved && Math.abs(distance) < dragThreshold) return;
     current.moved = true;
     const delta = Math.round(distance / dayWidth);
     current.delta = delta;
-    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta }));
+    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
   };
-  const up = () => {
+  const up = (event: PointerEvent<HTMLButtonElement>) => {
     const current = gesture.current;
+    if (!current || event.pointerId !== current.pointerId) return;
     gesture.current = null;
-    if (!current?.moved) return;
+    if (!current.moved) return;
     dragged.current = true;
     window.setTimeout(() => (dragged.current = false));
     setDrag(null);
-    if (!current.cancelled) onCommit(issue, dragBar(bar, current.mode, current.delta));
+    if (!current.cancelled) onCommit(current.issue, dragBar(current.bar, current.mode, current.delta));
   };
-  const cancel = () => {
+  // The pointer was taken away (a system gesture, the capture lost): nothing is saved.
+  const cancel = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.pointerId !== gesture.current?.pointerId) return;
     gesture.current = null;
     setDrag(null);
   };
@@ -659,12 +721,15 @@ function Bar({
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
       onClick={() => {
         if (!dragged.current) onOpen(issue.id);
       }}
       onKeyDown={(event) => {
         if (!editable || dragging || (event.key !== "Delete" && event.key !== "Backspace")) return;
         event.preventDefault();
+        // The bar is about to go: focus moves to the issue's row first, so the keyboard keeps its place.
+        event.currentTarget.closest("[data-gantt-row]")?.querySelector<HTMLElement>("[data-gantt-title]")?.focus();
         onCommit(issue, null);
       }}
       className={cn(

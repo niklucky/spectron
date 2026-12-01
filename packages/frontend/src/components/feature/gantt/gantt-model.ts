@@ -78,10 +78,16 @@ export function barDates(issue: Pick<GanttIssue, "startAt" | "finishAt">, bar: G
   if (!bar) return { startAt: null, finishAt: null };
   const shift = (iso: string | null | undefined, day: number) =>
     iso ? new Date(Date.parse(iso) + (day - dayOf(iso)) * dayMs).toISOString() : dayToISO(day);
-  const startAt = bar.hasStart ? shift(issue.startAt, bar.start) : null;
+  let startAt = bar.hasStart ? shift(issue.startAt, bar.start) : null;
   let finishAt = bar.hasEnd ? shift(issue.finishAt, bar.end) : null;
-  // Same day, but the finish kept an earlier time of day than the start.
-  if (startAt && finishAt && finishAt < startAt) finishAt = startAt;
+  // Same day, but the finish has an earlier time of day than the start. The
+  // date that was dragged gives way, so the one left alone is never rewritten.
+  if (startAt && finishAt && finishAt < startAt) {
+    const startMoved = !issue.startAt || dayOf(issue.startAt) !== bar.start;
+    const endMoved = !issue.finishAt || dayOf(issue.finishAt) !== bar.end;
+    if (startMoved && !endMoved) startAt = finishAt;
+    else finishAt = startAt;
+  }
   return { startAt, finishAt };
 }
 
@@ -234,6 +240,18 @@ export function ganttRange(bars: Iterable<{ start: number; end: number }>, scale
   const spec = scaleSpecs[scale];
   const start = mondayOf(first - spec.before);
   return { start, end: Math.max(last + spec.after, start + Math.ceil(minDays)) + 1 };
+}
+
+/**
+ * Where the chart scrolls to after its range or step changed, so the days in
+ * view stay put. `leftDay` is the day (with its fraction) that was at the left
+ * edge of the lanes, `lanes` their visible width. A new step keeps the middle
+ * day in the middle; a moved range keeps the left day on the left.
+ */
+export function keptScroll(leftDay: number, previousDayWidth: number, start: number, dayWidth: number, lanes: number): number {
+  if (previousDayWidth === dayWidth) return (leftDay - start) * dayWidth;
+  const center = leftDay + lanes / 2 / previousDayWidth;
+  return (center - start) * dayWidth - lanes / 2;
 }
 
 export type GanttCell = { start: number; end: number; label: string };

@@ -72,13 +72,14 @@ export function TaskFiltersSelect({
   const active =
     value.values.length + (value.typeIds?.length ?? 0) + (value.projectIds?.length ?? 0) + (value.dateFrom || value.dateTo ? 1 : 0) + (value.deleted ? 1 : 0);
   const openOnly = value.field === "trigger" && value.values.length === openTriggers.length && openTriggers.every((trigger) => value.values.includes(trigger));
-  const summary = openOnly
-    ? "Open issues"
-    : value.values.length
-    ? `${value.values.length} ${value.field === "trigger" ? "triggers" : value.field === "type" ? "types" : "states"}`
-    : value.deleted
-      ? "Deleted issues"
-      : emptyLabel;
+  // "Only deleted" changes what every other choice means, so it names the button first.
+  const summary = value.deleted
+    ? "Deleted issues"
+    : openOnly
+      ? "Open issues"
+      : value.values.length
+        ? `${value.values.length} ${value.field === "trigger" ? "triggers" : value.field === "type" ? "types" : "states"}`
+        : emptyLabel;
   return (
     <>
       <button
