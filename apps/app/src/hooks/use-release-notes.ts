@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { isReleaseVersion, unseenReleaseNotes, type ReleaseNote } from "@spectron/shared";
-import { appVersion, isDevBuild, notesVersion, releaseNotes } from "../lib/release-notes";
+import { compareVersions, isReleaseVersion, unseenReleaseNotes, type ReleaseNote } from "@spectron/shared";
+import { appVersion, isLocalBuild, notesVersion, releasedNotes } from "../lib/release-notes";
 
 const seenKey = (userId: string) => `spectron-release-seen:${userId}`;
 
@@ -12,8 +12,11 @@ function readSeen(userId: string) {
   }
 }
 
+/** Only ever moves forward: a rollback must not replay notes already dismissed. */
 function writeSeen(userId: string) {
   try {
+    const seen = localStorage.getItem(seenKey(userId));
+    if (seen && isReleaseVersion(seen) && compareVersions(seen, notesVersion) >= 0) return;
     localStorage.setItem(seenKey(userId), notesVersion);
   } catch {
     // Private mode or blocked storage: the dialog shows again next load.
@@ -29,7 +32,7 @@ export function useReleaseNotes(user: { id: string; createdAt?: Date | string | 
   const [dialog, setDialog] = useState<{ mode: "new" | "all"; notes: ReleaseNote[] } | null>(null);
 
   useEffect(() => {
-    const unseen = unseenReleaseNotes(releaseNotes, {
+    const unseen = unseenReleaseNotes(releasedNotes, {
       current: notesVersion,
       seen: readSeen(user.id),
       signedUpAt: user.createdAt,
@@ -46,7 +49,7 @@ export function useReleaseNotes(user: { id: string; createdAt?: Date | string | 
   }, [user.id]);
   const showAll = useCallback(() => {
     writeSeen(user.id);
-    setDialog({ mode: "all", notes: releaseNotes });
+    setDialog({ mode: "all", notes: releasedNotes });
   }, [user.id]);
 
   return { dialog, close, showAll };
@@ -56,14 +59,16 @@ const CHECK_EVERY = 5 * 60_000;
 const MIN_GAP = 30_000;
 
 /**
- * The version a newer deploy is serving, once this tab is behind it, or null.
+ * The version the server is serving when it is not this tab's build, or null.
  * Asks /version.json every few minutes and whenever the tab comes back into
- * view or online; a dev server has no such file, so it never asks there.
+ * view or online, and keeps asking: a later deploy updates the target, and a
+ * rollback to this build clears the notice. A local build has no such file,
+ * so it never asks.
  */
 export function useAvailableUpdate() {
   const [update, setUpdate] = useState<string | null>(null);
   useEffect(() => {
-    if (isDevBuild || update) return;
+    if (isLocalBuild) return;
     let last = 0;
     let cancelled = false;
     const check = async () => {
@@ -74,8 +79,8 @@ export function useAvailableUpdate() {
         // Anything but the file (a 404, the app shell) is no answer.
         if (!response.ok || !response.headers.get("content-type")?.includes("json")) return;
         const { version } = (await response.json()) as { version?: unknown };
-        if (!cancelled && typeof version === "string" && isReleaseVersion(version) && version !== appVersion)
-          setUpdate(version);
+        if (cancelled || typeof version !== "string" || !isReleaseVersion(version)) return;
+        setUpdate(version === appVersion ? null : version);
       } catch {
         // Offline or mid-deploy: the next check tries again.
       }
@@ -92,6 +97,6 @@ export function useAvailableUpdate() {
       window.removeEventListener("focus", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [update]);
+  }, []);
   return update;
 }

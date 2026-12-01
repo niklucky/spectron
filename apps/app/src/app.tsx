@@ -58,7 +58,7 @@ import { useWorkspace } from "./hooks/use-workspace";
 import { AuthGate, type AuthUser } from "./auth-gate";
 import { ReleaseNotesDialog, VersionSlot } from "@spectron/frontend/components/feature/releases";
 import { useAvailableUpdate, useReleaseNotes } from "./hooks/use-release-notes";
-import { appVersion, releaseImageURL, releaseNotes } from "./lib/release-notes";
+import { appVersion, isLocalBuild, releaseImageURL, releaseNotes } from "./lib/release-notes";
 import { authClient } from "./lib/auth-client";
 import { trpc } from "./lib/trpc";
 import "@spectron/frontend/workspace.css";
@@ -682,6 +682,7 @@ function Workspace({
         footer={
           <VersionSlot
             version={appVersion}
+            local={isLocalBuild}
             update={update}
             collapsed={workspace.collapsed}
             onOpenNotes={releases.showAll}

@@ -29,7 +29,10 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, "../..", "");
   return {
     plugins: [react(), tailwindcss(), versionFile()],
-    define: { __SPECTRON_VERSION__: JSON.stringify(version) },
+    define: {
+      __SPECTRON_VERSION__: JSON.stringify(version),
+      __SPECTRON_LOCAL_BUILD__: JSON.stringify(!process.env.SPECTRON_VERSION),
+    },
     server: {
       port:
         Number(new URL(env.APP_URL || "http://localhost:5173").port) || 5173,

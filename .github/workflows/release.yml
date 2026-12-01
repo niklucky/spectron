@@ -271,16 +271,24 @@ jobs:
           node scripts/release-notes.mts "$VERSION" "$GITHUB_REPOSITORY" > notes.md || status=$?
           prerelease=""
           case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          # A release someone drafted by hand for this tag is published too
+          # (--draft=false), so a green run always leaves a public release.
+          exists=false
+          gh release view "$TAG" > /dev/null 2>&1 && exists=true
           if [ "$status" = 0 ]; then
             title="$TAG: $(node scripts/release-notes.mts "$VERSION" --title)"
-            if gh release view "$TAG" > /dev/null 2>&1; then
-              gh release edit "$TAG" --title "$title" --notes-file notes.md $prerelease
+            if [ "$exists" = true ]; then
+              gh release edit "$TAG" --draft=false --title "$title" --notes-file notes.md $prerelease
             else
               gh release create "$TAG" --verify-tag --title "$title" --notes-file notes.md $prerelease
             fi
           elif [ "$status" = 3 ]; then
             echo "::notice::No releases/$VERSION.md; using GitHub's generated notes."
-            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes $prerelease
+            if [ "$exists" = true ]; then
+              gh release edit "$TAG" --draft=false $prerelease
+            else
+              gh release create "$TAG" --verify-tag --generate-notes $prerelease
+            fi
           else
             exit "$status"
           fi

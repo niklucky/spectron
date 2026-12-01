@@ -55,14 +55,24 @@ test("malformed notes are refused with the file name", () => {
   assert.throws(() => parseReleaseNote("1.3.0.md", `${head}## A\n\nx`), /must be named 1\.2\.0\.md/);
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}Only an intro.`), /no "## " items/);
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## Empty\n`), /has no text/);
-  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](other/x.png)`), /must live in releases\/1\.2\.0\//);
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](other/x.png)`), /must be releases\/1\.2\.0\//);
   assert.throws(() => parseReleaseNote("1.2.0.md", head.replace("2026-12-01", "Dec 1") + "## A\n\nx"), /date/);
+  // Only what the app bundles: one folder deep, lower-case, a web image type.
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/screens/x.png)`), /lower-case name/);
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/Picker.PNG)`), /lower-case name/);
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/x.svg)`), /lower-case name/);
+  assert.equal(parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](./1.2.0/shot-2.webp)`).items.length, 1);
 });
 
 test("versions order numerically, pre-releases first", () => {
   assert.equal(compareVersions("0.10.0", "0.9.9"), 1);
   assert.equal(compareVersions("1.0.0-rc.1", "1.0.0"), -1);
   assert.equal(compareVersions("1.0.0", "1.0.0"), 0);
+  // SemVer 11.4: numeric identifiers compare as numbers and sort below text.
+  assert.equal(compareVersions("1.0.0-rc.10", "1.0.0-rc.2"), 1);
+  assert.equal(compareVersions("1.0.0-rc.1", "1.0.0-rc.1.1"), -1);
+  assert.equal(compareVersions("1.0.0-1", "1.0.0-alpha"), -1);
+  assert.equal(compareVersions("1.0.0-alpha", "1.0.0-beta"), -1);
 });
 
 test("what's new shows releases after the last one seen, up to the running one", () => {
@@ -87,5 +97,10 @@ test("a browser with no record shows only the latest release, and not to new mem
   assert.deepEqual(
     versions(unseenReleaseNotes(notes, { current: "0.9.0", seen: null, signedUpAt: "2026-12-03T10:00:00Z" })),
     [],
+  );
+  // Release day itself: the note has a date, not a deploy time, so show it.
+  assert.deepEqual(
+    versions(unseenReleaseNotes(notes, { current: "0.9.0", seen: null, signedUpAt: "2026-12-01T08:00:00Z" })),
+    ["0.9.0"],
   );
 });

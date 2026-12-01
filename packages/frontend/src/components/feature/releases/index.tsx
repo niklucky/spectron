@@ -112,18 +112,21 @@ export function ReleaseNotesDialog({
  */
 export function VersionSlot({
   version,
+  local = false,
   update,
   collapsed = false,
   onOpenNotes,
   onReload,
 }: {
   version: string;
+  /** A build with no release stamp: shown as "dev". */
+  local?: boolean | undefined;
   update?: string | null | undefined;
   collapsed?: boolean | undefined;
   onOpenNotes: () => void;
   onReload: () => void;
 }) {
-  const label = /-dev$/.test(version) ? "dev" : `v${version}`;
+  const label = local ? "dev" : `v${version}`;
   if (update) {
     const title = `Spectron ${update} is available. Reload to update.`;
     if (collapsed)

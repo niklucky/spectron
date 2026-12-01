@@ -43,7 +43,22 @@ export function compareVersions(a: string, b: string) {
   if (left[4] === right[4]) return 0;
   if (!left[4]) return 1;
   if (!right[4]) return -1;
-  return left[4] < right[4] ? -1 : 1;
+  // SemVer 11.4: dot-separated identifiers; numbers numerically and below text.
+  const leftParts = left[4].split(".");
+  const rightParts = right[4].split(".");
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+    const x = leftParts[index];
+    const y = rightParts[index];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const xNumber = /^\d+$/.test(x);
+    const yNumber = /^\d+$/.test(y);
+    if (xNumber && yNumber) return Math.sign(Number(x) - Number(y));
+    if (xNumber !== yNumber) return xNumber ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
 }
 
 /**
@@ -88,9 +103,13 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
     if (!item.title) throw new Error(`${file}: an item has an empty "## " title.`);
     if (!item.body) throw new Error(`${file}: item "${item.title}" has no text.`);
   }
+  // Exactly what the app bundles (apps/app/src/lib/release-notes.ts): one
+  // folder deep, lower-case, a web image type.
   for (const image of releaseNoteImages([summary, ...items.map((item) => item.body)].join("\n")))
-    if (!image.startsWith(`${version}/`))
-      throw new Error(`${file}: image "${image}" must live in releases/${version}/.`);
+    if (!new RegExp(`^${version.replaceAll(".", "\\.")}/[a-z0-9][a-z0-9._-]*\\.(png|jpe?g|webp|gif)$`).test(image))
+      throw new Error(
+        `${file}: image "${image}" must be releases/${version}/<lower-case name>.png (or .jpg, .jpeg, .webp, .gif).`,
+      );
   return { version, date, title, summary, items };
 }
 
@@ -125,8 +144,10 @@ export function releaseNoteMarkdown(note: ReleaseNote, resolveImage: (path: stri
  * Which notes the "What's new" dialog opens with on load, newest first.
  * `seen` is the version the user last closed the dialog at (null on a browser
  * that never has); `current` the running build's version. A browser with no
- * record shows only the latest release, and only to someone who signed up
- * before it: a new member is not greeted with history.
+ * record shows only the latest release, and not to someone who signed up on a
+ * later day: a new member is not greeted with history. Notes carry a date, not
+ * a deploy time, so a same-day signup sees it; erring that way costs one
+ * dialog, the other way hides a release from people who were already here.
  */
 export function unseenReleaseNotes(
   notes: ReleaseNote[],
@@ -140,6 +161,6 @@ export function unseenReleaseNotes(
   const latest = released[0];
   if (!latest) return [];
   const joined = signedUpAt ? new Date(signedUpAt) : null;
-  if (joined && !Number.isNaN(joined.getTime()) && joined.toISOString().slice(0, 10) >= latest.date) return [];
+  if (joined && !Number.isNaN(joined.getTime()) && joined.toISOString().slice(0, 10) > latest.date) return [];
   return [latest];
 }
