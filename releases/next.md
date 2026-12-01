@@ -2,6 +2,12 @@
 
 After an update Spectron opens this window with what changed. The version you are running sits at the bottom of the sidebar: click it for every release. When a newer version is deployed while Spectron is open, the same spot offers to reload.
 
+## Plan issues on a Gantt chart
+
+Every project has a Gantt tab: issues as a tree by parent on the left, their dates as bars on a timeline. Click an issue’s lane to give it a week from that day, drag the bar to move it, drag either edge to change the start or the due date. Switch the step between week, month, quarter and year, and filter or search as on the board.
+
+![The Gantt chart with a week about to be set for an issue](next/gantt.png)
+
 ## Choose a parent issue by searching
 
 The Parent field in an issue opens a search. Type a key, a word from the title or the description, and pick with Enter. With nothing typed it lists the issues you worked on last.
