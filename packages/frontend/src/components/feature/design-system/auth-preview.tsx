@@ -1,4 +1,4 @@
-import { AuthScreen, type AuthMode } from "../auth";
+import { AuthScreen, InvitationScreen, type AuthMode } from "../auth";
 
 const modes: AuthMode[] = [
   "login",
@@ -6,6 +6,9 @@ const modes: AuthMode[] = [
   "forgot-password",
   "reset-password",
 ];
+const sampleLogo = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#2f6bff"/><path d="M40 18 62 60H18z" fill="#fff"/></svg>',
+)}`;
 const wait = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -13,11 +16,36 @@ const wait = (ms: number) =>
  * `#design/auth/<mode>` renders an auth screen with fake handlers, so the
  * states can be checked while logged in. Add `?invalid` for the stale reset
  * link state, or `?password` to start login on the password step.
+ * `#design/auth/invite` shows the invitation landing; add `?logo`,
+ * `?accepted`, `?loading` or `?invalid`.
  */
 export function AuthPreview({ hash }: { hash: string }) {
   const [path, query = ""] = hash.replace(/^#design\/auth\/?/, "").split("?");
   const mode = modes.find((m) => m === path) ?? "login";
   const params = new URLSearchParams(query);
+  if (path === "invite")
+    return (
+      <InvitationScreen
+        key={hash}
+        email="alex@example.com"
+        loading={params.has("loading")}
+        failure={params.has("invalid") ? "This invitation is no longer valid." : ""}
+        invitation={
+          params.has("loading") || params.has("invalid")
+            ? null
+            : {
+                projectName: "Atlas",
+                logo: params.has("logo") ? sampleLogo : null,
+                status: params.has("accepted") ? "accepted" : "pending",
+              }
+        }
+        onAccept={async () => {
+          await wait(600);
+          throw new Error("You no longer have access to this project.");
+        }}
+        onSwitchAccount={() => wait(600)}
+      />
+    );
   return (
     <AuthScreen
       key={hash}
