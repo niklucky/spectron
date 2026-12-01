@@ -298,7 +298,7 @@ function Workspace({
           { id: "act:dark", label: "Theme: dark", icon: "moon" as const, keywords: "appearance", onSelect: () => workspace.setTheme("dark") },
           { id: "act:system", label: "Theme: system", icon: "globe" as const, keywords: "appearance", onSelect: () => workspace.setTheme("system") },
           { id: "act:profile", label: "Edit profile", icon: "user" as const, onSelect: () => workspace.openModal("profile") },
-          { id: "act:releases", label: "What’s new", icon: "sparkle" as const, keywords: "release notes changelog version updates", onSelect: releases.showAll },
+          { id: "act:releases", label: "What’s new", icon: "sparkle" as const, keywords: "what's new whats new release notes changelog version updates", onSelect: releases.showAll },
         ],
         limit: 2,
       },

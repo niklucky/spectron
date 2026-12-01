@@ -130,7 +130,8 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
   return { version, date, title, summary, items };
 }
 
-const IMAGE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+// CommonMark inline image: a destination, then an optional "title", 'title' or (title).
+const IMAGE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
 
 /** Relative image paths in Markdown; absolute URLs are not release images. */
 export function releaseNoteImages(markdown: string) {

@@ -47,6 +47,15 @@ test("a note splits into items at level-two headings", () => {
   assert.equal(parsed.items[1]!.body, "- a\n- b");
   assert.deepEqual(releaseNoteImages(parsed.items[0]!.body), ["1.2.0/shot.png"]);
   assert.match(releaseNoteMarkdown(parsed, (path) => `https://x/${path}`), /!\[Shot\]\(https:\/\/x\/1\.2\.0\/shot\.png\)/);
+  // Every CommonMark title form is still an image to check and rewrite.
+  for (const title of [`"Picker"`, `'Picker'`, `(Picker)`]) {
+    const markdown = `![Shot](1.2.0/picker.png ${title})`;
+    assert.deepEqual(releaseNoteImages(markdown), ["1.2.0/picker.png"]);
+    assert.equal(
+      releaseNoteMarkdown({ ...parsed, summary: "", items: [{ title: "A", body: markdown }] }, (path) => `https://x/${path}`),
+      `## A\n\n![Shot](https://x/1.2.0/picker.png ${title})\n`,
+    );
+  }
 });
 
 test("malformed notes are refused with the file name", () => {
