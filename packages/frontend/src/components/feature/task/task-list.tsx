@@ -193,12 +193,15 @@ export function TaskList({
     />
   );
   // Start over from the first page whenever the list is narrowed or swapped.
-  const listKey = JSON.stringify([isFlow, project, query, filter]);
+  // Flow spans projects: opening an issue moves `project` without changing the list.
+  const listKey = JSON.stringify([isFlow, isFlow ? "" : project, query, filter]);
   const [paging, setPaging] = useState({ key: listKey, limit: taskListPageSize });
-  let limit = paging.key === listKey ? paging.limit : taskListPageSize;
   // A deep link to an issue further down opens with its row in the list.
   const selectedIndex = activeTasks.findIndex((item) => item.id === selectedId);
-  if (selectedIndex >= limit) limit = Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize;
+  const revealed = Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize;
+  const limit = Math.max(paging.key === listKey ? paging.limit : taskListPageSize, revealed);
+  // Store resets and revealed pages, so the window only grows until the list changes.
+  if (paging.key !== listKey || paging.limit !== limit) setPaging({ key: listKey, limit });
   const shownTasks = activeTasks.slice(0, limit);
   const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize });
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
