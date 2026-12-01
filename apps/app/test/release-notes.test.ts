@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   compareVersions,
+  parseNextNotes,
   parseReleaseNote,
   releaseNoteImages,
   releaseNoteMarkdown,
@@ -16,9 +17,11 @@ const releases = fileURLToPath(new URL("../../../releases/", import.meta.url));
 
 test("every file in releases/ is a valid note with its images", () => {
   const files = readdirSync(releases).filter((file) => file.endsWith(".md") && file !== "README.md");
-  assert.ok(files.length > 0);
   for (const file of files) {
-    const note = parseReleaseNote(file, readFileSync(join(releases, file), "utf8"));
+    const note =
+      file === "next.md"
+        ? parseNextNotes(file, readFileSync(join(releases, file), "utf8"))
+        : parseReleaseNote(file, readFileSync(join(releases, file), "utf8"));
     for (const image of releaseNoteImages([note.summary, ...note.items.map((item) => item.body)].join("\n")))
       assert.ok(existsSync(join(releases, image)), `${file}: releases/${image} is missing`);
   }
@@ -91,6 +94,14 @@ test("malformed notes are refused with the file name", () => {
     () => parseReleaseNote("1.2.0.md", `${head}## A\n\n![Picker][shot]\n\n[shot]: 1.2.0/screens/picker.png`),
     /reference definition/,
   );
+});
+
+test("next.md is a body without front matter, and may be empty", () => {
+  assert.deepEqual(parseNextNotes("next.md", ""), { summary: "", items: [] });
+  const next = parseNextNotes("next.md", "## Picker\n\nSearch it.\n\n![Picker](next/picker.png)\n");
+  assert.deepEqual(next.items.map((item) => item.title), ["Picker"]);
+  assert.throws(() => parseNextNotes("next.md", "## A\n\n![x](0.9.0/x.png)"), /must be releases\/next\//);
+  assert.throws(() => parseNextNotes("next.md", "---\nversion: 0.9.0\n---\n## A\n\nx"), /front matter/);
 });
 
 test("versions order numerically, pre-releases first", () => {

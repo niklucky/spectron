@@ -14,20 +14,20 @@ export const isLocalBuild = __SPECTRON_LOCAL_BUILD__;
 
 // Every note and screenshot in releases/ is part of the bundle: a few KB of
 // text, and the images are fingerprinted into /assets like any other import.
-// The image glob matches exactly what parseReleaseNote accepts.
-const files = import.meta.glob<string>("../../../../releases/*.md", {
+// The image glob matches exactly what parseReleaseNote accepts. next.md and
+// its images are not released yet (releases/README.md), so they stay out.
+const files = import.meta.glob<string>(["../../../../releases/*.md", "!../../../../releases/next.md", "!../../../../releases/README.md"], {
   eager: true,
   query: "?raw",
   import: "default",
 });
 const images = import.meta.glob<string>(
-  "../../../../releases/*/*.{png,jpg,jpeg,webp,gif}",
+  ["../../../../releases/*/*.{png,jpg,jpeg,webp,gif}", "!../../../../releases/next/**"],
   { eager: true, query: "?url", import: "default" },
 );
 
 /** All release notes, newest first. A malformed file fails the build's tests, not here. */
 export const releaseNotes: ReleaseNote[] = Object.entries(files)
-  .filter(([path]) => !/\/README\.md$/i.test(path))
   .map(([path, text]) => parseReleaseNote(path.replace(/^.*\//, ""), text))
   .sort((a, b) => compareVersions(b.version, a.version));
 
