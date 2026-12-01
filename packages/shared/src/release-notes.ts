@@ -125,6 +125,11 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
   const unread = /!\[[^\n]{0,40}/.exec(body.replace(IMAGE, ""));
   if (unread)
     throw new Error(`${file}: cannot read the image at "${unread[0]}"; write it as ![alt](${version}/shot.png).`);
+  // Raw HTML: the app drops it (react-markdown) while GitHub shows it, and an
+  // <img> there escapes the checks above. Code is left out of the check.
+  const html = /<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?\/?>/i.exec(body.replace(/```[\s\S]*?```|`[^`\n]*`/g, ""));
+  if (html)
+    throw new Error(`${file}: "${html[0].slice(0, 40)}" is HTML, which the app does not show; use Markdown, like ![alt](${version}/shot.png).`);
   // Exactly what the app bundles (apps/app/src/lib/release-notes.ts): one
   // folder deep, lower-case, a web image type.
   for (const image of releaseNoteImages([summary, ...items.map((item) => item.body)].join("\n")))

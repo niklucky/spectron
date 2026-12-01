@@ -82,6 +82,10 @@ test("malformed notes are refused with the file name", () => {
   assert.equal(parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](./1.2.0/shot-2.webp)`).items.length, 1);
   // An image the parser cannot read would render unchecked.
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![a [b [c]]](1.2.0/x.png)`), /cannot read the image/);
+  // Raw HTML shows on GitHub but not in the app; autolinks and code are fine.
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n<img src="1.2.0/x.png">`), /is HTML/);
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\nLine<br/>break`), /is HTML/);
+  assert.equal(parseReleaseNote("1.2.0.md", `${head}## A\n\nSee <https://spectron.dev> and \`<Dialog>\`.`).items.length, 1);
   // Reference-style images would bypass the check and the GitHub rewrite.
   assert.throws(
     () => parseReleaseNote("1.2.0.md", `${head}## A\n\n![Picker][shot]\n\n[shot]: 1.2.0/screens/picker.png`),

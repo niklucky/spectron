@@ -14,6 +14,9 @@ function readSeen(userId: string) {
 
 /** Only ever moves forward: a rollback must not replay notes already dismissed. */
 function writeSeen(userId: string) {
+  // A build with no released notes (an untagged 0.0.0-<sha> deploy) has shown
+  // nothing: recording it would make the next real release look like history.
+  if (!releasedNotes.length) return;
   try {
     const seen = localStorage.getItem(seenKey(userId));
     if (seen && isReleaseVersion(seen) && compareVersions(seen, notesVersion) >= 0) return;
