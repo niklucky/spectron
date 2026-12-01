@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
@@ -78,6 +78,50 @@ function SnoozedRows({ tasks, renderTask, workspaceClock }: SnoozedSectionProps)
   return tasks.map((item) => renderTask(item, now));
 }
 
+/** Rows rendered per step; the list grows as its end scrolls into view. */
+export const taskListPageSize = 50;
+const formatCount = new Intl.NumberFormat();
+
+type ListProgressProps = {
+  shown: number;
+  total: number;
+  root: HTMLElement | null;
+  onMore: () => void;
+};
+
+/** End of a paged list: how much is shown, and the trigger that shows the next page. */
+function ListProgress({ shown, total, root, onMore }: ListProgressProps) {
+  const sentinel = useRef<HTMLParagraphElement>(null);
+  const more = useRef(onMore);
+  more.current = onMore;
+  const remaining = total - shown;
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || remaining <= 0) return;
+    // A fresh observer per page: it reports at once, so a screen taller than a page keeps filling.
+    const observer = new IntersectionObserver(
+      (entries) => { if (entries.some((entry) => entry.isIntersecting)) more.current(); },
+      { root, rootMargin: "0px 0px 400px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [root, shown, remaining]);
+  if (total <= taskListPageSize) return null;
+  return (
+    <p ref={sentinel} className="px-4 pt-3 pb-1 text-center text-sm text-ink-3 tabular-nums" role="status">
+      {remaining > 0 ? (
+        <>
+          Loaded {formatCount.format(shown)} of {formatCount.format(total)}
+          <span aria-hidden> · </span>
+          Loading {formatCount.format(Math.min(taskListPageSize, remaining))} more…
+        </>
+      ) : (
+        <>All {formatCount.format(total)} loaded</>
+      )}
+    </p>
+  );
+}
+
 function SnoozedSection(props: SnoozedSectionProps) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -148,6 +192,16 @@ export function TaskList({
       onCustomSnooze={() => setCustomSnooze(item)}
     />
   );
+  // Start over from the first page whenever the list is narrowed or swapped.
+  const listKey = JSON.stringify([isFlow, project, query, filter]);
+  const [paging, setPaging] = useState({ key: listKey, limit: taskListPageSize });
+  let limit = paging.key === listKey ? paging.limit : taskListPageSize;
+  // A deep link to an issue further down opens with its row in the list.
+  const selectedIndex = activeTasks.findIndex((item) => item.id === selectedId);
+  if (selectedIndex >= limit) limit = Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize;
+  const shownTasks = activeTasks.slice(0, limit);
+  const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize });
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   let lastGroup = "";
   return (
     <section
@@ -198,7 +252,7 @@ export function TaskList({
         />
         <span className="ml-auto text-sm text-ink-3 tabular-nums">{activeTasks.length}</span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4 [&>*]:shrink-0">
+      <div ref={setScroller} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4 [&>*]:shrink-0">
         {loading && (
           <p className="px-4 py-10 text-center text-base text-ink-2" role="status">
             Loading issues…
@@ -212,7 +266,7 @@ export function TaskList({
             </button>
           </p>
         )}
-        {activeTasks.map((item) => {
+        {shownTasks.map((item) => {
           const group = groupLabel(taskActivityTime(item));
           const showGroup = group !== lastGroup;
           lastGroup = group;
@@ -223,6 +277,7 @@ export function TaskList({
             </div>
           );
         })}
+        <ListProgress shown={shownTasks.length} total={activeTasks.length} root={scroller} onMore={showMore} />
         {snoozedTasks.length > 0 && (
           <SnoozedSection workspaceClock={now} tasks={snoozedTasks} renderTask={renderTask} />
         )}
