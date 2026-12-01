@@ -43,7 +43,10 @@ export function AuthPreview({ hash }: { hash: string }) {
           await wait(600);
           throw new Error("You no longer have access to this project.");
         }}
-        onSwitchAccount={() => wait(600)}
+        onSwitchAccount={async () => {
+          await wait(600);
+          throw new Error("Couldn’t sign out. Please try again.");
+        }}
       />
     );
   return (

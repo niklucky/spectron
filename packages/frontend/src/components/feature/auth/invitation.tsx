@@ -53,7 +53,8 @@ export function InvitationScreen({
       ? "You’re already a member of this project."
       : "You’ve been invited to collaborate on this project."
     : "";
-  const message = failure || error;
+  // The latest action's error wins over why the invitation didn't load.
+  const message = error || failure;
   return (
     <main className="relative h-dvh overflow-y-auto bg-bg text-ink">
       <div
@@ -93,7 +94,7 @@ export function InvitationScreen({
             <p className="mt-6 flex w-full items-center gap-2.5 rounded-xl bg-surface-2 px-3.5 py-3 text-sm">
               <Icon name="user" size={15} className="shrink-0 text-ink-3" />
               <span className="text-ink-3">Signed in as</span>
-              <span className="min-w-0 truncate font-medium">{email}</span>
+              <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{email}</span>
             </p>
           )}
           {message && (
@@ -126,23 +127,22 @@ export function InvitationScreen({
                     : "Accept invitation"}
             </Button>
           )}
-          {!loading && (
-            <p className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-center text-sm text-ink-3">
-              <button
-                type="button"
-                className="text-ink-3 transition-colors hover:text-ink disabled:opacity-45"
-                disabled={!!busy}
-                onClick={() => void run("switch", onSwitchAccount)}
-              >
-                {busy === "switch" ? "Signing out…" : "Use another account"}
-              </button>
-              {invitation && (
-                <a href="/" className="text-ink-3 no-underline transition-colors hover:text-ink">
-                  Back to workspace
-                </a>
-              )}
-            </p>
-          )}
+          {/* Always reachable, even while a slow preview is still loading. */}
+          <p className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-center text-sm text-ink-3">
+            <button
+              type="button"
+              className="text-ink-3 transition-colors hover:text-ink disabled:opacity-45"
+              disabled={!!busy}
+              onClick={() => void run("switch", onSwitchAccount)}
+            >
+              {busy === "switch" ? "Signing out…" : "Use another account"}
+            </button>
+            {(invitation || loading) && (
+              <a href="/" className="text-ink-3 no-underline transition-colors hover:text-ink">
+                Back to workspace
+              </a>
+            )}
+          </p>
         </section>
       </div>
     </main>
