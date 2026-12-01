@@ -374,10 +374,23 @@ export function useWorkspace(projects: Project[], userId: string) {
         expectedUpdatedAt: row.updatedAt,
         deleted,
       });
+      if (deleted) {
+        const current = readRoute(projects);
+        if (
+          current.view === "project" &&
+          current.section === "board" &&
+          current.project === row.projectId &&
+          (current.id === row.id || current.id === row.key)
+        ) {
+          history.replaceState(null, "", boardHash(current.project, ""));
+          setRoute({ ...current, id: "" });
+          setMobileChat(false);
+        }
+      }
       apply(updated);
       await refresh();
     },
-    [apply, refresh],
+    [apply, projects, refresh],
   );
   const createTask = async (
     title: string,

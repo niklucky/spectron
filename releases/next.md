@@ -20,5 +20,6 @@ In project settings, drag options into the order you want, and give each one a c
 
 - Set a default type for issues created from chat (Project settings → Types).
 - The sidebar toggle moved into the page header, and narrow windows switch to the icon rail on their own.
+- Deleting an issue from the board closes its details sidebar.
 - Invitation links open a proper landing page.
 - Muted and error text meet AA contrast.
