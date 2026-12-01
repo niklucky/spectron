@@ -6,7 +6,9 @@ RUN pnpm install --frozen-lockfile
 # The release version (release.yml passes it from the vX.Y.Z tag). The app
 # shows it in the sidebar and writes it to /version.json, which open tabs poll
 # to offer a reload; the CLI and its manifest carry it too.
-ARG SPECTRON_VERSION=0.0.0-dev
+# No default on purpose: unset, the app knows it is a local build (shows
+# "dev", skips the update check) and the CLI falls back to 0.0.0-dev.
+ARG SPECTRON_VERSION
 # The built SPA ships inside this image and is served by the API process, so
 # production runs one container instead of an API and an nginx beside it.
 RUN pnpm --filter @spectron/app build

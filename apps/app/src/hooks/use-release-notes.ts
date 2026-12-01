@@ -70,16 +70,20 @@ export function useAvailableUpdate() {
   useEffect(() => {
     if (isLocalBuild) return;
     let last = 0;
+    // Only the newest request may set the notice: an older one answering late
+    // must not bring back a notice a newer answer (say, a rollback) cleared.
+    let latest = 0;
     let cancelled = false;
     const check = async () => {
       if (Date.now() - last < MIN_GAP || document.visibilityState === "hidden") return;
       last = Date.now();
+      const request = ++latest;
       try {
         const response = await fetch("/version.json", { cache: "no-store" });
         // Anything but the file (a 404, the app shell) is no answer.
         if (!response.ok || !response.headers.get("content-type")?.includes("json")) return;
         const { version } = (await response.json()) as { version?: unknown };
-        if (cancelled || typeof version !== "string" || !isReleaseVersion(version)) return;
+        if (cancelled || request !== latest || typeof version !== "string" || !isReleaseVersion(version)) return;
         setUpdate(version === appVersion ? null : version);
       } catch {
         // Offline or mid-deploy: the next check tries again.

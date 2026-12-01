@@ -31,14 +31,22 @@ export function isReleaseVersion(value: string) {
   return VERSION.test(value);
 }
 
+/** Compares digit strings of any length exactly (Number rounds past 2^53). */
+function compareNumbers(a: string, b: string) {
+  const x = a.replace(/^0+(?=\d)/, "");
+  const y = b.replace(/^0+(?=\d)/, "");
+  if (x.length !== y.length) return x.length < y.length ? -1 : 1;
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
 /** Orders x.y.z versions; a pre-release sorts before its release. */
 export function compareVersions(a: string, b: string) {
   const left = VERSION.exec(a);
   const right = VERSION.exec(b);
   if (!left || !right) throw new Error(`Cannot compare "${a}" with "${b}".`);
   for (let index = 1; index <= 3; index += 1) {
-    const difference = Number(left[index]) - Number(right[index]);
-    if (difference) return Math.sign(difference);
+    const difference = compareNumbers(left[index]!, right[index]!);
+    if (difference) return difference;
   }
   if (left[4] === right[4]) return 0;
   if (!left[4]) return 1;
@@ -54,7 +62,11 @@ export function compareVersions(a: string, b: string) {
     if (x === y) continue;
     const xNumber = /^\d+$/.test(x);
     const yNumber = /^\d+$/.test(y);
-    if (xNumber && yNumber) return Math.sign(Number(x) - Number(y));
+    if (xNumber && yNumber) {
+      const difference = compareNumbers(x, y);
+      if (difference) return difference;
+      continue;
+    }
     if (xNumber !== yNumber) return xNumber ? -1 : 1;
     return x < y ? -1 : 1;
   }
@@ -103,6 +115,11 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
     if (!item.title) throw new Error(`${file}: an item has an empty "## " title.`);
     if (!item.body) throw new Error(`${file}: item "${item.title}" has no text.`);
   }
+  // Reference-style images and links ([shot]: path) would slip past the image
+  // check and the GitHub rewrite below; notes use inline ![alt](path) only.
+  const definition = /^ {0,3}\[[^\]]+\]:/m.exec(body);
+  if (definition)
+    throw new Error(`${file}: "${definition[0].trim()}" is a reference definition; write images and links inline, like ![alt](${version}/shot.png).`);
   // Exactly what the app bundles (apps/app/src/lib/release-notes.ts): one
   // folder deep, lower-case, a web image type.
   for (const image of releaseNoteImages([summary, ...items.map((item) => item.body)].join("\n")))

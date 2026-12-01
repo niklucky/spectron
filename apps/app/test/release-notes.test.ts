@@ -62,6 +62,11 @@ test("malformed notes are refused with the file name", () => {
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/Picker.PNG)`), /lower-case name/);
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/x.svg)`), /lower-case name/);
   assert.equal(parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](./1.2.0/shot-2.webp)`).items.length, 1);
+  // Reference-style images would bypass the check and the GitHub rewrite.
+  assert.throws(
+    () => parseReleaseNote("1.2.0.md", `${head}## A\n\n![Picker][shot]\n\n[shot]: 1.2.0/screens/picker.png`),
+    /reference definition/,
+  );
 });
 
 test("versions order numerically, pre-releases first", () => {
@@ -73,6 +78,9 @@ test("versions order numerically, pre-releases first", () => {
   assert.equal(compareVersions("1.0.0-rc.1", "1.0.0-rc.1.1"), -1);
   assert.equal(compareVersions("1.0.0-1", "1.0.0-alpha"), -1);
   assert.equal(compareVersions("1.0.0-alpha", "1.0.0-beta"), -1);
+  // Past 2^53, where Number would round both to the same value.
+  assert.equal(compareVersions("1.0.0-rc.9007199254740993", "1.0.0-rc.9007199254740992"), 1);
+  assert.equal(compareVersions("9007199254740993.0.0", "9007199254740992.0.0"), 1);
 });
 
 test("what's new shows releases after the last one seen, up to the running one", () => {

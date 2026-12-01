@@ -285,7 +285,14 @@ jobs:
           elif [ "$status" = 3 ]; then
             echo "::notice::No releases/$VERSION.md; using GitHub's generated notes."
             if [ "$exists" = true ]; then
-              gh release edit "$TAG" --draft=false $prerelease
+              # An empty hand-made draft gets the generated notes it would
+              # have had; one with text keeps it.
+              if [ -z "$(gh release view "$TAG" --json body --jq .body)" ]; then
+                gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
+                gh release edit "$TAG" --draft=false --notes-file notes.md $prerelease
+              else
+                gh release edit "$TAG" --draft=false $prerelease
+              fi
             else
               gh release create "$TAG" --verify-tag --generate-notes $prerelease
             fi
