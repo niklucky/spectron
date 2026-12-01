@@ -55,10 +55,13 @@ export function useAnchoredPanel(width: number) {
       place(element);
       panel.current?.showPopover();
     },
-    /** Closes the panel and returns focus to its anchor. */
-    close() {
+    /**
+     * Closes the panel and returns focus to its anchor. Pass false when focus
+     * has already moved elsewhere and should stay there.
+     */
+    close(restoreFocus = true) {
       panel.current?.hidePopover();
-      anchor.current?.focus();
+      if (restoreFocus) anchor.current?.focus();
     },
     panelProps: {
       ref: panel,
@@ -119,7 +122,7 @@ export function Popover({
   disabled?: boolean | undefined;
   width?: number | undefined;
   className?: string | undefined;
-  children: (close: () => void) => ReactNode;
+  children: (close: (restoreFocus?: boolean) => void) => ReactNode;
 }) {
   const id = useId();
   const panel = useAnchoredPanel(width);
