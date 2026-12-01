@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../../ui/icon";
-import { IconButton } from "../../ui/button";
 import { BrandLogo } from "../../ui/brand-logo";
 import { ProjectMark } from "../project";
 import { cn } from "../../ui/cn";
@@ -14,7 +13,6 @@ type SidebarProps = {
   isOverview?: boolean | undefined;
   accountMenu: ReactNode;
   unreadCount?: number | undefined;
-  onToggleCollapse: () => void;
   onSelectProject: (project: string) => void;
   onSelectFlow: () => void;
   onCreateProject: () => void;
@@ -48,13 +46,14 @@ function NavItem({
       onClick={onClick}
       className={cn(
         "flex h-[34px] w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-compact whitespace-nowrap transition-colors select-none",
-        collapsed && "justify-center px-0",
         active
           ? "bg-surface text-ink shadow-[0_1px_1px_rgb(0_0_0/0.04),inset_0_0_0_1px_var(--sp-line)]"
           : "text-ink-2 hover:bg-surface-3 hover:text-ink",
       )}
     >
-      {leading ?? (icon && <Icon name={icon} size={16} />)}
+      <span className="grid w-5 shrink-0 place-items-center">
+        {leading ?? (icon && <Icon name={icon} size={16} />)}
+      </span>
       {!collapsed && <span className="flex-1 truncate">{label}</span>}
       {!collapsed && trailing}
     </button>
@@ -69,7 +68,6 @@ export function Sidebar({
   isOverview = false,
   accountMenu,
   unreadCount = 0,
-  onToggleCollapse,
   onSelectProject,
   onSelectFlow,
   onCreateProject,
@@ -78,18 +76,11 @@ export function Sidebar({
 }: SidebarProps) {
   return (
     <aside
-      className={cn(
-        "sidebar flex min-w-0 flex-col gap-1 bg-bg py-3.5",
-        collapsed ? "px-2.5" : "px-3",
-      )}
+      id="workspace-sidebar"
+      className="sidebar flex min-w-0 flex-col gap-1 bg-bg px-3 py-3.5 max-[700px]:px-2"
       aria-label="Main navigation"
     >
-      <div
-        className={cn(
-          "flex items-center gap-2.5 pb-3",
-          collapsed ? "justify-center px-0" : "pr-1 pl-2",
-        )}
-      >
+      <div className="flex items-center pb-3 pl-1">
         <a
           href="#flow"
           onClick={(event) => {
@@ -106,23 +97,7 @@ export function Sidebar({
             </span>
           )}
         </a>
-        {!collapsed && (
-          <IconButton
-            icon="sidebar"
-            label="Collapse sidebar"
-            onClick={onToggleCollapse}
-            className="ml-auto text-ink-3"
-          />
-        )}
       </div>
-      {collapsed && (
-        <IconButton
-          icon="sidebar"
-          label="Expand sidebar"
-          onClick={onToggleCollapse}
-          className="mx-auto mb-1 text-ink-3"
-        />
-      )}
       <nav className="flex flex-col gap-px">
         <NavItem
           icon="pulse"
@@ -153,8 +128,8 @@ export function Sidebar({
       </nav>
       <div
         className={cn(
-          "label-caps flex items-center justify-between pt-3.5 pb-1.5",
-          collapsed ? "justify-center px-0" : "px-2.5",
+          "label-caps flex items-center px-2.5 pt-3.5 pb-1.5",
+          !collapsed && "justify-between",
         )}
       >
         {!collapsed && <span>Projects</span>}
@@ -186,12 +161,9 @@ export function Sidebar({
       {onOpenAgents && (
         <>
           <div
-            className={cn(
-              "label-caps pt-3.5 pb-1.5",
-              collapsed ? "text-center" : "px-2.5",
-            )}
+            className={cn("label-caps px-2.5 pt-3.5 pb-1.5", collapsed && "invisible")}
           >
-            {!collapsed && "Team"}
+            Team
           </div>
           <nav className="flex flex-col gap-px">
             <NavItem

@@ -148,8 +148,7 @@ export function AccountMenu({
         type="button"
         ref={triggerRef}
         className={cn(
-          "flex w-full items-center gap-2.5 rounded-lg py-1.5 text-left hover:bg-surface-3",
-          collapsed ? "justify-center px-0" : "px-2",
+          "flex h-12 w-full items-center gap-2.5 rounded-lg px-1.5 text-left hover:bg-surface-3",
           open && "bg-surface-3",
         )}
         onClick={toggle}

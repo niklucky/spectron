@@ -1,20 +1,24 @@
+import type { ReactNode } from "react";
 import { Button } from "../../ui/button";
 
 export function ProjectEmptyState({
   loading,
   hasArchived = false,
+  headerLeading,
   error,
   onRetry,
   onCreate,
 }: {
   loading: boolean;
   hasArchived?: boolean;
+  headerLeading?: ReactNode;
   error: string;
   onRetry: () => void;
   onCreate: () => void;
 }) {
   return (
-    <main className="project-empty-state">
+    <main className="project-empty-state relative">
+      {headerLeading && <header className="absolute top-2 left-3">{headerLeading}</header>}
       {loading ? (
         <p role="status">Loading projects…</p>
       ) : error ? (

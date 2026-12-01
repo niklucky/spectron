@@ -31,6 +31,7 @@ export function ProjectPage({
   section,
   onSectionChange,
   onOpenHome,
+  headerLeading,
   actions,
   children,
 }: {
@@ -38,6 +39,7 @@ export function ProjectPage({
   section: ProjectSection;
   onSectionChange: (section: ProjectSection) => void;
   onOpenHome?: (() => void) | undefined;
+  headerLeading?: ReactNode;
   /** Header actions for the current section, e.g. search and new issue. */
   actions?: ReactNode;
   /** Body of sections the app owns (issues, board, settings). */
@@ -47,6 +49,7 @@ export function ProjectPage({
   return (
     <PageShell label={`${project.name} · ${current.label}`}>
       <PageHeader
+        leading={headerLeading}
         breadcrumbs={[
           { label: project.name, mark: <ProjectMark project={project} size="sm" />, onClick: onOpenHome },
         ]}

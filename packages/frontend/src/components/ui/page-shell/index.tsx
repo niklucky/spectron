@@ -97,7 +97,7 @@ export function PageHeader({
   tabs?: ReactNode;
   /** Right-aligned controls: search, view options, primary action. */
   actions?: ReactNode;
-  /** Mobile-only back control and similar. */
+  /** Controls before the breadcrumbs. */
   leading?: ReactNode;
 }) {
   return (

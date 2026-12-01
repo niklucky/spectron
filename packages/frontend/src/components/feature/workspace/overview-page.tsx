@@ -5,10 +5,10 @@ import { EmptyState, PageBody, PageHeader, PageShell, WidgetSlot } from "../../u
  * Personal dashboard across all projects. Starts empty: the user composes it
  * from widgets, nothing is pre-filled.
  */
-export function OverviewPage({ actions }: { actions?: ReactNode }) {
+export function OverviewPage({ actions, headerLeading }: { actions?: ReactNode; headerLeading?: ReactNode }) {
   return (
     <PageShell label="Overview">
-      <PageHeader breadcrumbs={[{ label: "Overview", icon: "overview" }]} actions={actions} />
+      <PageHeader breadcrumbs={[{ label: "Overview", icon: "overview" }]} actions={actions} leading={headerLeading} />
       <PageBody className="p-6">
         <div className="mx-auto flex max-w-[1100px] flex-col gap-6">
           <EmptyState
