@@ -31,6 +31,7 @@ import { formatWorklogDuration } from "@spectron/shared";
 import type { CommentActions } from "./issue-comments";
 import { SnoozeMenu, type SnoozeActions } from "./snooze";
 import { IssueLinks, type IssueLinkActions } from "./issue-links";
+import { ParentIssuePicker, descendantsOf } from "./issue-parent";
 import { issueSnoozed, linkHistoryText } from "@spectron/shared";
 import { commentText, type CommentBody } from "@spectron/shared";
 
@@ -280,8 +281,10 @@ export function IssuePanel({
     setError("");
     try {
       await actions.save(issue, fields);
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : failure);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -497,6 +500,12 @@ export function IssuePanel({
                       </select>
                     </span>
                   </dd>
+                  <dt className={dt}>Parent</dt>
+                  <dd className="min-w-0">
+                    {issue.deletedAt ? <span className="text-ink-2">{parent ? `${parent.key} ${parent.title}` : "None"}</span> : (
+                      <ParentIssuePicker issue={issue} issues={issues} settings={settings} disabled={busy} onOpen={p => onSelect(p.id, p.projectId)} onChange={parentId => saveField({ parentId }, "Could not update parent.")} />
+                    )}
+                  </dd>
                   <dt className={dt}>Assignee</dt>
                   <dd className="min-w-0">
                     <span className="inline-flex max-w-full items-center gap-1.5">
@@ -547,7 +556,6 @@ export function IssuePanel({
                       <dd className="truncate text-ink-2">{field.type === "user" ? person(String(issue.fieldValues?.[field.id] ?? "") || null) : field.type === "json" && issue.fieldValues?.[field.id] != null ? JSON.stringify(issue.fieldValues[field.id]) : String(issue.fieldValues?.[field.id] ?? "Not set")}</dd>
                     </div>
                   ))}
-                  {parent && (<><dt className={dt}>Parent</dt><dd className="min-w-0"><button type="button" className="max-w-full truncate text-accent-ink hover:underline" onClick={() => onSelect(parent.id, parent.projectId)}><span className="mono text-xs">{parent.key}</span> {parent.title}</button></dd></>)}
                 </dl>
               </section>
               <section className="px-4 py-4 hairline-t">
@@ -703,20 +711,7 @@ function IssueEditor({
   const [error, setError] = useState("");
   const set = <K extends keyof IssueFields>(key: K, value: IssueFields[K]) =>
     setFields((p) => ({ ...p, [key]: value }));
-  const invalidParents = new Set([issue.id]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const candidate of issues)
-      if (
-        candidate.parentId &&
-        invalidParents.has(candidate.parentId) &&
-        !invalidParents.has(candidate.id)
-      ) {
-        invalidParents.add(candidate.id);
-        changed = true;
-      }
-  }
+  const invalidParents = descendantsOf(issue.id, issues);
   return (
     <form
       className="flex flex-col gap-3"

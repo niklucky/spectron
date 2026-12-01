@@ -18,6 +18,8 @@ import { issueTypeIcons, priorityColors, priorityIcons } from "@spectron/shared"
 import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
+import { ParentIssuePicker } from "../task/issue-parent";
+import type { IssueSettings, IssueSummary } from "@spectron/shared";
 import {
   DaySeparator,
   EventLine,
@@ -140,6 +142,7 @@ const nav: { id: string; label: string }[] = [
   { id: "labels", label: "Pills & chips" },
   { id: "controls", label: "Controls" },
   { id: "tables", label: "Tables" },
+  { id: "parent", label: "Parent issue" },
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
   { id: "list", label: "Issue list" },
@@ -287,6 +290,10 @@ export function DesignSystemPage() {
           <Row label="Priority icons">{priorityIcons.map((icon, i) => <PriorityIcon key={icon} icon={icon} color={priorityColors[i]?.value} size={16} />)}<span className="w-3" />{priorityIcons.map((icon) => <PriorityIcon key={icon} icon={icon} size={16} />)}</Row>
           <Row label="Type icons">{issueTypeIcons.map((icon) => <TypeIcon key={icon} icon={icon} size={16} />)}<TypeIcon icon="🧪" size={16} /><TypeIcon icon="🚀" size={16} /></Row>
           <SortableTableDemo />
+        </Section>
+
+        <Section id="parent" title="Parent issue" lead="The Parent property opens a search over the project's issues: recent ones first, then matches by key, title or description. The issue itself and its descendants are left out. Enter or a click saves.">
+          <ParentPickerDemo />
         </Section>
 
         <Section id="icons" title="Icons" lead="Stroke icons at 1.75px, 16px default. Play and stop are filled so they read at small sizes.">
@@ -465,5 +472,48 @@ export function DesignSystemPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+const demoSettings: IssueSettings = {
+  states: [
+    { id: "s1", name: "Backlog", trigger: "opened", color: null },
+    { id: "s2", name: "In progress", trigger: "in_progress", color: null },
+    { id: "s3", name: "Done", trigger: "finished", color: null },
+  ],
+  priorities: [],
+} as unknown as IssueSettings;
+const demoIssue = (number: number, title: string, stateId: string, hoursAgo: number, extra: Partial<IssueSummary> = {}): IssueSummary => ({
+  id: `d${number}`, projectId: "demo", parentId: null, number, key: `SPC-${number}`, title, description: "",
+  authorId: "u", assigneeId: null, stateId, priorityId: null, createdAt: "2026-11-01T00:00:00Z",
+  updatedAt: new Date(Date.UTC(2026, 11, 1, 12) - hoursAgo * 3600_000).toISOString(), deletedAt: null, ...extra,
+});
+const demoIssues = [
+  demoIssue(142, "Parent issues", "s2", 1),
+  demoIssue(138, "Issue links across projects", "s3", 3, { description: "Untyped Related links between Spectron issues, sent to Jira when export is on." }),
+  demoIssue(131, "Kanban board", "s2", 5),
+  demoIssue(127, "Magic link sign-in", "s3", 26, { description: "Login starts with a magic link; password one click away." }),
+  demoIssue(120, "Command palette", "s3", 50),
+  demoIssue(118, "Board card covers", "s1", 70, { description: "Show the first image attachment as the card cover on the kanban board." }),
+  demoIssue(151, "Sub-issue list in the issue card", "s1", 0.5, { parentId: "d142" }),
+];
+
+function ParentPickerDemo() {
+  const [issues, setIssues] = useState(demoIssues);
+  const issue = issues.find(i => i.id === "d151")!;
+  return (
+    <dl className="grid w-[360px] grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 rounded-xl p-4 text-sm hairline">
+      <dt className="text-ink-3">Status</dt>
+      <dd className="flex items-center gap-1.5 text-ink"><StatusDot trigger="opened" size={7} /> Backlog</dd>
+      <dt className="text-ink-3">Parent</dt>
+      <dd className="min-w-0">
+        <ParentIssuePicker issue={issue} issues={issues} settings={demoSettings} onOpen={() => {}} onChange={async parentId => {
+          setIssues(list => list.map(i => i.id === issue.id ? { ...i, parentId } : i));
+          return true;
+        }} />
+      </dd>
+      <dt className="text-ink-3">Assignee</dt>
+      <dd className="text-ink-2">Unassigned</dd>
+    </dl>
   );
 }
