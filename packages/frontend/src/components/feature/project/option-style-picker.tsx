@@ -187,6 +187,8 @@ function useFieldDraft(value: string) {
   return {
     draft,
     edited,
+    /** Read at event time, so a blur right after Escape sees the abandon. */
+    typing: () => typing.current,
     edit: (next: string) => {
       typing.current = true;
       setDraft(next);
@@ -206,7 +208,7 @@ function HexField({ value, placeholder, onApply }: { value: string | null; place
   const field = useFieldDraft(value ?? "");
   const valid = hex.test(field.draft);
   const apply = () => {
-    if (field.edited && valid && field.draft.toLowerCase() !== value?.toLowerCase()) {
+    if (field.typing() && valid && field.draft.toLowerCase() !== value?.toLowerCase()) {
       onApply(field.draft.toLowerCase());
       field.done(field.draft.toLowerCase());
     } else field.done();
@@ -229,6 +231,8 @@ function HexField({ value, placeholder, onApply }: { value: string | null; place
             event.preventDefault();
             apply();
           }
+          // Escape closes the picker without saving what was typed.
+          if (event.key === "Escape") field.done();
         }}
       />
     </label>
@@ -241,7 +245,7 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
   const trimmed = field.draft.trim();
   const valid = isEmojiIcon(trimmed);
   const apply = () => {
-    if (field.edited && valid && trimmed !== value) {
+    if (field.typing() && valid && trimmed !== value) {
       onApply(trimmed);
       // A preset shows in the grid, not here, so the field goes back to empty.
       field.done(emojis.includes(trimmed) ? "" : trimmed);
@@ -263,6 +267,8 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
             event.preventDefault();
             apply();
           }
+          // Escape closes the picker without saving what was typed.
+          if (event.key === "Escape") field.done();
         }}
       />
       {field.edited && valid && trimmed !== value && <Icon name="check" size={13} className="shrink-0 text-ink-3" />}
