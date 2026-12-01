@@ -3,6 +3,7 @@ import { IssueHeaderTags } from "./issue-header-tags";
 import { AttachmentGallery } from "./attachment-gallery";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { Menu } from "../../ui/menu";
+import { OptionMark } from "../../ui/option";
 import { MessageMarkdown } from "../../ui/message-markdown";
 import { useFlowRevision } from "./flow-updates";
 import { IssueChat } from "./issue-chat";
@@ -508,7 +509,7 @@ export function IssuePanel({
                   <dt className={dt}>Type</dt>
                   <dd className="min-w-0">
                     <span className="inline-flex max-w-full items-center gap-1.5">
-                      <span className="size-[7px] shrink-0 rounded-sm" style={{ background: typeColor }} />
+                      {issueType?.icon ? <OptionMark kind="type" option={issueType} size={13} /> : <span className="size-[7px] shrink-0 rounded-sm" style={{ background: typeColor }} />}
                       <select aria-label="Issue type" className={fieldSelect} value={issue.issueTypeId ?? ""} disabled={!!issue.deletedAt || typeSaving} onChange={async event => {
                         const issueTypeId = event.target.value || null;
                         setTypeSaving(true); setError("");
@@ -523,10 +524,13 @@ export function IssuePanel({
                   </dd>
                   <dt className={dt}>Priority</dt>
                   <dd className="min-w-0">
-                    <select aria-label="Priority" className={fieldSelect} value={issue.priorityId ?? ""} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ priorityId: e.target.value || null }, "Could not update priority.")}>
-                      <option value="">No priority</option>
-                      {settings.priorities.filter((p) => !p.deletedAt || p.id === issue.priorityId).map((p) => <option key={p.id} value={p.id} disabled={!!p.deletedAt}>{p.name}</option>)}
-                    </select>
+                    <span className="inline-flex max-w-full items-center gap-1.5">
+                      {priority && <OptionMark kind="priority" option={priority} size={13} />}
+                      <select aria-label="Priority" className={fieldSelect} value={issue.priorityId ?? ""} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ priorityId: e.target.value || null }, "Could not update priority.")}>
+                        <option value="">No priority</option>
+                        {settings.priorities.filter((p) => !p.deletedAt || p.id === issue.priorityId).map((p) => <option key={p.id} value={p.id} disabled={!!p.deletedAt}>{p.name}</option>)}
+                      </select>
+                    </span>
                   </dd>
                   <dt className={cn(dt, "self-start pt-1")}>Tags</dt>
                   <dd className="min-w-0">

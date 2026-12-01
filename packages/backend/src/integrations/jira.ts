@@ -28,7 +28,7 @@ import {
   type FieldValues,
 } from "@spectron/shared";
 import { importBuiltIn, exportBuiltIn } from "./jira-fields";
-import { issueAccess, IssueInputError, IssueConflictError, issueTagIds, setIssueTags } from "../issues";
+import { issueAccess, IssueInputError, IssueConflictError, issueTagIds, nextOptionPosition, setIssueTags } from "../issues";
 import { validateFieldValues } from "../fields";
 import type { FileService } from "../files";
 import {
@@ -437,7 +437,7 @@ export function createJiraService(
             projectId: c.projectId,
             externalId: ref.id,
             name: ref.name,
-            position: 1000,
+            position: await nextOptionPosition(tx, c.projectId, "state"),
             trigger:
               ref.statusCategory?.key === "done"
                 ? "finished"
@@ -454,7 +454,7 @@ export function createJiraService(
             projectId: c.projectId,
             externalId: ref.id,
             name: ref.name,
-            position: 1000,
+            position: await nextOptionPosition(tx, c.projectId, "priority"),
           })
           .returning();
         id = created!.id;
@@ -577,7 +577,7 @@ export function createJiraService(
         tagIds = [];
         for (const name of [...new Set((labels as string[]).map(label => label.trim()))]) {
           let [tag] = await tx.select().from(s.tag).where(and(eq(s.tag.projectId, c.projectId), eq(s.tag.name, name), isNull(s.tag.deletedAt)));
-          if (!tag) [tag] = await tx.insert(s.tag).values({ projectId: c.projectId, name, position: 0 }).returning();
+          if (!tag) [tag] = await tx.insert(s.tag).values({ projectId: c.projectId, name, position: await nextOptionPosition(tx, c.projectId, "tag") }).returning();
           tagIds.push(tag!.id);
         }
         tagIds.sort();

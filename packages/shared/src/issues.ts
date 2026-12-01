@@ -15,6 +15,8 @@ export type IssueState = {
   trigger: IssueTrigger;
   position: number;
   color: string | null;
+  /** Priority bars (`bars-0`…`bars-4`), or an issue type's icon name or emoji. */
+  icon?: string | null | undefined;
   isDefault: boolean;
   deletedAt: string | null;
 };
@@ -220,11 +222,69 @@ export type IssueOptionInput = {
   kind: "state" | "priority" | "type" | "tag";
   id?: string | undefined;
   name: string;
-  position: number;
-  color: string | null;
+  /** Omit to append a new option, or to keep an existing option's place. */
+  position?: number | undefined;
+  /** Color and icon left out keep their current values. */
+  color?: string | null | undefined;
+  icon?: string | null | undefined;
   trigger?: IssueTrigger | undefined;
   isDefault?: boolean | undefined;
 };
+export type IssueOptionKind = IssueOptionInput["kind"];
+/** An appearance change; a field left out stays as it is. */
+export type IssueOptionStyleInput = {
+  projectId: string;
+  kind: IssueOptionKind;
+  id: string;
+  color?: string | null | undefined;
+  icon?: string | null | undefined;
+};
+/** Moves option `id` before `beforeId`, or to the end when it is null. */
+export type IssueOptionMoveInput = {
+  projectId: string;
+  kind: IssueOptionKind;
+  id: string;
+  beforeId: string | null;
+};
+
+/** Urgency icons: four bars from short to tall, the first N filled. */
+export const priorityIcons = ["bars-0", "bars-1", "bars-2", "bars-3", "bars-4"] as const;
+export type PriorityIcon = (typeof priorityIcons)[number];
+/** Drawn icons an issue type can use; any single emoji works too. */
+export const issueTypeIcons = ["bug", "sparkle", "check-circle", "bookmark", "zap", "wrench", "flask", "flag", "layers", "question"] as const;
+export type IssueTypeIcon = (typeof issueTypeIcons)[number];
+/** Named option colors. Priorities choose from the first six. */
+export const optionColors = [
+  { name: "Gray", value: "#8b929c" },
+  { name: "Green", value: "#3fae6a" },
+  { name: "Blue", value: "#3b82f6" },
+  { name: "Yellow", value: "#e5b31a" },
+  { name: "Orange", value: "#f07c2e" },
+  { name: "Red", value: "#e5484d" },
+  { name: "Purple", value: "#8e5cf0" },
+  { name: "Pink", value: "#e05a9f" },
+  { name: "Teal", value: "#12a5a5" },
+  { name: "Indigo", value: "#5b63d3" },
+] as const;
+export const priorityColors = optionColors.slice(0, 6);
+// One recommended emoji, keycaps, flags and ZWJ sequences included. The `v`
+// flag is newer than some supported browsers (Safari 16, Chrome 111), so it is
+// built at runtime with a looser fallback; the server always has the exact one.
+const singleEmoji = (() => {
+  try {
+    return new RegExp("^\\p{RGI_Emoji}$", "v");
+  } catch {
+    return /^(?:[#*0-9]\ufe0f?\u20e3|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?(?:\u200d\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?)*)$/u;
+  }
+})();
+export const isEmojiIcon = (icon: string) => icon.length <= 16 && singleEmoji.test(icon);
+/** Whether `icon` suits an option of this kind; states and tags have none. */
+export function isOptionIcon(kind: IssueOptionKind, icon: string | null | undefined): boolean {
+  if (icon == null) return true;
+  if (kind === "priority") return (priorityIcons as readonly string[]).includes(icon);
+  if (kind === "type") return (issueTypeIcons as readonly string[]).includes(icon) || isEmojiIcon(icon);
+  return false;
+}
 
 export const builtInIssueFields = [
   {

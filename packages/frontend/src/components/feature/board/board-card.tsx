@@ -3,6 +3,7 @@ import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/sh
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
+import { OptionMark } from "../../ui/option";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -135,14 +136,14 @@ export function BoardCard({
               <span className="flex h-5 min-w-0 items-center gap-1 text-xs text-ink-3">
                 {type && (
                   <span className="inline-flex min-w-0 items-center gap-1" title={`Type: ${type.name}`}>
-                    {type.color && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: type.color }} />}
+                    <OptionMark kind="type" option={type} size={12} />
                     <span className="truncate">{type.name}</span>
                   </span>
                 )}
                 {type && priority && <span aria-hidden="true">·</span>}
                 {priority && (
                   <span className="inline-flex min-w-0 items-center gap-1" title={`Priority: ${priority.name}`}>
-                    {priority.color && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: priority.color }} />}
+                    <OptionMark kind="priority" option={priority} size={12} />
                     <span className="truncate">{priority.name}</span>
                   </span>
                 )}

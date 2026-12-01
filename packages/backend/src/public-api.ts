@@ -28,7 +28,7 @@ import {
   type IssueFields,
   type IssueTrigger,
 } from "@spectron/shared";
-import { IssueInputError } from "./issues";
+import { IssueInputError, optionOrder } from "./issues";
 import { ProjectAccessError } from "./projects";
 
 const {
@@ -337,10 +337,10 @@ export function createPublicApiService(db: Database, appURL: string) {
   async function options(projectId: string, exec: Executor = db) {
     // Sequential on purpose: inside a transaction every query shares one
     // connection, where concurrent client.query() calls are deprecated in pg.
-    const states = await exec.select().from(issueState).where(eq(issueState.projectId, projectId)).orderBy(asc(issueState.position));
-    const priorities = await exec.select().from(issuePriority).where(eq(issuePriority.projectId, projectId)).orderBy(asc(issuePriority.position));
-    const types = await exec.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(asc(issueType.position));
-    const tags = await exec.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.name));
+    const states = await exec.select().from(issueState).where(eq(issueState.projectId, projectId)).orderBy(...optionOrder(issueState));
+    const priorities = await exec.select().from(issuePriority).where(eq(issuePriority.projectId, projectId)).orderBy(...optionOrder(issuePriority));
+    const types = await exec.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(...optionOrder(issueType));
+    const tags = await exec.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(...optionOrder(tag));
     const fields = await exec
       .select()
       .from(projectField)

@@ -10,6 +10,11 @@ import { Pill, Badge, Chip } from "../../ui/pill";
 import { Segmented } from "../../ui/segmented";
 import { StatusDot, Spinner, ProgressLine } from "../../ui/status";
 import { ProjectMark } from "../project/project-mark";
+import { OptionStylePicker, type OptionStyle } from "../project/option-style-picker";
+import { PriorityIcon, TypeIcon } from "../../ui/option";
+import { SortAnnouncer, SortHandle, useSortable } from "../../ui/sortable";
+import { Table, TableHead, Td, Th, Tr } from "../../ui/table";
+import { issueTypeIcons, priorityColors, priorityIcons } from "@spectron/shared";
 import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
@@ -43,6 +48,45 @@ import {
 import { cn } from "../../ui/cn";
 
 /* ---------- page scaffolding ---------- */
+
+function SortableTableDemo() {
+  const [rows, setRows] = useState<{ id: string; name: string; style: OptionStyle }[]>([
+    { id: "urgent", name: "Urgent", style: { icon: "bars-4", color: "#e5484d" } },
+    { id: "high", name: "High", style: { icon: "bars-3", color: "#f07c2e" } },
+    { id: "medium", name: "Medium", style: { icon: "bars-2", color: "#e5b31a" } },
+    { id: "low", name: "Low", style: { icon: "bars-1", color: null } },
+  ]);
+  const sortable = useSortable({
+    items: rows,
+    getId: (row) => row.id,
+    getLabel: (row) => row.name,
+    onMove: ({ ids }) => setRows(ids.map((id) => rows.find((row) => row.id === id)!)),
+  });
+  return (
+    <div className="max-w-[480px]">
+      <Table label="Priorities">
+        <TableHead>
+          <Th hidden kind="control">Order</Th>
+          <Th hidden kind="control">Urgency</Th>
+          <Th className="pl-1!">Name</Th>
+        </TableHead>
+        <tbody>
+          {sortable.items.map((row) => (
+            <Tr key={row.id} data-sortable-row {...sortable.rowProps(row.id)}>
+              <Td kind="control"><SortHandle {...sortable.handleProps(row.id)} actions={sortable.actions(row.id)} /></Td>
+              <Td kind="control">
+                <OptionStylePicker kind="priority" name={row.name} value={row.style}
+                  onChange={(style) => setRows((all) => all.map((item) => (item.id === row.id ? { ...item, style: { ...item.style, ...style } } : item)))} />
+              </Td>
+              <Td className="pl-1! font-medium">{row.name}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+      <SortAnnouncer message={sortable.announcement} />
+    </div>
+  );
+}
 
 function Section({
   id,
@@ -95,6 +139,7 @@ const nav: { id: string; label: string }[] = [
   { id: "buttons", label: "Buttons" },
   { id: "labels", label: "Pills & chips" },
   { id: "controls", label: "Controls" },
+  { id: "tables", label: "Tables" },
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
   { id: "list", label: "Issue list" },
@@ -131,7 +176,8 @@ export function DesignSystemPage() {
     "branch", "pr", "merge", "diff", "github", "gitlab", "jira", "link", "external", "sparkle",
     "at", "slash", "pin", "clock", "bug", "info", "alert", "edit", "trash", "refresh", "copy",
     "reply", "history", "sun", "moon", "user", "globe", "logout", "sidebar", "panel", "eye",
-    "eye-off", "terminal", "hash", "volume",
+    "eye-off", "terminal", "hash", "volume", "bookmark", "zap", "wrench", "flask", "flag", "layers",
+    "question", "grip",
   ];
   return (
     <div className="min-h-dvh bg-bg text-ink">
@@ -235,6 +281,12 @@ export function DesignSystemPage() {
             <div className="flex w-64 flex-col gap-1.5"><PasswordInput inputSize="lg" placeholder="New password" value={pw} onChange={(e) => setPw(e.currentTarget.value)} /><PasswordStrength password={pw} min={8} /></div>
             <PasswordInput placeholder="Current password" className="w-56" />
           </Row>
+        </Section>
+
+        <Section id="tables" title="Settings tables" lead="Lists people configure share one table. Rows reorder by the handle that appears on hover, or with the arrow keys on it. The first column is the option's mark; clicking it opens the choices that suit the kind.">
+          <Row label="Priority icons">{priorityIcons.map((icon, i) => <PriorityIcon key={icon} icon={icon} color={priorityColors[i]?.value} size={16} />)}<span className="w-3" />{priorityIcons.map((icon) => <PriorityIcon key={icon} icon={icon} size={16} />)}</Row>
+          <Row label="Type icons">{issueTypeIcons.map((icon) => <TypeIcon key={icon} icon={icon} size={16} />)}<TypeIcon icon="🧪" size={16} /><TypeIcon icon="🚀" size={16} /></Row>
+          <SortableTableDemo />
         </Section>
 
         <Section id="icons" title="Icons" lead="Stroke icons at 1.75px, 16px default. Play and stop are filled so they read at small sizes.">

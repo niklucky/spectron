@@ -498,6 +498,7 @@ const optionFields = () => ({
   name: text("name").notNull(),
   position: integer("position").notNull(),
   color: text("color"),
+  icon: text("icon"),
   ...dates(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
