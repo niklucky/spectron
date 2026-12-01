@@ -5,20 +5,21 @@ import {
   barLabel,
   barOf,
   dayOf,
+  cancelHold,
   dragBar,
-  dragDays,
+  dropHold,
   formatDayRange,
   ganttHeader,
   ganttRange,
   ganttRows,
   keptScroll,
   localToday,
+  moveHold,
   newBar,
   parentIds,
   sameBar,
   scaleSpecs,
-  settleDrag,
-  startDrag,
+  startHold,
   type GanttIssue,
 } from "../../../packages/frontend/src/components/feature/gantt/gantt-model";
 
@@ -126,54 +127,41 @@ test("the days in view stay put when the step or the range changes", () => {
   assert.ok(keptScroll(1300, 36, 1400, 36, 1000) < 0);
 });
 
-test("a drag is the days between the press and the pointer, scrolling included", () => {
-  // Week step: 36px a day. The lane's left edge is at x=300 on screen and shows day 1000.
-  const lane = { laneLeft: 300, rangeStart: 1000, dayWidth: 36 };
-  const track = startDrag(500, lane);
-  assert.ok(Math.abs(dragDays(track, lane, 505) * 36 - 5) < 1e-9, "5px of travel");
-  assert.equal(Math.round(dragDays(track, lane, 536)), 1);
-  // The chart scrolls a week to the left under a still pointer: the bar goes with the pointer.
-  const scrolled = { ...lane, laneLeft: 300 - 7 * 36 };
-  assert.equal(Math.round(dragDays(track, scrolled)), 8);
-  // The release reads the pointer once more.
-  assert.equal(Math.round(dragDays(track, scrolled, 536 - 36)), 7);
+test("a drag is pointer travel at the step the chart had at the press", () => {
+  // Week step: 36px a day.
+  const hold = startHold(500, 36);
+  assert.equal(moveHold(hold, 503), null, "3px is still a click");
+  assert.equal(dropHold(hold), null);
+  assert.equal(moveHold(hold, 517), 0, "past the threshold it is a drag, even of no days");
+  assert.equal(moveHold(hold, 519), 1);
+  assert.equal(moveHold(hold, 500 - 7 * 36), -7);
+  assert.equal(dropHold(hold), -7);
+  // Once a drag, coming back to the start is a drag of no days, not a click.
+  assert.equal(moveHold(hold, 501), 0);
+  assert.equal(dropHold(hold), 0);
+
+  // Year step: 1.5px a day. A day is the nearest to the travel.
+  const year = startHold(1000, 1.5);
+  assert.equal(moveHold(year, 1006), 4);
+  assert.equal(moveHold(year, 1005), 3);
 });
 
-test("a chart laid out again under a held bar does not drag it", () => {
-  const lane = { laneLeft: 300, rangeStart: 1000, dayWidth: 36 };
-  const px = (days: number) => Math.round(days * 36 * 1e6) / 1e6;
+test("a bar that was let go saves nothing, whatever the pointer does next", () => {
+  // Dragged, then the chart moved under it (a scroll, a live update, a new step).
+  const dragged = startHold(500, 36);
+  moveHold(dragged, 536);
+  cancelHold(dragged);
+  assert.equal(dropHold(dragged), null);
+  assert.equal(moveHold(dragged, 800), null, "no preview after that");
+  assert.equal(dropHold(dragged), null);
+  assert.equal(dragged.moved, true, "its release is still not a click");
 
-  // The range grows a week to the left and the scroll makes up for it: the same day stays under the pointer.
-  const grown = startDrag(500, lane);
-  dragDays(grown, lane, 536);
-  const kept = { laneLeft: 300 - 7 * 36, rangeStart: 993, dayWidth: 36 };
-  assert.equal(px(settleDrag(grown, kept)), 0);
-  assert.equal(Math.round(dragDays(grown, kept, 572)), 2);
-
-  // The range loses its first week and the scroll, already at the start, cannot make up for it:
-  // every day jumps a week on screen. That is reported, and is not a drag.
-  const shrunk = startDrag(500, lane);
-  const clamped = { laneLeft: 300, rangeStart: 1007, dayWidth: 36 };
-  assert.equal(px(settleDrag(shrunk, clamped)), 7 * 36);
-  assert.equal(px(dragDays(shrunk, clamped)), 0, "held still: nothing dragged");
-  assert.equal(px(dragDays(shrunk, clamped, 505)), 5);
-
-  // The range loses days at its far end and the scroll is clamped back 108px: the lanes move right under the pointer.
-  const tail = startDrag(500, lane);
-  dragDays(tail, lane, 536);
-  const pulled = { ...lane, laneLeft: 300 + 108 };
-  assert.equal(px(settleDrag(tail, pulled)), -108);
-  assert.equal(Math.round(dragDays(tail, pulled)), 1, "the day dragged before stays, no more");
-  // A real scroll after that counts in full.
-  assert.equal(Math.round(dragDays(tail, { ...pulled, laneLeft: pulled.laneLeft - 7 * 36 })), 8);
-
-  // A change of step keeps the days dragged so far and counts on in the new step.
-  const zoomed = startDrag(500, lane);
-  dragDays(zoomed, lane, 572);
-  const month = { laneLeft: 120, rangeStart: 1000, dayWidth: 10 };
-  settleDrag(zoomed, month);
-  assert.equal(Math.round(dragDays(zoomed, month)), 2);
-  assert.equal(Math.round(dragDays(zoomed, month, 602)), 5);
+  // Pressed and held still when the chart moved: the release is an ordinary click.
+  const still = startHold(500, 36);
+  cancelHold(still);
+  assert.equal(moveHold(still, 600), null);
+  assert.equal(dropHold(still), null);
+  assert.equal(still.moved, false);
 });
 
 test("clearing a bar clears both dates", () => {

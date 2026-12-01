@@ -27,8 +27,9 @@ import {
   barLabel,
   barOf,
   dayToDate,
+  cancelHold,
   dragBar,
-  dragDays,
+  dropHold,
   ganttHeader,
   ganttRange,
   ganttRows,
@@ -36,18 +37,18 @@ import {
   isGanttScale,
   keptScroll,
   localToday,
+  moveHold,
   newBar,
   parentIds,
   sameBar,
   scaleSpecs,
-  settleDrag,
-  startDrag,
-  type DragTrack,
+  startHold,
   type GanttBar,
   type GanttDates,
   type GanttDragMode,
   type GanttRow,
   type GanttScale,
+  type Hold,
 } from "./gantt-model";
 
 const rowHeight = 34;
@@ -59,10 +60,6 @@ const columnStep = 320;
 const titleRoom = 100;
 /** Lanes narrower than this beside the open issue count as covered. */
 const minLanes = 48;
-/** A held bar that a new layout moves this many pixels under the pointer is let go. */
-const jumpThreshold = 2;
-/** A press that travels less than this is a click, not a drag. */
-const dragThreshold = 4;
 
 const noRows: ReadonlySet<string> = new Set();
 
@@ -347,14 +344,14 @@ export function IssueGantt({
       active.closest("[data-gantt-row]")?.querySelector<HTMLElement>("[data-gantt-title]")?.focus();
   }, [lanesCovered]);
 
-  // The bars being dragged (one, or one per finger). Whenever the chart is
-  // laid out differently (its range, step or width, the open issue), each
-  // checks that the days still sit where they did under its pointer. Declared
-  // after the scroll anchor above, so it runs once the scroll position is final.
+  // The bars held by a pointer (one, or one per finger), as functions that let
+  // them go. A drag is only pointer travel (see `Hold`), so it ends, unsaved,
+  // whenever the chart is laid out differently: its range, its step, its
+  // width or the issue column's, the issue opening or closing over it.
   const held = useRef(new Set<() => void>());
   const covered = !!peek;
   useLayoutEffect(() => {
-    for (const settle of held.current) settle();
+    for (const letGo of [...held.current]) letGo();
   }, [range.start, range.end, dayWidth, view.width, view.pane, covered]);
 
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
@@ -688,12 +685,11 @@ function Bar({
   const gesture = useRef<{
     pointerId: number;
     mode: GanttDragMode;
-    track: DragTrack;
-    /** Stops listening for the chart scrolling under the held bar. */
+    hold: Hold;
+    /** Whether the lane has left the place on screen it had at the press. */
+    displaced: () => boolean;
+    /** Ends the watch for the chart moving under the held bar. */
     stop: () => void;
-    moved: boolean;
-    delta: number;
-    cancelled: boolean;
     issue: IssueSummary;
     bar: GanttBar;
   } | null>(null);
@@ -701,95 +697,80 @@ function Bar({
   const dragged = useRef(false);
   const shown = drag ? dragBar(drag.origin, drag.mode, drag.delta) : bar;
   const dragging = !!drag;
+  // The bar returns to where it was and nothing will be saved. The button may
+  // still be held: its release then ends the gesture without a click. It reads
+  // only refs, so the one handed out at the press stays good for the whole hold.
+  const letGo = () => {
+    const current = gesture.current;
+    if (!current || current.hold.cancelled) return;
+    cancelHold(current.hold);
+    setDrag(null);
+  };
   useEffect(() => {
     if (!dragging) return;
     // Escape puts the bar back. Taken on the way down, before it can close the open issue.
-    const cancel = (event: KeyboardEvent) => {
+    const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      // The button is still held: its release must not count as a click.
-      if (gesture.current) gesture.current.cancelled = true;
-      setDrag(null);
+      letGo();
     };
-    window.addEventListener("keydown", cancel, true);
-    return () => window.removeEventListener("keydown", cancel, true);
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dragging]);
-
-  // A drag is measured in days under the pointer, not in pixels travelled
-  // (see `dragDays`). It is read again whenever the pointer moves, the chart
-  // scrolls under it, and at the release, always against the lane as it is
-  // then: these run from listeners that outlive a render, so they read refs.
-  const button = useRef<HTMLButtonElement>(null);
-  const scale = useRef({ rangeStart, dayWidth });
-  scale.current = { rangeStart, dayWidth };
-  const sample = (x?: number) => {
-    const current = gesture.current;
-    const lane = button.current?.parentElement;
-    if (!current || current.cancelled || !lane) return;
-    const days = dragDays(current.track, { laneLeft: lane.getBoundingClientRect().left, ...scale.current }, x);
-    if (!current.moved && Math.abs(days * scale.current.dayWidth) < dragThreshold) return;
-    current.moved = true;
-    const delta = Math.round(days);
-    current.delta = delta;
-    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
-  };
-  // The chart was laid out again under the held bar. If that moved the days
-  // under the pointer (a live update changed the range and the scroll could
-  // not make up for it), the drag is let go: nothing is saved, and the bar
-  // returns as it does on Escape. A layout that keeps the days in place
-  // changes nothing. Like `sample`, it reads only refs, so the one registered
-  // at the press stays good for the whole drag.
-  const settle = () => {
-    const current = gesture.current;
-    const lane = button.current?.parentElement;
-    if (!current || current.cancelled || !lane) return;
-    const shift = settleDrag(current.track, { laneLeft: lane.getBoundingClientRect().left, ...scale.current });
-    if (Math.abs(shift * scale.current.dayWidth) < jumpThreshold) return;
-    current.cancelled = true;
-    setDrag(null);
-  };
   useEffect(() => () => gesture.current?.stop(), []);
+
   const down = (event: PointerEvent<HTMLButtonElement>) => {
     // One pointer at a time: a second finger must not take over a drag in progress.
     if (!editable || event.button !== 0 || gesture.current) return;
     const edge = (event.target as Element).closest("[data-edge]")?.getAttribute("data-edge");
-    const lane = event.currentTarget.parentElement!;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    // Scroll events don't bubble; they are caught on the way down.
-    const scrolled = () => sample();
+    const self = event.currentTarget;
+    const lane = self.parentElement!;
+    const left = lane.getBoundingClientRect().left;
+    self.setPointerCapture(event.pointerId);
+    // The chart, or anything it sits in, scrolling: the bar is no longer where the
+    // pointer took it. Scroll events don't bubble; they are caught on the way down.
+    const scrolled = (scroll: Event) => {
+      if (scroll.target instanceof Node && scroll.target.contains(self)) letGo();
+    };
     window.addEventListener("scroll", scrolled, true);
-    held.current.add(settle);
+    held.current.add(letGo);
     gesture.current = {
       pointerId: event.pointerId,
       mode: edge === "start" || edge === "end" ? edge : "move",
-      track: startDrag(event.clientX, { laneLeft: lane.getBoundingClientRect().left, ...scale.current }),
+      hold: startHold(event.clientX, dayWidth),
+      // The last word, whatever moved the chart and whether or not anything above noticed.
+      displaced: () => Math.abs(lane.getBoundingClientRect().left - left) > 0.5,
       stop: () => {
         window.removeEventListener("scroll", scrolled, true);
-        held.current.delete(settle);
+        held.current.delete(letGo);
       },
-      moved: false,
-      delta: 0,
-      cancelled: false,
       issue,
       bar,
     };
   };
   const move = (event: PointerEvent<HTMLButtonElement>) => {
-    if (event.pointerId === gesture.current?.pointerId) sample(event.clientX);
+    const current = gesture.current;
+    if (!current || event.pointerId !== current.pointerId) return;
+    if (current.displaced()) letGo();
+    const delta = moveHold(current.hold, event.clientX);
+    if (delta === null) return;
+    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
   };
   const up = (event: PointerEvent<HTMLButtonElement>) => {
     const current = gesture.current;
     if (!current || event.pointerId !== current.pointerId) return;
-    // The drop is where the pointer is now, whatever happened since it last moved.
-    sample(event.clientX);
+    if (current.displaced()) letGo();
     current.stop();
     gesture.current = null;
-    if (!current.moved) return;
+    if (!current.hold.moved) return;
     dragged.current = true;
     window.setTimeout(() => (dragged.current = false));
     setDrag(null);
-    if (!current.cancelled) onCommit(current.issue, dragBar(current.bar, current.mode, current.delta));
+    // What is saved is the last preview, never a position worked out at the release.
+    const delta = dropHold(current.hold);
+    if (delta !== null) onCommit(current.issue, dragBar(current.bar, current.mode, delta));
   };
   // The pointer was taken away (a system gesture, the capture lost): nothing is saved.
   const cancel = (event: PointerEvent<HTMLButtonElement>) => {
@@ -820,7 +801,6 @@ function Bar({
   const label = barLabel(shown);
   return (
     <button
-      ref={button}
       type="button"
       tabIndex={tabbable ? undefined : -1}
       aria-label={`${issue.key} ${issue.title}, ${label}`}

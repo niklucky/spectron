@@ -64,40 +64,40 @@ export function dragBar(bar: GanttBar, mode: GanttDragMode, delta: number): Gant
   return { ...bar, end, hasEnd: bar.hasEnd || end !== bar.end };
 }
 
-/** Where a lane is on screen and what it shows: its left edge in client pixels, the day at that edge, pixels per day. */
-export type LaneLayout = { laneLeft: number; rangeStart: number; dayWidth: number };
-/** A held bar: where the pointer last was, the day under it at the press, and how far it has been dragged. */
-export type DragTrack = { x: number; day: number; days: number };
-
-const dayAtX = (x: number, layout: LaneLayout) => layout.rangeStart + (x - layout.laneLeft) / layout.dayWidth;
-
-export const startDrag = (x: number, layout: LaneLayout): DragTrack => ({ x, day: dayAtX(x, layout), days: 0 });
-
 /**
- * How many days (with a fraction) a held bar has been dragged, updating
- * `track`. `x` is the pointer's new position; leave it out when only the chart
- * moved (a scroll). The drag is the day under the pointer now minus the day
- * under it at the press, so scrolling the chart under a still pointer drags
- * the bar too.
+ * A bar held by the pointer.
+ *
+ * A drag is pointer travel and nothing else: the days it moves the bar are the
+ * pixels the pointer has travelled since the press, at the step the chart had
+ * then. That is only the same as "the day now under the pointer" while the
+ * chart stays exactly as it was at the press, so anything else that moves or
+ * re-lays it (a scroll, a live update that changes the range, a new step, the
+ * window or the open issue changing its width) lets the bar go: the caller
+ * calls `cancelHold`, the bar returns and nothing is saved. What is saved is
+ * always the last preview.
  */
-export function dragDays(track: DragTrack, layout: LaneLayout, x = track.x): number {
-  track.x = x;
-  track.days = dayAtX(x, layout) - track.day;
-  return track.days;
+export type Hold = { x: number; dayWidth: number; moved: boolean; delta: number; cancelled: boolean };
+/** A press that travels less than this many pixels is a click, not a drag. */
+export const dragThreshold = 4;
+
+export const startHold = (x: number, dayWidth: number): Hold => ({ x, dayWidth, moved: false, delta: 0, cancelled: false });
+
+/** The pointer is at `x`. The days to preview, or null while the press is still a click or the bar was let go. */
+export function moveHold(hold: Hold, x: number): number | null {
+  if (hold.cancelled) return null;
+  const travel = x - hold.x;
+  if (!hold.moved && Math.abs(travel) < dragThreshold) return null;
+  hold.moved = true;
+  hold.delta = Math.round(travel / hold.dayWidth);
+  return hold.delta;
 }
 
-/**
- * Called after the chart was laid out again under a held bar (its range, step
- * or width changed): how many days the day under the pointer moved on its own.
- * That is not the user's movement, so the track takes it in and the drag reads
- * the same as before. The caller cancels the drag when the jump is one the
- * user can see.
- */
-export function settleDrag(track: DragTrack, layout: LaneLayout): number {
-  const shift = dayAtX(track.x, layout) - (track.day + track.days);
-  track.day += shift;
-  return shift;
+export function cancelHold(hold: Hold) {
+  hold.cancelled = true;
 }
+
+/** The release: the days to move the bar by (the last preview), or null when there is nothing to save. */
+export const dropHold = (hold: Hold): number | null => (hold.moved && !hold.cancelled ? hold.delta : null);
 
 export const sameBar = (a: GanttBar | null, b: GanttBar | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.hasStart === b.hasStart && a.hasEnd === b.hasEnd);
