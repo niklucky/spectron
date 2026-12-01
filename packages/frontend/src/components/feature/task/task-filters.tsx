@@ -33,6 +33,10 @@ export function defaultTaskFiltersForView(isFlow: boolean): TaskFilters {
   return isFlow ? defaultFlowFilters : defaultTaskFilters;
 }
 
+const openTriggers = ["opened", "in_progress", "blocked"];
+/** The Gantt starts with work that is still planned: finished and cancelled issues are a filter away. */
+export const defaultGanttFilters: TaskFilters = { ...defaultTaskFilters, values: openTriggers };
+
 const check = "inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-sm text-ink hover:bg-surface-2 [&_input]:accent-accent";
 const select = "h-7 rounded-md bg-surface px-2 text-sm text-ink hairline focus:outline-none";
 
@@ -43,7 +47,10 @@ export function TaskFiltersSelect({
   projects,
   settings,
   emptyLabel = "Open",
+  defaults,
 }: {
+  /** What Reset returns to; the view's usual filters when left out. */
+  defaults?: TaskFilters | undefined;
   /** Button text while no status or deleted filter is set. */
   emptyLabel?: string | undefined;
   value: TaskFilters;
@@ -64,7 +71,10 @@ export function TaskFiltersSelect({
     });
   const active =
     value.values.length + (value.typeIds?.length ?? 0) + (value.projectIds?.length ?? 0) + (value.dateFrom || value.dateTo ? 1 : 0) + (value.deleted ? 1 : 0);
-  const summary = value.values.length
+  const openOnly = value.field === "trigger" && value.values.length === openTriggers.length && openTriggers.every((trigger) => value.values.includes(trigger));
+  const summary = openOnly
+    ? "Open issues"
+    : value.values.length
     ? `${value.values.length} ${value.field === "trigger" ? "triggers" : value.field === "type" ? "types" : "states"}`
     : value.deleted
       ? "Deleted issues"
@@ -105,7 +115,7 @@ export function TaskFiltersSelect({
       >
         <div className="mb-3 flex items-center justify-between">
           <strong className="text-base font-semibold">Filter issues</strong>
-          <Button variant="ghost" size="sm" onClick={() => onChange(defaultTaskFiltersForView(isFlow))}>Reset</Button>
+          <Button variant="ghost" size="sm" onClick={() => onChange(defaults ?? defaultTaskFiltersForView(isFlow))}>Reset</Button>
         </div>
         {projects.length > 1 && (
           <div className="mb-3" role="group" aria-label="Projects">

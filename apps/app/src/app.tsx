@@ -19,6 +19,7 @@ import {
   TaskList,
   NewIssueChat,
   defaultTaskFilters,
+  defaultGanttFilters,
   IssuePanel,
 } from "@spectron/frontend/components/feature/task";
 import {
@@ -47,6 +48,7 @@ import {
   type ProjectSection,
 } from "@spectron/frontend/components/feature/project";
 import { IssueBoard } from "@spectron/frontend/components/feature/board";
+import { IssueGantt } from "@spectron/frontend/components/feature/gantt";
 import { InvitationPage } from "./invitation-page";
 import {
   AuthPreview,
@@ -229,6 +231,10 @@ function Workspace({
     [settingsId, projectState.update, projectState.setBoardDoneLimit, workspace.refresh],
   );
   const project = projects.find((item) => item.id === workspace.project);
+  const projectIssues = useMemo(
+    () => workspace.allIssues.filter((issue) => issue.projectId === workspace.project && !issue.deletedAt),
+    [workspace.allIssues, workspace.project],
+  );
   const task = workspace.task;
   const live = useFlowEvents(workspace.refreshSnapshot, projectState.refresh);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -564,7 +570,7 @@ function Workspace({
     workspace.setQuery("");
     workspace.setFilter(defaultTaskFilters);
   };
-  /** The open issue. `onClose` is set when it sits over another view (the board). */
+  /** The open issue. `onClose` is set when it sits over another view (the board, the Gantt chart). */
   const issuePanel = (onClose?: () => void) =>
     task && project ? (
       <IssuePanel
@@ -756,8 +762,8 @@ function Workspace({
                   onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
                 />
               )}
-              {/* The board has its own search next to the filters. */}
-              {(workspace.section === "issues" || workspace.section === "board") && (
+              {/* The board and the Gantt chart have their own search next to the filters. */}
+              {(workspace.section === "issues" || workspace.section === "board" || workspace.section === "gantt") && (
                 <Button variant="primary" icon="plus" onClick={workspace.startNewIssue}>New issue</Button>
               )}
             </>
@@ -792,11 +798,39 @@ function Workspace({
               onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
               onNewIssue={workspace.startNewIssue}
               onError={workspace.showNotice}
-              onClosePeek={workspace.closeBoardIssue}
+              onClosePeek={workspace.closePeek}
               peek={
                 workspace.creatingIssue
-                  ? newIssueChat(workspace.closeBoardIssue)
-                  : issuePanel(workspace.closeBoardIssue) ?? undefined
+                  ? newIssueChat(workspace.closePeek)
+                  : issuePanel(workspace.closePeek) ?? undefined
+              }
+            />
+          ) : workspace.section === "gantt" ? (
+            <IssueGantt
+              // Scroll position and collapsed rows belong to one project.
+              key={project.id}
+              project={project}
+              tasks={workspace.tasks}
+              issues={projectIssues}
+              settings={workspace.settings[project.id]}
+              loading={workspace.loading}
+              error={workspace.error}
+              onRetry={() => void workspace.refresh()}
+              selectedId={workspace.selectedId}
+              query={workspace.query}
+              filter={workspace.filter}
+              filterDefaults={defaultGanttFilters}
+              onQueryChange={workspace.setQuery}
+              onFilterChange={workspace.setFilter}
+              onClearFilters={clearFilters}
+              onOpen={(id) => workspace.selectTask(id, project.id)}
+              onSchedule={workspace.saveIssue}
+              onError={workspace.showNotice}
+              onClosePeek={workspace.closePeek}
+              peek={
+                workspace.creatingIssue
+                  ? newIssueChat(workspace.closePeek)
+                  : issuePanel(workspace.closePeek) ?? undefined
               }
             />
           ) : workspace.section === "settings" && settingsProject ? (

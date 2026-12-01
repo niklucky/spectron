@@ -1,0 +1,693 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { IssueSettings, IssueState, IssueSummary } from "@spectron/shared";
+import { Button, IconButton } from "../../ui/button";
+import { Icon } from "../../ui/icon";
+import { PageToolbar } from "../../ui/page-shell";
+import { PeekFrame, peekSpace } from "../../ui/peek";
+import { Segmented } from "../../ui/segmented";
+import { StatusDot, statusColor } from "../../ui/status";
+import { cn } from "../../ui/cn";
+import { QuickSearch } from "../task/quick-search";
+import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
+import type { Project } from "../task/types";
+import {
+  barDates,
+  barLabel,
+  barOf,
+  dayToDate,
+  dragBar,
+  ganttHeader,
+  ganttRange,
+  ganttRows,
+  ganttScales,
+  isGanttScale,
+  localToday,
+  newBar,
+  parentIds,
+  sameBar,
+  scaleSpecs,
+  type GanttBar,
+  type GanttDates,
+  type GanttDragMode,
+  type GanttRow,
+  type GanttScale,
+} from "./gantt-model";
+
+const rowHeight = 34;
+const headerHeight = 52;
+/** Rows and pixels rendered beyond the visible part, and the step in which that part is tracked. */
+const rowStep = 8;
+const columnStep = 320;
+/** A press that travels less than this is a click, not a drag. */
+const dragThreshold = 4;
+
+const scaleKey = "spectron:gantt-scale:v1";
+const collapsedKey = (projectId: string) => `spectron:gantt-collapsed:v1:${projectId}`;
+function stored<T>(key: string, read: (value: unknown) => T | undefined, fallback: T): T {
+  try {
+    return read(JSON.parse(localStorage.getItem(key) ?? "null")) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function store(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
+
+export type IssueGanttProps = {
+  project: Project;
+  /** The project's issues after search and filters. */
+  tasks: IssueSummary[];
+  /** Every issue of the project that is not deleted: parents the filters left out come from here. */
+  issues: IssueSummary[];
+  settings: IssueSettings | undefined;
+  loading?: boolean | undefined;
+  error?: string | undefined;
+  onRetry?: (() => void) | undefined;
+  selectedId: string;
+  /** Quick search: narrows the rows as it is typed. */
+  query: string;
+  filter: TaskFilters;
+  /** The filters Reset returns to. */
+  filterDefaults?: TaskFilters | undefined;
+  onQueryChange: (query: string) => void;
+  onFilterChange: (filter: TaskFilters) => void;
+  onClearFilters: () => void;
+  onOpen: (id: string) => void;
+  /** Rejects when the dates could not be saved; the bar then returns to where it was. */
+  onSchedule: (issue: IssueSummary, dates: GanttDates) => Promise<void>;
+  onError?: ((message: string) => void) | undefined;
+  /** The open issue, shown over the right side of the chart. */
+  peek?: ReactNode;
+  onClosePeek?: (() => void) | undefined;
+  /** The current day as a day number; the viewer's calendar day when left out. */
+  today?: number | undefined;
+};
+
+type View = { top: number; left: number; width: number; height: number; pane: number };
+
+/**
+ * Gantt view of one project: the issues as a tree by parent on the left, their
+ * dates as bars on a timeline on the right. A click on an empty lane gives the
+ * issue a week; bars are moved and resized by dragging.
+ */
+export function IssueGantt({
+  project,
+  tasks,
+  issues,
+  settings,
+  loading = false,
+  error = "",
+  onRetry,
+  selectedId,
+  query,
+  filter,
+  filterDefaults,
+  onQueryChange,
+  onFilterChange,
+  onClearFilters,
+  onOpen,
+  onSchedule,
+  onError,
+  peek,
+  onClosePeek,
+  today: todayProp,
+}: IssueGanttProps) {
+  const [scale, setScale] = useState<GanttScale>(() => stored(scaleKey, (value) => (isGanttScale(value) ? value : undefined), "month"));
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+    () => new Set(stored(collapsedKey(project.id), (value) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : undefined), [])),
+  );
+  useEffect(() => store(scaleKey, scale), [scale]);
+  useEffect(() => store(collapsedKey(project.id), [...collapsed]), [collapsed, project.id]);
+
+  const [clock, setClock] = useState(() => localToday());
+  useEffect(() => {
+    // The today line moves on at midnight, or when the window is next looked at.
+    const refresh = () => setClock(localToday());
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  const today = todayProp ?? clock;
+
+  const rows = useMemo(() => ganttRows(tasks, issues, collapsed), [tasks, issues, collapsed]);
+  const parents = useMemo(() => parentIds(rows), [rows]);
+  const states = useMemo(() => new Map((settings?.states ?? []).map((state) => [state.id, state])), [settings?.states]);
+
+  // Bars move at once; the saved issue replaces the override when it arrives.
+  const [pending, setPending] = useState<Record<string, GanttBar | null>>({});
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const schedule = useRef(onSchedule);
+  schedule.current = onSchedule;
+  const fail = useRef(onError);
+  fail.current = onError;
+  const commit = useCallback((issue: IssueSummary, bar: GanttBar | null) => {
+    // An issue waits for its last change to be saved before it can change again.
+    if (issue.deletedAt || issue.id in pendingRef.current || sameBar(barOf(issue), bar)) return;
+    setPending((previous) => ({ ...previous, [issue.id]: bar }));
+    schedule
+      .current(issue, barDates(issue, bar))
+      .catch((cause: unknown) => fail.current?.(cause instanceof Error ? cause.message : "Could not save the dates."))
+      .finally(() =>
+        setPending((previous) => {
+          const { [issue.id]: _done, ...rest } = previous;
+          return rest;
+        }),
+      );
+  }, []);
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const corner = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<View>({ top: 0, left: 0, width: 0, height: 0, pane: 0 });
+  const hasChart = !error && rows.length > 0;
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const next: View = {
+        top: Math.floor(element.scrollTop / (rowHeight * rowStep)),
+        left: Math.floor(element.scrollLeft / columnStep),
+        width: element.clientWidth,
+        height: element.clientHeight,
+        pane: corner.current?.offsetWidth ?? 0,
+      };
+      setView((previous) =>
+        previous.top === next.top && previous.left === next.left && previous.width === next.width && previous.height === next.height && previous.pane === next.pane
+          ? previous
+          : next,
+      );
+    };
+    const request = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    measure();
+    element.addEventListener("scroll", request, { passive: true });
+    const observer = new ResizeObserver(request);
+    observer.observe(element);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      element.removeEventListener("scroll", request);
+      observer.disconnect();
+    };
+  }, [hasChart]);
+
+  const { dayWidth } = scaleSpecs[scale];
+  const range = useMemo(() => {
+    const bars = rows.flatMap((row) => [barOf(row.issue), row.span].filter((bar) => !!bar));
+    return ganttRange(bars, scale, today, Math.max(0, view.width - view.pane) / dayWidth);
+  }, [rows, scale, today, view.width, view.pane, dayWidth]);
+  const width = (range.end - range.start) * dayWidth;
+
+  // Keep the same days in view when the chart grows to the left or changes scale.
+  const anchor = useRef<{ start: number; dayWidth: number } | null>(null);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) {
+      anchor.current = null;
+      return;
+    }
+    const lanes = element.clientWidth - (corner.current?.offsetWidth ?? 0);
+    const previous = anchor.current;
+    if (!previous) element.scrollLeft = (today - range.start) * dayWidth - lanes * 0.25;
+    else if (previous.dayWidth !== dayWidth) {
+      const center = previous.start + (element.scrollLeft + lanes / 2) / previous.dayWidth;
+      element.scrollLeft = (center - range.start) * dayWidth - lanes / 2;
+    } else if (previous.start !== range.start) element.scrollLeft += (previous.start - range.start) * dayWidth;
+    anchor.current = { start: range.start, dayWidth };
+    // `today` only places the first view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range.start, dayWidth, hasChart]);
+
+  const showToday = () => {
+    const element = scroller.current;
+    if (!element) return;
+    const lanes = element.clientWidth - (corner.current?.offsetWidth ?? 0);
+    element.scrollTo({ left: (today - range.start) * dayWidth - lanes * 0.25, behavior: "smooth" });
+  };
+
+  // Only the rows and days near the window are rendered.
+  const firstRow = Math.max(0, (view.top - 1) * rowStep);
+  const lastRow = Math.min(rows.length, (view.top + 2) * rowStep + Math.ceil(view.height / rowHeight));
+  const visible = useMemo(() => {
+    const from = (view.left - 1) * columnStep;
+    return { start: range.start + Math.floor(from / dayWidth), end: range.start + Math.ceil((from + view.width + 3 * columnStep) / dayWidth) };
+  }, [view.left, view.width, range.start, dayWidth]);
+  const header = useMemo(() => ganttHeader(scale, range, visible), [scale, range, visible]);
+  const x = (day: number) => (day - range.start) * dayWidth;
+
+  const toggle = useCallback((id: string) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
+  const allCollapsed = parents.length > 0 && parents.every((id) => collapsed.has(id));
+  const open = useRef(onOpen);
+  open.current = onOpen;
+  const openIssue = useCallback((id: string) => open.current(id), []);
+
+  const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
+  // Collapsing a parent hides rows, not issues: the count is what the filters left.
+  const shown = tasks.length;
+  return (
+    <>
+      <PageToolbar
+        trailing={
+          <>
+            <span className="px-1 text-sm text-ink-3 tabular-nums max-[700px]:hidden">
+              {shown} {shown === 1 ? "issue" : "issues"}
+            </span>
+            <Button variant="ghost" onClick={showToday} disabled={!hasChart}>
+              Today
+            </Button>
+            <Segmented
+              label="Timeline step"
+              size="sm"
+              value={scale}
+              onChange={setScale}
+              options={ganttScales.map((value) => ({
+                value,
+                title: `Step: ${value}`,
+                // One letter on a phone: W M Q Y.
+                label: (
+                  <span>
+                    {value[0]!.toUpperCase()}
+                    <span className="max-[700px]:hidden">{value.slice(1)}</span>
+                  </span>
+                ),
+              }))}
+            />
+          </>
+        }
+      >
+        <TaskFiltersSelect
+          isFlow={false}
+          emptyLabel="Filter"
+          value={filter}
+          defaults={filterDefaults}
+          onChange={onFilterChange}
+          projects={[project]}
+          settings={settings ? { [project.id]: settings } : {}}
+        />
+        <QuickSearch value={query} onChange={onQueryChange} label="Search issues on the Gantt chart" />
+      </PageToolbar>
+      <PeekFrame peek={peek} peekKey={selectedId} onClose={onClosePeek}>
+        {error ? (
+          <p className="m-auto px-6 text-center text-base text-ink-2" role="alert">
+            {error}{" "}
+            <button type="button" className="underline" onClick={onRetry}>
+              Retry
+            </button>
+          </p>
+        ) : loading && !rows.length ? (
+          <p className="m-auto text-base text-ink-2" role="status">
+            Loading issues…
+          </p>
+        ) : !rows.length ? (
+          <p className="m-auto px-6 text-center text-base text-ink-2">
+            {issues.length ? (
+              <>
+                {query ? `Nothing matches “${query}”.` : "No issues match these filters."}{" "}
+                <button type="button" className="underline" onClick={query ? () => onQueryChange("") : onClearFilters}>
+                  {query ? "Clear search" : "Clear filters"}
+                </button>
+              </>
+            ) : (
+              "No issues yet. Create one to plan it here."
+            )}
+          </p>
+        ) : (
+          <div
+            ref={scroller}
+            // Its own stacking context: the sticky header and column stay under the open issue.
+            className="isolate min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain [--gantt-pane:clamp(136px,34vw,340px)]"
+            onClick={(event) => {
+              // A click on the chart itself, not on a row's controls, puts the open issue away.
+              if (peek && !(event.target as Element).closest("button, a, input, [data-gantt-lane='empty']")) onClosePeek?.();
+            }}
+          >
+            <div className="flex min-h-full flex-col" style={{ width: `calc(var(--gantt-pane) + ${width}px + ${peek ? peekSpace : "0px"})` }}>
+              <div className="sticky top-0 z-20 flex shrink-0 bg-surface hairline-b" style={{ height: headerHeight }}>
+                <div ref={corner} className="sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-end border-r border-line-soft bg-surface px-2 pb-1">
+                  {parents.length > 0 && (
+                    <IconButton
+                      icon={allCollapsed ? "chevron-right" : "chevron"}
+                      size="sm"
+                      label={allCollapsed ? "Expand all" : "Collapse all"}
+                      onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(parents))}
+                    />
+                  )}
+                </div>
+                <div className="relative shrink-0 text-xs text-ink-3" style={{ width }}>
+                  {header.groups.map((cell) => (
+                    <div key={cell.start} className="absolute top-0 h-[26px] border-l border-line-soft" style={{ left: x(cell.start), width: x(cell.end) - x(cell.start) }}>
+                      {/* The label stays in view while any of its period is. */}
+                      <span className="sticky left-[var(--gantt-pane)] inline-block px-2 leading-[26px] font-medium whitespace-nowrap text-ink-2">{cell.label}</span>
+                    </div>
+                  ))}
+                  {header.cells.map((cell) => {
+                    const current = today >= cell.start && today < cell.end;
+                    return (
+                      <div
+                        key={cell.start}
+                        className={cn(
+                          "absolute top-[26px] h-[26px] overflow-hidden leading-[26px] whitespace-nowrap tabular-nums",
+                          scale === "week" ? "text-center" : "border-l border-line-soft px-2",
+                          current && "font-semibold text-accent-ink",
+                        )}
+                        style={{ left: x(cell.start), width: x(cell.end) - x(cell.start) }}
+                      >
+                        {cell.label}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="relative flex flex-1" style={{ minHeight: rows.length * rowHeight + 48 }}>
+                {/* Keeps the issue column solid below the last row. */}
+                <div className="sticky left-0 z-[6] w-[var(--gantt-pane)] shrink-0 border-r border-line-soft bg-surface" />
+                <div aria-hidden="true" className="pointer-events-none relative shrink-0" style={{ width }}>
+                  {scale === "week" &&
+                    header.cells
+                      .filter((cell) => dayToDate(cell.start).getUTCDay() % 6 === 0)
+                      .map((cell) => <div key={cell.start} className="absolute inset-y-0 bg-surface-2/70" style={{ left: x(cell.start), width: dayWidth }} />)}
+                  {header.lines.map((day) => (
+                    <div key={day} className="absolute inset-y-0 w-px bg-line-soft" style={{ left: x(day) }} />
+                  ))}
+                  {today >= range.start && today < range.end && (
+                    <div className="absolute inset-y-0 w-px bg-accent" style={{ left: x(today) + dayWidth / 2 }}>
+                      <span className="absolute top-0 left-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent" />
+                    </div>
+                  )}
+                </div>
+                {rows.slice(firstRow, lastRow).map((row, index) => (
+                  <Row
+                    key={row.issue.id}
+                    row={row}
+                    top={(firstRow + index) * rowHeight}
+                    width={width}
+                    saving={row.issue.id in pending}
+                    override={pending[row.issue.id] ?? null}
+                    state={states.get(row.issue.stateId)}
+                    selected={selectedId === row.issue.id}
+                    rangeStart={range.start}
+                    dayWidth={dayWidth}
+                    today={today}
+                    scroller={scroller}
+                    onOpen={openIssue}
+                    onToggle={toggle}
+                    onCommit={commit}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        {hasChart && !anyBar && (
+          <p className="pointer-events-none absolute inset-x-0 bottom-6 px-6 text-center text-sm text-ink-3">
+            Click a row’s lane to give the issue a week, then drag the bar to move or resize it.
+          </p>
+        )}
+      </PeekFrame>
+    </>
+  );
+}
+
+type RowProps = {
+  row: GanttRow<IssueSummary>;
+  top: number;
+  width: number;
+  /** A change is being saved; `override` is the bar it will leave, or null when it clears the dates. */
+  saving: boolean;
+  override: GanttBar | null;
+  state: IssueState | undefined;
+  selected: boolean;
+  rangeStart: number;
+  dayWidth: number;
+  today: number;
+  scroller: RefObject<HTMLDivElement | null>;
+  onOpen: (id: string) => void;
+  onToggle: (id: string) => void;
+  onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
+};
+
+const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, scroller, onOpen, onToggle, onCommit }: RowProps) {
+  const { issue, depth, span } = row;
+  const bar = saving ? override : barOf(issue);
+  const editable = !issue.deletedAt && !saving;
+  // Where a click would put a new bar: follows the pointer over an empty lane.
+  const [ghost, setGhost] = useState<number | null>(null);
+  const empty = !bar && editable;
+  const dayAt = (event: { clientX: number; currentTarget: Element }) =>
+    rangeStart + Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / dayWidth);
+  const x = (day: number) => (day - rangeStart) * dayWidth;
+  const trigger = state?.trigger ?? "opened";
+  const closed = trigger === "finished" || trigger === "cancelled";
+  return (
+    <div className="group/row absolute left-0 flex" style={{ top, height: rowHeight }}>
+      <div
+        className={cn(
+          "sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-center gap-1 border-r border-line-soft pr-2",
+          selected ? "bg-surface-3" : "bg-surface group-hover/row:bg-surface-2",
+        )}
+        style={{ paddingLeft: 6 + depth * 14 }}
+      >
+        {row.hasChildren ? (
+          <button
+            type="button"
+            aria-expanded={row.expanded}
+            aria-label={`${row.expanded ? "Collapse" : "Expand"} ${issue.key}`}
+            onClick={() => onToggle(issue.id)}
+            className="grid size-5 shrink-0 place-items-center rounded-sm text-ink-3 hover:bg-surface-3 hover:text-ink"
+          >
+            <Icon name={row.expanded ? "chevron" : "chevron-right"} size={12} />
+          </button>
+        ) : (
+          <span className="w-5 shrink-0" />
+        )}
+        <button type="button" onClick={() => onOpen(issue.id)} title={`${issue.key} ${issue.title}`} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
+          <StatusDot trigger={trigger} color={state?.color} />
+          <span className="shrink-0 text-xs text-ink-3 tabular-nums max-[900px]:hidden">{issue.key}</span>
+          <span className={cn("truncate text-sm", row.matched && !closed ? "text-ink" : "text-ink-3", row.hasChildren && "font-medium", issue.deletedAt && "line-through")}>
+            {issue.title}
+          </span>
+        </button>
+      </div>
+      <div
+        data-gantt-lane={empty ? "empty" : "set"}
+        className={cn("relative shrink-0", selected ? "bg-surface-2/70" : "group-hover/row:bg-surface-2/50", empty && "cursor-copy")}
+        style={{ width }}
+        onPointerMove={empty ? (event) => event.pointerType === "mouse" && setGhost(dayAt(event)) : undefined}
+        onPointerLeave={empty ? () => setGhost(null) : undefined}
+        onClick={
+          empty
+            ? (event) => {
+                setGhost(null);
+                onCommit(issue, newBar(dayAt(event)));
+              }
+            : undefined
+        }
+      >
+        {span && (
+          // The days the issues under this one cover.
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-1 h-[3px] rounded-full bg-ink-3/35"
+            style={{ left: x(span.start), width: Math.max(x(span.end + 1) - x(span.start), 3) }}
+          />
+        )}
+        {empty && ghost !== null && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-[7px] h-5 rounded-md border border-dashed border-ink-3/60 bg-surface-3/60"
+            style={{ left: x(ghost), width: x(newBar(ghost).end + 1) - x(ghost) }}
+          />
+        )}
+        {bar && (
+          <Bar
+            issue={issue}
+            bar={bar}
+            color={state?.color ?? statusColor(trigger)}
+            closed={closed}
+            dimmed={!row.matched}
+            editable={editable}
+            saving={saving}
+            selected={selected}
+            overdue={!closed && bar.hasEnd && bar.end < today}
+            rangeStart={rangeStart}
+            dayWidth={dayWidth}
+            scroller={scroller}
+            onOpen={onOpen}
+            onCommit={onCommit}
+          />
+        )}
+      </div>
+    </div>
+  );
+});
+
+function Bar({
+  issue,
+  bar,
+  color,
+  closed,
+  dimmed,
+  editable,
+  saving,
+  selected,
+  overdue,
+  rangeStart,
+  dayWidth,
+  scroller,
+  onOpen,
+  onCommit,
+}: {
+  issue: IssueSummary;
+  bar: GanttBar;
+  color: string;
+  closed: boolean;
+  dimmed: boolean;
+  editable: boolean;
+  saving: boolean;
+  selected: boolean;
+  overdue: boolean;
+  rangeStart: number;
+  dayWidth: number;
+  scroller: RefObject<HTMLDivElement | null>;
+  onOpen: (id: string) => void;
+  onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
+}) {
+  const [drag, setDrag] = useState<{ mode: GanttDragMode; delta: number } | null>(null);
+  const gesture = useRef<{ mode: GanttDragMode; x: number; scroll: number; moved: boolean; delta: number; cancelled: boolean } | null>(null);
+  // The click that ends a drag must not open the issue.
+  const dragged = useRef(false);
+  const shown = drag ? dragBar(bar, drag.mode, drag.delta) : bar;
+  const dragging = !!drag;
+  useEffect(() => {
+    if (!dragging) return;
+    // Escape puts the bar back. Taken on the way down, before it can close the open issue.
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      // The button is still held: its release must not count as a click.
+      if (gesture.current) gesture.current.cancelled = true;
+      setDrag(null);
+    };
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
+  }, [dragging]);
+
+  const down = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!editable || event.button !== 0) return;
+    const edge = (event.target as Element).closest("[data-edge]")?.getAttribute("data-edge");
+    event.currentTarget.setPointerCapture(event.pointerId);
+    gesture.current = { mode: edge === "start" || edge === "end" ? edge : "move", x: event.clientX, scroll: scroller.current?.scrollLeft ?? 0, moved: false, delta: 0, cancelled: false };
+  };
+  const move = (event: PointerEvent<HTMLButtonElement>) => {
+    const current = gesture.current;
+    if (!current || current.cancelled) return;
+    // The chart may scroll under a held bar.
+    const distance = event.clientX - current.x + (scroller.current?.scrollLeft ?? 0) - current.scroll;
+    if (!current.moved && Math.abs(distance) < dragThreshold) return;
+    current.moved = true;
+    const delta = Math.round(distance / dayWidth);
+    current.delta = delta;
+    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta }));
+  };
+  const up = () => {
+    const current = gesture.current;
+    gesture.current = null;
+    if (!current?.moved) return;
+    dragged.current = true;
+    window.setTimeout(() => (dragged.current = false));
+    setDrag(null);
+    if (!current.cancelled) onCommit(issue, dragBar(bar, current.mode, current.delta));
+  };
+  const cancel = () => {
+    gesture.current = null;
+    setDrag(null);
+  };
+
+  const open = !shown.hasStart || !shown.hasEnd;
+  const left = (shown.start - rangeStart) * dayWidth;
+  const width = Math.max((shown.end - shown.start + 1) * dayWidth, 6);
+  // Short bars keep their whole body for moving: the handles sit outside them.
+  const outside = width < 28;
+  const handle = (edge: "start" | "end") => (
+    <span
+      data-edge={edge}
+      className={cn(
+        "absolute inset-y-0 w-2 cursor-ew-resize",
+        edge === "start" ? (outside ? "right-full" : "left-0") : outside ? "left-full" : "right-0",
+        // A grip line appears with the pointer.
+        "after:absolute after:inset-y-1 after:w-0.5 after:rounded-full after:bg-[var(--bar)] after:opacity-0 group-hover/bar:after:opacity-70",
+        edge === "start" ? (outside ? "after:right-0.5" : "after:left-[3px]") : outside ? "after:left-0.5" : "after:right-[3px]",
+      )}
+    />
+  );
+  const label = barLabel(shown);
+  return (
+    <button
+      type="button"
+      aria-label={`${issue.key} ${issue.title}, ${label}`}
+      title={dragging ? undefined : editable ? `${label}\nDrag to move, drag an edge to resize, Delete to clear` : label}
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={cancel}
+      onClick={() => {
+        if (!dragged.current) onOpen(issue.id);
+      }}
+      onKeyDown={(event) => {
+        if (!editable || dragging || (event.key !== "Delete" && event.key !== "Backspace")) return;
+        event.preventDefault();
+        onCommit(issue, null);
+      }}
+      className={cn(
+        "group/bar absolute top-[7px] h-5 touch-none rounded-md outline-offset-1 select-none",
+        open
+          ? "border border-dashed border-[color-mix(in_srgb,var(--bar)_75%,transparent)] bg-[color-mix(in_srgb,var(--bar)_10%,transparent)]"
+          : "bg-[color-mix(in_srgb,var(--bar)_30%,var(--sp-surface))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--bar)_55%,transparent)]",
+        (closed || dimmed) && "opacity-55",
+        saving && "cursor-progress opacity-60",
+        editable && (drag ? (drag.mode === "move" ? "cursor-grabbing" : "cursor-ew-resize") : "cursor-grab"),
+        dragging && "z-[5] shadow-pop",
+        selected && "outline-2 outline-accent",
+      )}
+      style={{ left, width, "--bar": color } as CSSProperties}
+    >
+      {overdue && !open && <span aria-hidden="true" className="absolute inset-y-0 right-0 w-[3px] rounded-r-md bg-bad" />}
+      {editable && shown.hasEnd && handle("start")}
+      {editable && shown.hasStart && handle("end")}
+      {dragging && (
+        <span className="pointer-events-none absolute top-full left-0 z-[5] mt-1 rounded-sm bg-ink px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap text-surface tabular-nums">
+          {label}
+        </span>
+      )}
+    </button>
+  );
+}
