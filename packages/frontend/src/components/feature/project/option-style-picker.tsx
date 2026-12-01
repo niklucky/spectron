@@ -208,7 +208,9 @@ function HexField({ value, placeholder, onApply }: { value: string | null; place
   const field = useFieldDraft(value ?? "");
   const valid = hex.test(field.draft);
   const apply = () => {
-    if (field.typing() && valid && field.draft.toLowerCase() !== value?.toLowerCase()) {
+    // Applied even when equal to the shown value: re-entering it is a choice
+    // (an edit form sends it over a newer value saved elsewhere).
+    if (field.typing() && valid) {
       onApply(field.draft.toLowerCase());
       field.done(field.draft.toLowerCase());
     } else field.done();
@@ -245,7 +247,7 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
   const trimmed = field.draft.trim();
   const valid = isEmojiIcon(trimmed);
   const apply = () => {
-    if (field.typing() && valid && trimmed !== value) {
+    if (field.typing() && valid) {
       onApply(trimmed);
       // A preset shows in the grid, not here, so the field goes back to empty.
       field.done(emojis.includes(trimmed) ? "" : trimmed);
