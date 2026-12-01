@@ -189,6 +189,10 @@ function Workspace({
           await trpc.issues.saveOption.mutate(input);
           await workspace.refresh();
         },
+        reorder: async (kind: "state" | "priority" | "type" | "tag", ids: string[]) => {
+          await trpc.issues.reorderOptions.mutate({ projectId: settingsId!, kind, ids });
+          await workspace.refresh();
+        },
         remove: async (kind: "state" | "priority" | "type" | "tag", id: string) => {
           await trpc.issues.deleteOption.mutate({
             projectId: settingsId!,
@@ -304,7 +308,7 @@ function Workspace({
         let tag = await find();
         if (!tag) {
           try {
-            const created = await trpc.issues.saveOption.mutate({ projectId, kind: "tag", name, position: 0, color: "#6478b8" });
+            const created = await trpc.issues.saveOption.mutate({ projectId, kind: "tag", name, color: "#6478b8" });
             await workspace.refresh();
             return created.id;
           } catch (error) {

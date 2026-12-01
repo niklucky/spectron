@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   issueTriggers,
   type IssueOptionInput,
+  type IssueOptionKind,
   type IssuePriority,
   type IssueState,
   type IssueSettings,
@@ -9,8 +10,11 @@ import {
 import { Button, IconButton } from "../../ui/button";
 import { Input, Select } from "../../ui/input";
 import { Pill, type Tone } from "../../ui/pill";
-import { StatusDot } from "../../ui/status";
+import { OptionMark } from "../../ui/option";
 import { SettingsSection } from "../../ui/settings";
+import { SortAnnouncer, SortHandle, useSortable } from "../../ui/sortable";
+import { Table, TableEmpty, TableHead, Td, Th, Tr } from "../../ui/table";
+import { OptionStylePicker, type OptionStyle } from "./option-style-picker";
 
 const triggerTones: Record<string, Tone> = {
   opened: "neutral", in_progress: "warn", blocked: "bad", cancelled: "neutral", finished: "ok",
@@ -19,11 +23,31 @@ const triggerLabel = (trigger: string) => {
   const label = trigger.replaceAll("_", " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
 };
+const titles: Record<IssueOptionKind, string> = {
+  state: "Issue states", priority: "Issue priorities", type: "Issue types", tag: "Tags",
+};
+const plurals: Record<IssueOptionKind, string> = {
+  state: "states", priority: "priorities", type: "types", tag: "tags",
+};
+const descriptions: Record<IssueOptionKind, string> = {
+  state: "Drag to reorder. Each state maps to a workflow type; new issues start in the default state.",
+  priority: "Drag to reorder; issue menus follow this order. Click the bars to choose urgency and color.",
+  type: "Drag to reorder; issue menus follow this order. Click the icon to choose an icon or emoji and a color.",
+  tag: "Drag to reorder; issue menus follow this order. Click the dot to choose a color.",
+};
+const markColumn: Record<IssueOptionKind, string> = {
+  state: "Color", priority: "Urgency", type: "Icon", tag: "Color",
+};
+const hasIcon = (kind: IssueOptionKind) => kind === "priority" || kind === "type";
+
+type Row = IssuePriority & Partial<Pick<IssueState, "trigger" | "isDefault">>;
 
 export type IssueSettingsActions = {
   load: () => Promise<IssueSettings>;
   save: (input: IssueOptionInput) => Promise<void>;
-  remove: (kind: "state" | "priority" | "type" | "tag", id: string) => Promise<void>;
+  /** Puts the options of `kind` in the order of `ids`. */
+  reorder: (kind: IssueOptionKind, ids: string[]) => Promise<void>;
+  remove: (kind: IssueOptionKind, id: string) => Promise<void>;
 };
 export function ProjectIssueSettings({
   projectId,
@@ -34,7 +58,7 @@ export function ProjectIssueSettings({
 }: {
   projectId: string;
   owner: boolean;
-  kind: "state" | "priority" | "type" | "tag";
+  kind: IssueOptionKind;
   actions: IssueSettingsActions;
   onBusyChange: (busy: boolean) => void;
 }) {
@@ -42,23 +66,26 @@ export function ProjectIssueSettings({
     states: [],
     priorities: [],
   });
-  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
+  // Appearance picks save in the order they were made.
+  const styleQueue = useRef(Promise.resolve());
+  const nameId = useId();
   useEffect(() => {
     onBusyChange(busy);
   }, [busy, onBusyChange]);
   useEffect(() => {
     let active = true;
-    setLoading(true);
     actions
       .load()
       .then((result) => {
         if (active) {
           setSettings(result);
           setError("");
+          setLoaded(true);
         }
       })
       .catch((cause) => {
@@ -66,17 +93,33 @@ export function ProjectIssueSettings({
           setError(
             cause instanceof Error ? cause.message : "Could not load settings.",
           );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
   }, [actions, reload]);
-  const rows: (IssuePriority &
-    Partial<Pick<IssueState, "trigger" | "isDefault">>)[] =
-    kind === "state" ? settings.states : kind === "type" ? settings.issueTypes ?? [] : kind === "tag" ? settings.tags ?? [] : settings.priorities;
+  const listOf = (from: IssueSettings): Row[] =>
+    kind === "state" ? from.states : kind === "type" ? from.issueTypes ?? [] : kind === "tag" ? from.tags ?? [] : from.priorities;
+  const rows = listOf(settings);
+  const visibleRows = rows.filter((row) => !row.deletedAt);
+  const sortable = useSortable({
+    items: visibleRows,
+    getId: (row) => row.id,
+    getLabel: (row) => row.name,
+    disabled: !owner,
+    onReorder: async (ids) => {
+      setError("");
+      try {
+        await actions.reorder(kind, ids);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Could not save the new order.");
+        throw cause;
+      } finally {
+        setReload((n) => n + 1);
+      }
+    },
+  });
+
   async function run(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -93,23 +136,43 @@ export function ProjectIssueSettings({
       setBusy(false);
     }
   }
-  const visibleRows = rows.filter((row) => !row.deletedAt);
+
+  function saveStyle(row: Row, style: OptionStyle) {
+    const patch = { color: style.color, ...(hasIcon(kind) ? { icon: style.icon } : {}) };
+    // Shown at once; the reload after saving confirms it.
+    setSettings((current) => {
+      const list = listOf(current).map((item) => (item.id === row.id ? { ...item, ...patch } : item));
+      return kind === "state" ? { ...current, states: list as IssueState[] }
+        : kind === "type" ? { ...current, issueTypes: list }
+        : kind === "tag" ? { ...current, tags: list }
+        : { ...current, priorities: list };
+    });
+    setError("");
+    styleQueue.current = styleQueue.current
+      .then(() =>
+        actions.save({
+          projectId, kind, id: row.id, name: row.name, ...patch,
+          ...(kind === "state" ? { trigger: row.trigger, isDefault: row.isDefault } : {}),
+        }),
+      )
+      .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not save settings."))
+      .finally(() => setReload((n) => n + 1));
+  }
+
+  const columns = 2 + (kind === "state" ? 1 : 0) + (owner ? 2 : 0);
   return (
     <SettingsSection
-      title={kind === "state" ? "Issue states" : kind === "type" ? "Issue types" : kind === "tag" ? "Tags" : "Issue priorities"}
-      description={kind === "state"
-        ? "Map each state to a workflow type. New issues start in the default state."
-        : "Lower positions appear first in issue menus."}
+      title={titles[kind]}
+      description={owner ? descriptions[kind] : undefined}
       actions={owner && (
         <Button
           size="sm"
           variant="secondary"
           icon="plus"
-          disabled={busy || loading || !!draft}
+          disabled={busy || !loaded || !!draft}
           onClick={() => setDraft({
-            projectId, kind, name: "",
-            position: Math.max(-1, ...rows.map((r) => r.position)) + 1,
-            color: null,
+            projectId, kind, name: "", color: null,
+            ...(hasIcon(kind) ? { icon: null } : {}),
             ...(kind === "state" ? { trigger: "opened", isDefault: false } : {}),
           })}
         >
@@ -117,62 +180,77 @@ export function ProjectIssueSettings({
         </Button>
       )}
     >
-      {loading ? (
+      {!loaded && !error ? (
         <p className="text-sm text-ink-2" role="status">Loading…</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg hairline">
-          <table className="w-full border-collapse text-left text-sm" aria-label={kind === "state" ? "Issue states" : kind === "type" ? "Issue types" : kind === "tag" ? "Tags" : "Issue priorities"}>
-            <thead className="bg-surface-2 text-xs text-ink-2">
-              <tr>
-                <th scope="col" className="px-4 py-2.5 font-medium">Name</th>
-                {kind === "state" && <th scope="col" className="px-4 py-2.5 font-medium">Workflow type</th>}
-                <th scope="col" className="w-20 px-4 py-2.5 text-right font-medium">Position</th>
-                {owner && <th scope="col" className="w-20 px-3 py-2.5"><span className="sr-only">Actions</span></th>}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRows.map((row) => (
-                <tr key={row.id} className="hairline-t hover:bg-surface-2">
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      {kind === "state" ? <StatusDot trigger={row.trigger ?? "opened"} color={row.color} />
-                        : row.color && <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: row.color }} />}
-                      <span className="font-medium text-ink break-words">{row.name}</span>
-                      {row.isDefault && <Pill tone="accent">Default</Pill>}
+        <Table label={titles[kind]}>
+          <TableHead>
+            {owner && <Th hidden kind="control">Order</Th>}
+            <Th hidden kind="control">{markColumn[kind]}</Th>
+            <Th className="pl-1!">Name</Th>
+            {kind === "state" && <Th>Workflow type</Th>}
+            {owner && <Th hidden kind="control">Actions</Th>}
+          </TableHead>
+          <tbody>
+            {sortable.items.map((row) => (
+              <Tr key={row.id} data-sortable-row {...sortable.rowProps(row.id)}>
+                {owner && (
+                  <Td kind="control">
+                    <SortHandle {...sortable.handleProps(row.id)} />
+                  </Td>
+                )}
+                <Td kind="control">
+                  {owner ? (
+                    <OptionStylePicker
+                      kind={kind}
+                      name={row.name}
+                      trigger={row.trigger}
+                      value={{ color: row.color, icon: row.icon ?? null }}
+                      onChange={(style) => saveStyle(row, style)}
+                    />
+                  ) : (
+                    <span className="inline-grid size-7 place-items-center">
+                      <OptionMark kind={kind} option={row} size={kind === "state" || kind === "tag" ? 16 : 15} />
+                    </span>
+                  )}
+                </Td>
+                <Td className="pl-1!">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-ink break-words">{row.name}</span>
+                    {row.isDefault && <Pill tone="accent">Default</Pill>}
+                  </div>
+                </Td>
+                {kind === "state" && (
+                  <Td>
+                    <Pill tone={triggerTones[row.trigger ?? "opened"] ?? "neutral"}>{triggerLabel(row.trigger ?? "opened")}</Pill>
+                  </Td>
+                )}
+                {owner && (
+                  <Td kind="control">
+                    <div className="flex justify-end gap-1">
+                      <IconButton icon="edit" label={`Edit ${row.name}`} disabled={busy}
+                        onClick={() => setDraft({
+                          projectId, kind, id: row.id, name: row.name, color: row.color,
+                          ...(hasIcon(kind) ? { icon: row.icon ?? null } : {}),
+                          ...(row.trigger !== undefined ? { trigger: row.trigger, isDefault: row.isDefault } : {}),
+                        })}
+                      />
+                      <IconButton icon="trash" label={`Delete ${row.name}`}
+                        title={row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
+                        className="hover:not-disabled:text-bad"
+                        disabled={busy || !!row.isDefault}
+                        onClick={() => void run(() => actions.remove(kind, row.id))}
+                      />
                     </div>
-                  </td>
-                  {kind === "state" && (
-                    <td className="px-4 py-3">
-                      <Pill tone={triggerTones[row.trigger ?? "opened"] ?? "neutral"}>{triggerLabel(row.trigger ?? "opened")}</Pill>
-                    </td>
-                  )}
-                  <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{row.position}</td>
-                  {owner && (
-                    <td className="px-3 py-2">
-                      <div className="flex justify-end gap-1">
-                        <IconButton icon="edit" label={`Edit ${row.name}`} disabled={busy}
-                          onClick={() => setDraft({
-                            projectId, kind, id: row.id, name: row.name,
-                            position: row.position, color: row.color,
-                            ...(row.trigger !== undefined ? { trigger: row.trigger, isDefault: row.isDefault } : {}),
-                          })}
-                        />
-                        <IconButton icon="trash" label={`Delete ${row.name}`}
-                          title={row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
-                          className="hover:not-disabled:text-bad"
-                          disabled={busy || !!row.isDefault}
-                          onClick={() => void run(() => actions.remove(kind, row.id))}
-                        />
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-              {!visibleRows.length && <tr><td colSpan={(kind === "state" ? 3 : 2) + (owner ? 1 : 0)} className="px-4 py-6 text-center text-ink-2">No {kind === "priority" ? "priorities" : `${kind}s`} yet.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+                  </Td>
+                )}
+              </Tr>
+            ))}
+            {!visibleRows.length && <TableEmpty columns={columns}>No {plurals[kind]} yet.</TableEmpty>}
+          </tbody>
+        </Table>
       )}
+      <SortAnnouncer message={sortable.announcement} />
       {draft && (
         <form
           className="rounded-lg bg-surface-2 p-4 hairline"
@@ -183,41 +261,25 @@ export function ProjectIssueSettings({
         >
           <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
             <h4 className="text-sm font-semibold text-ink">{draft.id ? "Edit" : "Add"} {kind}</h4>
-            <label className="flex flex-col gap-1.5 text-sm text-ink-2">
-              Name
-              <Input
-                autoFocus
-                required
-                maxLength={80}
-                value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              />
-            </label>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-sm text-ink-2">
-                Position
+            <div className="flex flex-col gap-1.5 text-sm text-ink-2">
+              <label htmlFor={nameId}>Name</label>
+              <div className="flex items-center gap-1.5">
+                <OptionStylePicker
+                  kind={kind}
+                  name={draft.name}
+                  trigger={draft.trigger}
+                  value={{ color: draft.color, icon: draft.icon ?? null }}
+                  onChange={(style) => setDraft({ ...draft, color: style.color, ...(hasIcon(kind) ? { icon: style.icon } : {}) })}
+                />
                 <Input
-                  type="number"
-                  min={0}
-                  max={10000}
+                  id={nameId}
+                  autoFocus
                   required
-                  value={draft.position}
-                  onChange={(e) =>
-                    setDraft({ ...draft, position: Number(e.target.value) })
-                  }
+                  maxLength={80}
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
-              </label>
-              <label className="flex flex-col gap-1.5 text-sm text-ink-2">
-                Color (optional)
-                <Input
-                  placeholder="#5588aa"
-                  pattern="#[0-9a-fA-F]{6}"
-                  value={draft.color ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, color: e.target.value || null })
-                  }
-                />
-              </label>
+              </div>
             </div>
             {kind === "state" && (
               <>

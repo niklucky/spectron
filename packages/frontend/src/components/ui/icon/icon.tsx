@@ -86,6 +86,15 @@ const paths = {
   trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6",
   refresh: "M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6",
   "arrow-right": "M5 12h14 M13 6l6 6-6 6",
+  bookmark: "M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z",
+  zap: "M13 2 3 14h9l-1 8 10-12h-9z",
+  wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z",
+  flask: "M10 2v7.5a2 2 0 0 1-.2.9l-5.1 10.1a1 1 0 0 0 .9 1.5h12.8a1 1 0 0 0 .9-1.5l-5.1-10.1a2 2 0 0 1-.2-.9V2 M8.5 2h7 M7 16h10",
+  flag: "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z M4 22v-7",
+  layers: "M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5",
+  question: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3 M12 17h.01",
+  /** Drag handle: six dots, drawn as filled circles. */
+  grip: "",
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -125,6 +134,12 @@ export function Icon({
             stroke="none"
           />
         ))
+      ) : name === "grip" ? (
+        [9, 15].flatMap((cx) =>
+          [6, 12, 18].map((cy) => (
+            <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1.5" fill="currentColor" stroke="none" />
+          )),
+        )
       ) : name === "play" ? (
         <path d={paths.play} fill="currentColor" stroke="none" />
       ) : name === "stop" ? (

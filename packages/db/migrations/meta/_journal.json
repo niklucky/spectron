@@ -302,6 +302,13 @@
       "when": 1796056427012,
       "tag": "0042_board_done_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796078338107,
+      "tag": "0043_option_icons",
+      "breakpoints": true
     }
   ]
 }

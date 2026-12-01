@@ -340,7 +340,7 @@ export function createPublicApiService(db: Database, appURL: string) {
     const states = await exec.select().from(issueState).where(eq(issueState.projectId, projectId)).orderBy(asc(issueState.position));
     const priorities = await exec.select().from(issuePriority).where(eq(issuePriority.projectId, projectId)).orderBy(asc(issuePriority.position));
     const types = await exec.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(asc(issueType.position));
-    const tags = await exec.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.name));
+    const tags = await exec.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.position), asc(tag.name));
     const fields = await exec
       .select()
       .from(projectField)

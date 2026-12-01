@@ -1,11 +1,11 @@
 import { recordLinkChange, visibleLinkHistory } from "./link-history";
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, linkHistoryText } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, isOptionIcon, linkHistoryText, type IssueOptionKind } from "@spectron/shared";
 import { enqueueExport, removedLinkHash } from "./integrations/export-events";
 import {
   historyChanges as changes,
   normalizeHistoryChanges,
 } from "./history-changes";
-import { and, asc, desc, eq, isNull, inArray, getTableColumns, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, inArray, getTableColumns, max, or, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
   filePreviewKind,
@@ -720,7 +720,7 @@ export function createIssueService(db: Database) {
           .from(schema.projectIntegration).where(eq(schema.projectIntegration.projectId, projectId));
         return {
           issueTypes: (await tx.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(asc(issueType.position))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
-          tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.name))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
+          tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.position), asc(tag.name))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
           jiraConnected: !!integration,
           trackerConnected: !!tracker,
           jiraBaseUrl: integration?.baseUrl ?? null,
@@ -1065,10 +1065,22 @@ export function createIssueService(db: Database) {
           : [];
         if (input.id && (!before || before.deletedAt))
           throw new IssueInputError("Option not found or deleted.");
+        if (!isOptionIcon(input.kind, input.icon))
+          throw new IssueInputError(`This icon does not suit a ${input.kind}.`);
+        let position = input.position ?? before?.position;
+        if (position === undefined) {
+          const [last] = await tx
+            .select({ position: max(table.position) })
+            .from(table)
+            .where(eq(table.projectId, input.projectId));
+          position = last?.position == null ? 0 : last.position + 1;
+        }
         const common = {
           name: input.name.trim(),
-          position: input.position,
+          position,
           color: input.color,
+          // An icon left out keeps the current one.
+          icon: input.icon === undefined ? (before?.icon ?? null) : input.icon,
         };
         let result;
         if (input.kind === "state") {
@@ -1142,6 +1154,40 @@ export function createIssueService(db: Database) {
           changes: changes(before ?? {}, result!),
         });
         return { id: result!.id, position: result!.position };
+      });
+    },
+    /** Puts options in the order of `ids`; options left out keep their order after them. */
+    async reorderOptions(
+      userId: string,
+      input: { projectId: string; kind: IssueOptionKind; ids: string[] },
+    ) {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true, true);
+        const table = input.kind === "state" ? issueState : input.kind === "type" ? issueType : input.kind === "tag" ? tag : issuePriority;
+        const rows = await tx
+          .select({ id: table.id, position: table.position, deletedAt: table.deletedAt })
+          .from(table)
+          .where(eq(table.projectId, input.projectId))
+          .orderBy(asc(table.position), asc(table.name), asc(table.id))
+          .for("update");
+        const live = rows.filter((row) => !row.deletedAt);
+        const known = new Set(live.map((row) => row.id));
+        if (new Set(input.ids).size !== input.ids.length || input.ids.some((id) => !known.has(id)))
+          throw new IssueInputError("Some options were changed or deleted. Reload and try again.");
+        const listed = new Set(input.ids);
+        const order = [...input.ids, ...live.filter((row) => !listed.has(row.id)).map((row) => row.id)];
+        const before = new Map(live.map((row) => [row.id, row.position]));
+        for (const [position, id] of order.entries()) {
+          if (before.get(id) === position) continue;
+          await tx.update(table).set({ position, updatedAt: new Date() }).where(eq(table.id, id));
+          await tx.insert(projectHistory).values({
+            projectId: input.projectId,
+            actorUserId: userId,
+            entityType: input.kind,
+            entityId: id,
+            changes: { position: { before: before.get(id) ?? null, after: position } },
+          });
+        }
       });
     },
     async deleteOption(
