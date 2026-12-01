@@ -10,6 +10,12 @@ import { Spinner } from "../../ui/status";
 import { TaskItem, taskActivityTime } from "./task-item";
 import type { Project, TaskListItem } from "./types";
 import { CustomSnoozeDialog, type SnoozeActions } from "./snooze";
+import {
+  initialTaskListPaging,
+  nextTaskListPaging,
+  showMoreTaskListPaging,
+  taskListPageSize,
+} from "./task-list-paging";
 
 type TaskListProps = {
   loading?: boolean;
@@ -79,8 +85,6 @@ function SnoozedRows({ tasks, renderTask, workspaceClock }: SnoozedSectionProps)
   return tasks.map((item) => renderTask(item, now));
 }
 
-/** Rows rendered per step; the list grows as its end scrolls into view. */
-export const taskListPageSize = 50;
 const formatCount = new Intl.NumberFormat();
 
 type ListProgressProps = {
@@ -207,21 +211,14 @@ export function TaskList({
   // Start over from the first page whenever the list is narrowed or swapped.
   // Flow spans projects: opening an issue moves `project` without changing the list.
   const listKey = JSON.stringify([isFlow, isFlow ? "" : project, query, filter]);
-  const [paging, setPaging] = useState({ key: listKey, limit: taskListPageSize, revealedId: "" });
-  const sameList = paging.key === listKey;
-  // An issue opened by a link further down shows its row once, when it first
-  // appears in the list. One that stays open while the list changes doesn't undo the reset.
+  const [paging, setPaging] = useState(() => initialTaskListPaging(listKey));
   const selectedIndex = activeTasks.findIndex((item) => item.id === selectedId);
-  const reveal = selectedIndex >= 0 && selectedId !== paging.revealedId;
-  const revealed = reveal ? Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize : 0;
-  const limit = Math.max(sameList ? paging.limit : taskListPageSize, revealed);
-  // The mark belongs to the open issue: closing it lets a reopen reveal the row again.
-  const revealedId = selectedIndex >= 0 || paging.revealedId === selectedId ? selectedId : "";
-  // Store resets and revealed pages, so the window only grows until the list changes.
-  if (!sameList || paging.limit !== limit || paging.revealedId !== revealedId)
-    setPaging({ key: listKey, limit, revealedId });
-  const shownTasks = activeTasks.slice(0, limit);
-  const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize, revealedId });
+  const page = nextTaskListPaging(paging, listKey, selectedId, selectedIndex);
+  // Settles in one extra render: the next call returns the stored state itself.
+  if (page !== paging) setPaging(page);
+  const shownTasks = activeTasks.slice(0, page.limit);
+  // A late call from a previous list's footer must not page this one.
+  const showMore = () => setPaging((current) => current.key === listKey ? showMoreTaskListPaging(current) : current);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [snoozedOpen, setSnoozedOpen] = useState(false);
   let lastGroup = "";
