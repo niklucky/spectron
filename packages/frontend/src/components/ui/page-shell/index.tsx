@@ -5,7 +5,7 @@ import { Icon, type IconName } from "../icon";
 /**
  * Base anatomy of a full-width page (everything right of the sidebar):
  *
- *   PageHeader   one quiet 44px row: breadcrumbs · tabs · actions
+ *   PageHeader   a 44px row for breadcrumbs and actions, with tabs below when space is tight
  *   PageToolbar  optional row for filters, display options, counts
  *   PageBody     the scrolling content, or a nested split layout
  *
@@ -25,7 +25,7 @@ export function PageShell({
     <main
       aria-label={label}
       className={cn(
-        "page-shell flex min-h-0 min-w-0 flex-col bg-surface [grid-column:2/-1]",
+        "page-shell @container/page flex min-h-0 min-w-0 flex-col bg-surface [grid-column:2/-1]",
         className,
       )}
     >
@@ -93,7 +93,7 @@ export function PageHeader({
   leading,
 }: {
   breadcrumbs: Crumb[];
-  /** Section tabs, rendered after the breadcrumbs. */
+  /** Section tabs, rendered after the breadcrumbs or in a second row. */
   tabs?: ReactNode;
   /** Right-aligned controls: search, view options, primary action. */
   actions?: ReactNode;
@@ -101,11 +101,18 @@ export function PageHeader({
   leading?: ReactNode;
 }) {
   return (
-    <header className="flex h-11 shrink-0 items-center gap-2 px-3 hairline-b">
-      {leading}
-      <Breadcrumbs items={breadcrumbs} />
-      {tabs && <div className="ml-2 hidden min-w-0 items-center md:flex">{tabs}</div>}
-      {actions && <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
+    <header className="shrink-0">
+      <div className="flex h-11 items-center gap-2 px-3 hairline-b">
+        {leading}
+        <Breadcrumbs items={breadcrumbs} />
+        {tabs && <div className="ml-2 hidden shrink-0 items-center @min-[1024px]/page:flex">{tabs}</div>}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
+      </div>
+      {tabs && (
+        <div className="overflow-x-auto px-2 py-1.5 hairline-b @min-[1024px]/page:hidden">
+          {tabs}
+        </div>
+      )}
     </header>
   );
 }
@@ -141,7 +148,7 @@ export function PageTabs<T extends string>({
             aria-current={active ? "page" : undefined}
             onClick={() => onChange(tab.value)}
             className={cn(
-              "flex h-7 items-center gap-1.5 rounded-md px-2 text-sm whitespace-nowrap transition-colors",
+              "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm whitespace-nowrap transition-colors",
               active
                 ? "bg-surface-3 font-medium text-ink"
                 : tab.soon

@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import { ProjectMark } from "./project-mark";
 import { EmptyState, PageBody, PageHeader, PageShell, PageTabs, WidgetSlot, type PageTab } from "../../ui/page-shell";
-import { Icon } from "../../ui/icon";
-import { cn } from "../../ui/cn";
 import type { Project } from "../task/types";
 
 export const projectSections = ["board", "issues", "settings", "overview", "wiki", "gantt"] as const;
@@ -56,23 +54,6 @@ export function ProjectPage({
         tabs={<PageTabs label="Project sections" value={section} tabs={projectTabs} onChange={onSectionChange} />}
         actions={actions}
       />
-      <nav aria-label="Project sections" className="flex gap-0.5 overflow-x-auto px-2 py-1.5 hairline-b md:hidden">
-        {projectTabs.map((tab) => (
-          <button
-            key={tab.value}
-            type="button"
-            aria-current={tab.value === section ? "page" : undefined}
-            onClick={() => onSectionChange(tab.value)}
-            className={cn(
-              "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm",
-              tab.value === section ? "bg-surface-3 font-medium text-ink" : tab.soon ? "text-ink-3" : "text-ink-2",
-            )}
-          >
-            <Icon name={tab.icon!} size={14} />
-            {tab.label}
-          </button>
-        ))}
-      </nav>
       {children ?? <ProjectSectionBody section={section} project={project} />}
     </PageShell>
   );
