@@ -17,6 +17,7 @@ import {
   parentIds,
   sameBar,
   scaleSpecs,
+  settleDrag,
   startDrag,
   type GanttIssue,
 } from "../../../packages/frontend/src/components/feature/gantt/gantt-model";
@@ -140,25 +141,37 @@ test("a drag is the days between the press and the pointer, scrolling included",
 
 test("a chart laid out again under a held bar does not drag it", () => {
   const lane = { laneLeft: 300, rangeStart: 1000, dayWidth: 36 };
+  const px = (days: number) => Math.round(days * 36 * 1e6) / 1e6;
+
   // The range grows a week to the left and the scroll makes up for it: the same day stays under the pointer.
   const grown = startDrag(500, lane);
   dragDays(grown, lane, 536);
   const kept = { laneLeft: 300 - 7 * 36, rangeStart: 993, dayWidth: 36 };
-  assert.equal(Math.round(dragDays(grown, kept)), 1);
+  assert.equal(px(settleDrag(grown, kept)), 0);
   assert.equal(Math.round(dragDays(grown, kept, 572)), 2);
 
   // The range loses its first week and the scroll, already at the start, cannot make up for it:
-  // every day jumps a week on screen. A 5px move afterwards is still 5px.
+  // every day jumps a week on screen. That is reported, and is not a drag.
   const shrunk = startDrag(500, lane);
   const clamped = { laneLeft: 300, rangeStart: 1007, dayWidth: 36 };
-  assert.equal(Math.round(dragDays(shrunk, clamped, 505)), 0);
-  assert.ok(Math.abs(dragDays(shrunk, clamped, 505) * 36 - 5) < 1e-9);
-  assert.equal(Math.round(dragDays(shrunk, clamped, 536)), 1);
+  assert.equal(px(settleDrag(shrunk, clamped)), 7 * 36);
+  assert.equal(px(dragDays(shrunk, clamped)), 0, "held still: nothing dragged");
+  assert.equal(px(dragDays(shrunk, clamped, 505)), 5);
 
-  // A change of step mid-drag keeps the days dragged so far and counts on in the new step.
+  // The range loses days at its far end and the scroll is clamped back 108px: the lanes move right under the pointer.
+  const tail = startDrag(500, lane);
+  dragDays(tail, lane, 536);
+  const pulled = { ...lane, laneLeft: 300 + 108 };
+  assert.equal(px(settleDrag(tail, pulled)), -108);
+  assert.equal(Math.round(dragDays(tail, pulled)), 1, "the day dragged before stays, no more");
+  // A real scroll after that counts in full.
+  assert.equal(Math.round(dragDays(tail, { ...pulled, laneLeft: pulled.laneLeft - 7 * 36 })), 8);
+
+  // A change of step keeps the days dragged so far and counts on in the new step.
   const zoomed = startDrag(500, lane);
   dragDays(zoomed, lane, 572);
   const month = { laneLeft: 120, rangeStart: 1000, dayWidth: 10 };
+  settleDrag(zoomed, month);
   assert.equal(Math.round(dragDays(zoomed, month)), 2);
   assert.equal(Math.round(dragDays(zoomed, month, 602)), 5);
 });

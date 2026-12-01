@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { IssueSettings, IssueState, IssueSummary } from "@spectron/shared";
 import { Button, IconButton } from "../../ui/button";
@@ -39,6 +40,7 @@ import {
   parentIds,
   sameBar,
   scaleSpecs,
+  settleDrag,
   startDrag,
   type DragTrack,
   type GanttBar,
@@ -53,8 +55,12 @@ const headerHeight = 52;
 /** Rows and pixels rendered beyond the visible part, and the step in which that part is tracked. */
 const rowStep = 8;
 const columnStep = 320;
+/** Width a row keeps for its expand control, status dot and title, however deep it is. */
+const titleRoom = 100;
 /** Lanes narrower than this beside the open issue count as covered. */
 const minLanes = 48;
+/** A held bar that a new layout moves this many pixels under the pointer is let go. */
+const jumpThreshold = 2;
 /** A press that travels less than this is a click, not a drag. */
 const dragThreshold = 4;
 
@@ -334,6 +340,22 @@ export function IssueGantt({
 
   // Next to the open issue a chart may have its issue column left and no lanes at all.
   const lanesCovered = !!peek && view.width - view.pane - Math.min(peekWidth, view.width) < minLanes;
+  useEffect(() => {
+    // A bar that was focused before its lane was covered hands focus to its row, which is still in sight.
+    const active = document.activeElement;
+    if (lanesCovered && active?.matches("[data-gantt-bar]") && scroller.current?.contains(active))
+      active.closest("[data-gantt-row]")?.querySelector<HTMLElement>("[data-gantt-title]")?.focus();
+  }, [lanesCovered]);
+
+  // The bars being dragged (one, or one per finger). Whenever the chart is
+  // laid out differently (its range, step or width, the open issue), each
+  // checks that the days still sit where they did under its pointer. Declared
+  // after the scroll anchor above, so it runs once the scroll position is final.
+  const held = useRef(new Set<() => void>());
+  const covered = !!peek;
+  useLayoutEffect(() => {
+    for (const settle of held.current) settle();
+  }, [range.start, range.end, dayWidth, view.width, view.pane, covered]);
 
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
   // Collapsing a parent hides rows, not issues: the count is what the filters left.
@@ -488,6 +510,7 @@ export function IssueGantt({
                     dayWidth={dayWidth}
                     today={today}
                     barsTabbable={!lanesCovered}
+                    held={held}
                     onOpen={openIssue}
                     onToggle={toggle}
                     onCommit={commit}
@@ -521,12 +544,13 @@ type RowProps = {
   today: number;
   /** False while the open issue leaves no lane in sight: a bar nobody can see is not a Tab stop. */
   barsTabbable: boolean;
+  held: RefObject<Set<() => void>>;
   onOpen: (id: string) => void;
   onToggle: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 };
 
-const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, barsTabbable, onOpen, onToggle, onCommit }: RowProps) {
+const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, barsTabbable, held, onOpen, onToggle, onCommit }: RowProps) {
   const { issue, depth, span } = row;
   const bar = saving ? override : barOf(issue);
   const editable = !issue.deletedAt && !saving;
@@ -545,7 +569,8 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
           "sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-center gap-1 border-r border-line-soft pr-2",
           selected ? "bg-surface-3" : "bg-surface group-hover/row:bg-surface-2",
         )}
-        style={{ paddingLeft: 6 + depth * 14 }}
+        // Deep rows stop indenting where the column would have no room left for the title.
+        style={{ paddingLeft: `min(${6 + depth * 14}px, calc(var(--gantt-pane) - ${titleRoom}px))` }}
       >
         {row.hasChildren ? (
           <button
@@ -612,6 +637,7 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
             rangeStart={rangeStart}
             dayWidth={dayWidth}
             tabbable={barsTabbable}
+            held={held}
             onOpen={onOpen}
             onCommit={onCommit}
           />
@@ -634,6 +660,7 @@ function Bar({
   rangeStart,
   dayWidth,
   tabbable,
+  held,
   onOpen,
   onCommit,
 }: {
@@ -649,6 +676,7 @@ function Bar({
   rangeStart: number;
   dayWidth: number;
   tabbable: boolean;
+  held: RefObject<Set<() => void>>;
   onOpen: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 }) {
@@ -706,6 +734,21 @@ function Bar({
     current.delta = delta;
     setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
   };
+  // The chart was laid out again under the held bar. If that moved the days
+  // under the pointer (a live update changed the range and the scroll could
+  // not make up for it), the drag is let go: nothing is saved, and the bar
+  // returns as it does on Escape. A layout that keeps the days in place
+  // changes nothing. Like `sample`, it reads only refs, so the one registered
+  // at the press stays good for the whole drag.
+  const settle = () => {
+    const current = gesture.current;
+    const lane = button.current?.parentElement;
+    if (!current || current.cancelled || !lane) return;
+    const shift = settleDrag(current.track, { laneLeft: lane.getBoundingClientRect().left, ...scale.current });
+    if (Math.abs(shift * scale.current.dayWidth) < jumpThreshold) return;
+    current.cancelled = true;
+    setDrag(null);
+  };
   useEffect(() => () => gesture.current?.stop(), []);
   const down = (event: PointerEvent<HTMLButtonElement>) => {
     // One pointer at a time: a second finger must not take over a drag in progress.
@@ -716,11 +759,15 @@ function Bar({
     // Scroll events don't bubble; they are caught on the way down.
     const scrolled = () => sample();
     window.addEventListener("scroll", scrolled, true);
+    held.current.add(settle);
     gesture.current = {
       pointerId: event.pointerId,
       mode: edge === "start" || edge === "end" ? edge : "move",
       track: startDrag(event.clientX, { laneLeft: lane.getBoundingClientRect().left, ...scale.current }),
-      stop: () => window.removeEventListener("scroll", scrolled, true),
+      stop: () => {
+        window.removeEventListener("scroll", scrolled, true);
+        held.current.delete(settle);
+      },
       moved: false,
       delta: 0,
       cancelled: false,
@@ -787,7 +834,8 @@ function Bar({
         if (!dragged.current) onOpen(issue.id);
       }}
       onKeyDown={(event) => {
-        if (!editable || dragging || (event.key !== "Delete" && event.key !== "Backspace")) return;
+        // A bar out of the tab order is one nobody can see: it takes no keys.
+        if (!editable || !tabbable || dragging || (event.key !== "Delete" && event.key !== "Backspace")) return;
         event.preventDefault();
         // The bar is about to go: focus moves to the issue's row first, so the keyboard keeps its place.
         event.currentTarget.closest("[data-gantt-row]")?.querySelector<HTMLElement>("[data-gantt-title]")?.focus();
