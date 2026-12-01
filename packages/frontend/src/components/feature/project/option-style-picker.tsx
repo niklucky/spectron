@@ -178,18 +178,26 @@ const fieldClass = "h-7 min-w-0 flex-1 rounded-md bg-surface px-2 text-sm text-i
 function useFieldDraft(value: string) {
   const [draft, setDraft] = useState(value);
   const [edited, setEdited] = useState(false);
+  // Read in the effect without re-running it when typing starts.
+  const typing = useRef(false);
   useEffect(() => {
-    setDraft(value);
-    setEdited(false);
+    // Text the user is still typing survives a new value (say, a rollback).
+    if (!typing.current) setDraft(value);
   }, [value]);
   return {
     draft,
     edited,
     edit: (next: string) => {
+      typing.current = true;
       setDraft(next);
       setEdited(true);
     },
-    done: () => setEdited(false),
+    /** Applied (pass what was applied) or abandoned: show that value. */
+    done: (applied?: string) => {
+      typing.current = false;
+      setEdited(false);
+      setDraft(applied ?? value);
+    },
   };
 }
 
@@ -198,8 +206,10 @@ function HexField({ value, placeholder, onApply }: { value: string | null; place
   const field = useFieldDraft(value ?? "");
   const valid = hex.test(field.draft);
   const apply = () => {
-    if (field.edited && valid && field.draft.toLowerCase() !== value?.toLowerCase()) onApply(field.draft.toLowerCase());
-    field.done();
+    if (field.edited && valid && field.draft.toLowerCase() !== value?.toLowerCase()) {
+      onApply(field.draft.toLowerCase());
+      field.done(field.draft.toLowerCase());
+    } else field.done();
   };
   return (
     <label className="flex items-center gap-2 px-0.5 text-xs text-ink-2">
@@ -231,8 +241,10 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
   const trimmed = field.draft.trim();
   const valid = isEmojiIcon(trimmed);
   const apply = () => {
-    if (field.edited && valid && trimmed !== value) onApply(trimmed);
-    field.done();
+    if (field.edited && valid && trimmed !== value) {
+      onApply(trimmed);
+      field.done(trimmed);
+    } else field.done();
   };
   return (
     <label className="flex items-center gap-2 px-0.5 text-xs text-ink-2">

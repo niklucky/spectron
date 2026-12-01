@@ -112,6 +112,8 @@ export function ProjectIssueSettings({
   // A failed save stays on screen after the reload that follows it.
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  // Earlier writes are still landing, so the shown order may be out of date.
+  const [settling, setSettling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
@@ -161,22 +163,28 @@ export function ProjectIssueSettings({
     if (seq < loads.current.shown) return null;
     loads.current.shown = seq;
     setSettings(withPendingStyles(result));
-    if (writes.failure) {
-      setError(writes.failure);
-      writes.failure = "";
-    }
+    setLoadError("");
     return { stale: writes.revision !== revision };
+  }
+  /** Shows a write error that its own tab was gone to show. Call only while mounted. */
+  function showOrphanedFailure() {
+    const writes = writesOf(projectId);
+    if (!writes.failure) return;
+    setError(writes.failure);
+    writes.failure = "";
   }
   useEffect(() => {
     let active = true;
     load()
       .then((shown) => {
         if (!active || !shown) return;
-        setLoadError("");
         setLoaded(true);
+        showOrphanedFailure();
         // Writes still queued (from another tab, or this one before a tab
-        // switch) or finished during the read show up once saved.
+        // switch) or finished during the read show up once saved. Until
+        // then the order on screen may be old, so moves wait.
         const { queue } = writesOf(projectId);
+        setSettling(!!queue || shown.stale);
         if (queue)
           void queue.then(() => {
             if (active) setReload((n) => n + 1);
@@ -184,10 +192,11 @@ export function ProjectIssueSettings({
         else if (shown.stale) setReload((n) => n + 1);
       })
       .catch((cause) => {
-        if (active)
-          setLoadError(
-            cause instanceof Error ? cause.message : "Could not load settings.",
-          );
+        if (!active) return;
+        setSettling(false);
+        setLoadError(
+          cause instanceof Error ? cause.message : "Could not load settings.",
+        );
       });
     return () => {
       active = false;
@@ -200,6 +209,7 @@ export function ProjectIssueSettings({
     getId: (row) => row.id,
     getLabel: (row) => row.name,
     disabled: !owner,
+    waiting: settling,
     // Resolves once the list shows the saved order.
     onMove: async ({ id, beforeId }) => {
       setError("");
@@ -207,6 +217,7 @@ export function ProjectIssueSettings({
         // Queued with every other write, so moves land in the order made.
         await queued(() => actions.move({ projectId, kind, id, beforeId }));
         await load();
+        if (mounted.current) showOrphanedFailure();
       } catch (cause) {
         reportWriteError(cause, "Could not save the new order.");
         setReload((n) => n + 1);

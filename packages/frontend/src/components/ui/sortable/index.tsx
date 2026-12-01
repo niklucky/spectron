@@ -42,6 +42,7 @@ export function useSortable<T>({
   getLabel,
   onMove,
   disabled = false,
+  waiting = false,
 }: {
   items: readonly T[];
   getId: (item: T) => string;
@@ -49,6 +50,8 @@ export function useSortable<T>({
   getLabel: (item: T) => string;
   onMove: (move: SortMove) => void | Promise<void>;
   disabled?: boolean | undefined;
+  /** Handles stay visible but wait, e.g. while the shown order may be stale. */
+  waiting?: boolean | undefined;
 }) {
   const ids = items.map(getId);
   const key = ids.join("\n");
@@ -96,7 +99,7 @@ export function useSortable<T>({
   }
 
   function moveTo(id: string, index: number) {
-    if (busy.current) return;
+    if (busy.current || waiting) return;
     const from = current.indexOf(id);
     if (from < 0) return;
     const to = Math.max(0, Math.min(index, current.length - 1));
@@ -108,7 +111,7 @@ export function useSortable<T>({
   }
 
   const enabled = !disabled && items.length > 1;
-  const ready = enabled && !saving;
+  const ready = enabled && !saving && !waiting;
 
   return {
     /** Items in the order to render. */
