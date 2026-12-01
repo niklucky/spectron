@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type {
   AIConnectionInput,
   AIConnectionSummary,
@@ -88,12 +88,14 @@ export function AISettingsPage({
   projects,
   ownerId,
   tokenActions,
+  headerLeading,
   onClose,
 }: {
   actions: AISettingsActions;
   projects: ProjectSummary[];
   ownerId: string;
   tokenActions?: ApiTokenActions | undefined;
+  headerLeading?: ReactNode;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState("agents");
@@ -155,9 +157,12 @@ export function AISettingsPage({
   return (
     <main className="ai-settings-page">
       <header>
-        <Button variant="ghost" onClick={onClose}>
-          ← Back to workspace
-        </Button>
+        <div className="flex items-center gap-2">
+          {headerLeading}
+          <Button variant="ghost" onClick={onClose}>
+            ← Back to workspace
+          </Button>
+        </div>
         <h1>AI connections & agents</h1>
         <p>Create helpers for your work and share them with your projects.</p>
       </header>

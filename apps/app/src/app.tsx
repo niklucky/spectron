@@ -227,6 +227,21 @@ function Workspace({
   const task = workspace.task;
   const live = useFlowEvents(workspace.refreshSnapshot, projectState.refresh);
   const [commandOpen, setCommandOpen] = useState(false);
+  const sidebarToggle = useMemo(() => ({
+    id: "act:sidebar",
+    label: workspace.collapsed ? "Expand sidebar" : "Collapse sidebar",
+    icon: "sidebar" as const,
+    onSelect: () => workspace.setCollapsed((value) => !value),
+  }), [workspace.collapsed, workspace.setCollapsed]);
+  const sidebarControl = workspace.canToggleSidebar && (
+    <IconButton
+      icon={sidebarToggle.icon}
+      label={sidebarToggle.label}
+      onClick={sidebarToggle.onSelect}
+      aria-controls="workspace-sidebar"
+      aria-expanded={!workspace.collapsed}
+    />
+  );
   useHotkey("Mod+K", () => setCommandOpen((open) => !open), { ignoreInputs: false });
   const commandGroups = useMemo<CommandGroup[]>(() => {
     const go = (section: ProjectSection) => () => {
@@ -273,7 +288,7 @@ function Workspace({
         label: "Actions",
         items: [
           { id: "act:new", label: "New issue", icon: "plus" as const, keywords: "create task", onSelect: () => { if (!integrationBusy) { setAISettings(false); workspace.startNewIssue(); } } },
-          { id: "act:sidebar", label: workspace.collapsed ? "Expand sidebar" : "Collapse sidebar", icon: "sidebar" as const, onSelect: () => workspace.setCollapsed((value) => !value) },
+          ...(workspace.canToggleSidebar ? [sidebarToggle] : []),
           { id: "act:light", label: "Theme: light", icon: "sun" as const, keywords: "appearance", onSelect: () => workspace.setTheme("light") },
           { id: "act:dark", label: "Theme: dark", icon: "moon" as const, keywords: "appearance", onSelect: () => workspace.setTheme("dark") },
           { id: "act:system", label: "Theme: system", icon: "globe" as const, keywords: "appearance", onSelect: () => workspace.setTheme("system") },
@@ -302,7 +317,7 @@ function Workspace({
         limit: 6,
       },
     ];
-  }, [projects, project, workspace, integrationBusy]);
+  }, [projects, project, workspace, integrationBusy, sidebarToggle]);
   const commandTrigger = <CommandTrigger onClick={() => setCommandOpen(true)} />;
   const issueActions = useMemo(
     () => ({
@@ -593,6 +608,7 @@ function Workspace({
         projects={projects}
         isFlow={workspace.isFlow}
         embedded={embedded}
+        headerLeading={embedded ? undefined : sidebarControl}
         tasks={workspace.tasks}
         selectedId={workspace.selectedId}
         query={workspace.query}
@@ -651,7 +667,6 @@ function Workspace({
         project={workspace.project}
         projects={projects}
         isFlow={workspace.isFlow}
-        onToggleCollapse={() => workspace.setCollapsed((value) => !value)}
         isOverview={workspace.view === "overview"}
         onSelectProject={(id) => { if (!integrationBusy) { setAISettings(false); workspace.selectProject(id); } }}
         onSelectFlow={() => { if (!integrationBusy) { setAISettings(false); workspace.selectFlow(); } }}
@@ -692,9 +707,10 @@ function Workspace({
         }
       />
       {aiSettings ? (
-        <AISettingsPage actions={aiActions} tokenActions={apiTokenActions} projects={projects} ownerId={user.id} onClose={() => setAISettings(false)} />
+        <AISettingsPage actions={aiActions} tokenActions={apiTokenActions} projects={projects} ownerId={user.id} headerLeading={sidebarControl} onClose={() => setAISettings(false)} />
       ) : projectState.loading || !projects.length ? (
         <ProjectEmptyState
+          headerLeading={sidebarControl}
           hasArchived={projectState.projects.some(
             (item) => item.state === "archived",
           )}
@@ -704,9 +720,10 @@ function Workspace({
           onCreate={projectState.openCreate}
         />
       ) : workspace.view === "overview" ? (
-        <OverviewPage actions={commandTrigger} />
+        <OverviewPage actions={commandTrigger} headerLeading={sidebarControl} />
       ) : workspace.view === "project" && project ? (
         <ProjectPage
+          headerLeading={sidebarControl}
           project={project}
           section={workspace.section}
           onSectionChange={(section) => { if (!integrationBusy) workspace.selectSection(section); }}

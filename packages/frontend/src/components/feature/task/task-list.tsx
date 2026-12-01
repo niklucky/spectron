@@ -19,6 +19,7 @@ type TaskListProps = {
   isFlow: boolean;
   /** Inside a project page: the page header carries the title and actions. */
   embedded?: boolean | undefined;
+  headerLeading?: ReactNode;
   tasks: TaskListItem[];
   selectedId: string;
   query: string;
@@ -99,6 +100,7 @@ export function TaskList({
   projects,
   isFlow,
   embedded = false,
+  headerLeading,
   tasks,
   selectedId,
   query,
@@ -153,6 +155,7 @@ export function TaskList({
       aria-label={isFlow ? "Flow tasks" : `${projectName} tasks`}
     >
       {!embedded && <header className="flex items-center gap-2 px-3.5 pt-3.5 pb-2 pl-4">
+        {headerLeading}
         <h1 className="flex min-w-0 flex-1 items-center gap-2 text-base font-semibold tracking-[-0.015em]">
           {!isFlow && current && <ProjectMark project={current} size="md" />}
           <span className="truncate">{isFlow ? "Flow" : projectName}</span>

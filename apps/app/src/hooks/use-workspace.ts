@@ -75,6 +75,16 @@ function withReadReceipt(issue: IssueSummary, seenThrough: string | null | undef
 
 export function useWorkspace(projects: Project[], userId: string) {
   const [collapsed, setCollapsed] = useState(false);
+  const [compactSidebar, setCompactSidebar] = useState(
+    () => window.matchMedia("(max-width: 1180px)").matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1180px)");
+    const update = () => setCompactSidebar(media.matches);
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, []);
   const [route, setRoute] = useState(() => readRoute(projects));
   const [mobileChat, setMobileChat] = useState(() => !!route.id);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
@@ -400,8 +410,9 @@ export function useWorkspace(projects: Project[], userId: string) {
     setModal(null);
   };
   return {
-    collapsed,
+    collapsed: compactSidebar || collapsed,
     setCollapsed,
+    canToggleSidebar: !compactSidebar,
     mobileChat,
     setMobileChat,
     project: route.project,
