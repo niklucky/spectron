@@ -439,7 +439,11 @@ export function IssueGantt({
               if (peek && !(event.target as Element).closest("button, a, input, [data-gantt-lane='empty']")) onClosePeek?.();
             }}
           >
-            <div className="flex min-h-full flex-col" style={{ width: `calc(var(--gantt-pane) + ${width}px + ${peek ? peekSpace : "0px"})` }}>
+            <div
+              className="flex min-h-full flex-col"
+              // --gantt-cover: how much of the right side the open issue covers.
+              style={{ width: `calc(var(--gantt-pane) + ${width}px + var(--gantt-cover))`, "--gantt-cover": peek ? peekSpace : "0px" } as CSSProperties}
+            >
               <div className="sticky top-0 z-20 flex shrink-0 bg-surface hairline-b" style={{ height: headerHeight }}>
                 <div ref={corner} className="sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-end border-r border-line-soft bg-surface px-2 pb-1">
                   {parents.length > 0 && (
@@ -697,6 +701,11 @@ function Bar({
   const dragged = useRef(false);
   const shown = drag ? dragBar(drag.origin, drag.mode, drag.delta) : bar;
   const dragging = !!drag;
+  /** The days of the preview React has put on screen, or null when there is none. */
+  const previewed = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    previewed.current = drag ? drag.delta : null;
+  }, [drag]);
   // The bar returns to where it was and nothing will be saved. The button may
   // still be held: its release then ends the gesture without a click. It reads
   // only refs, so the one handed out at the press stays good for the whole hold.
@@ -706,19 +715,6 @@ function Bar({
     cancelHold(current.hold);
     setDrag(null);
   };
-  useEffect(() => {
-    if (!dragging) return;
-    // Escape puts the bar back. Taken on the way down, before it can close the open issue.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      letGo();
-    };
-    window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dragging]);
   useEffect(() => () => gesture.current?.stop(), []);
 
   const down = (event: PointerEvent<HTMLButtonElement>) => {
@@ -727,7 +723,7 @@ function Bar({
     const edge = (event.target as Element).closest("[data-edge]")?.getAttribute("data-edge");
     const self = event.currentTarget;
     const lane = self.parentElement!;
-    const left = lane.getBoundingClientRect().left;
+    const pressed = lane.getBoundingClientRect();
     self.setPointerCapture(event.pointerId);
     // The chart, or anything it sits in, scrolling: the bar is no longer where the
     // pointer took it. Scroll events don't bubble; they are caught on the way down.
@@ -735,15 +731,31 @@ function Bar({
       if (scroll.target instanceof Node && scroll.target.contains(self)) letGo();
     };
     window.addEventListener("scroll", scrolled, true);
+    // Escape puts a dragged bar back. Listened for from the press, so it cannot come too
+    // early, and taken on the way down, before it can close the open issue. A press that
+    // has not become a drag leaves the key alone.
+    const escape = (key: KeyboardEvent) => {
+      const current = gesture.current;
+      if (key.key !== "Escape" || !current?.hold.moved || current.hold.cancelled) return;
+      key.preventDefault();
+      key.stopPropagation();
+      letGo();
+    };
+    window.addEventListener("keydown", escape, true);
     held.current.add(letGo);
     gesture.current = {
       pointerId: event.pointerId,
       mode: edge === "start" || edge === "end" ? edge : "move",
       hold: startHold(event.clientX, dayWidth),
       // The last word, whatever moved the chart and whether or not anything above noticed.
-      displaced: () => Math.abs(lane.getBoundingClientRect().left - left) > 0.5,
+      // Up and down count too: rows collapsed or removed above carry the bar away from the pointer.
+      displaced: () => {
+        const now = lane.getBoundingClientRect();
+        return Math.abs(now.left - pressed.left) > 0.5 || Math.abs(now.top - pressed.top) > 0.5;
+      },
       stop: () => {
         window.removeEventListener("scroll", scrolled, true);
+        window.removeEventListener("keydown", escape, true);
         held.current.delete(letGo);
       },
       issue,
@@ -768,8 +780,9 @@ function Bar({
     dragged.current = true;
     window.setTimeout(() => (dragged.current = false));
     setDrag(null);
-    // What is saved is the last preview, never a position worked out at the release.
-    const delta = dropHold(current.hold);
+    // What is saved is the preview on screen: not a position worked out at the release,
+    // and not a move that came so close to the release that it was never drawn.
+    const delta = dropHold(current.hold, previewed.current);
     if (delta !== null) onCommit(current.issue, dragBar(current.bar, current.mode, delta));
   };
   // The pointer was taken away (a system gesture, the capture lost): nothing is saved.
@@ -800,6 +813,20 @@ function Bar({
   );
   const label = barLabel(shown);
   return (
+    <>
+    {dragging && (
+      // The dates being set, under the bar. It stays in the exposed lanes when the bar is dragged
+      // behind the issue column or the open issue, so what a release will save is always in sight.
+      // The spacer puts it at the bar; a margin would stop it from sticking on the right.
+      <div aria-hidden="true" className="pointer-events-none flex h-0">
+        <div className="shrink-0" style={{ width: left }} />
+        <div data-gantt-drag-label className="sticky right-[calc(var(--gantt-cover,0px)+8px)] left-[calc(var(--gantt-pane)+8px)] z-[7] h-0 w-max shrink-0">
+          <span className="relative top-[29px] inline-block rounded-sm bg-ink px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap text-surface tabular-nums">
+            {label}
+          </span>
+        </div>
+      </div>
+    )}
     <button
       type="button"
       tabIndex={tabbable ? undefined : -1}
@@ -838,11 +865,7 @@ function Bar({
       {overdue && !open && <span aria-hidden="true" className="absolute inset-y-0 right-0 w-[3px] rounded-r-md bg-bad" />}
       {editable && shown.hasEnd && handle("start")}
       {editable && shown.hasStart && handle("end")}
-      {dragging && (
-        <span className="pointer-events-none absolute top-full left-0 z-[5] mt-1 rounded-sm bg-ink px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap text-surface tabular-nums">
-          {label}
-        </span>
-      )}
     </button>
+    </>
   );
 }

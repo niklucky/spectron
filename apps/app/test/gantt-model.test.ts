@@ -131,14 +131,14 @@ test("a drag is pointer travel at the step the chart had at the press", () => {
   // Week step: 36px a day.
   const hold = startHold(500, 36);
   assert.equal(moveHold(hold, 503), null, "3px is still a click");
-  assert.equal(dropHold(hold), null);
+  assert.equal(dropHold(hold, null), null);
   assert.equal(moveHold(hold, 517), 0, "past the threshold it is a drag, even of no days");
   assert.equal(moveHold(hold, 519), 1);
   assert.equal(moveHold(hold, 500 - 7 * 36), -7);
-  assert.equal(dropHold(hold), -7);
+  assert.equal(dropHold(hold, -7), -7);
   // Once a drag, coming back to the start is a drag of no days, not a click.
   assert.equal(moveHold(hold, 501), 0);
-  assert.equal(dropHold(hold), 0);
+  assert.equal(dropHold(hold, 0), 0);
 
   // Year step: 1.5px a day. A day is the nearest to the travel.
   const year = startHold(1000, 1.5);
@@ -151,17 +151,29 @@ test("a bar that was let go saves nothing, whatever the pointer does next", () =
   const dragged = startHold(500, 36);
   moveHold(dragged, 536);
   cancelHold(dragged);
-  assert.equal(dropHold(dragged), null);
+  assert.equal(dropHold(dragged, 1), null);
   assert.equal(moveHold(dragged, 800), null, "no preview after that");
-  assert.equal(dropHold(dragged), null);
+  assert.equal(dropHold(dragged, 1), null);
   assert.equal(dragged.moved, true, "its release is still not a click");
 
   // Pressed and held still when the chart moved: the release is an ordinary click.
   const still = startHold(500, 36);
   cancelHold(still);
   assert.equal(moveHold(still, 600), null);
-  assert.equal(dropHold(still), null);
+  assert.equal(dropHold(still, null), null);
   assert.equal(still.moved, false);
+});
+
+test("a release saves the preview on screen, not a move that was never drawn", () => {
+  const hold = startHold(500, 10);
+  assert.equal(moveHold(hold, 510), 1);
+  // The pointer goes on to +3 days and is released before that preview is drawn.
+  assert.equal(moveHold(hold, 530), 3);
+  assert.equal(dropHold(hold, 1), 1);
+  // A drag released before any preview was drawn saves nothing.
+  const quick = startHold(500, 10);
+  moveHold(quick, 530);
+  assert.equal(dropHold(quick, null), null);
 });
 
 test("clearing a bar clears both dates", () => {

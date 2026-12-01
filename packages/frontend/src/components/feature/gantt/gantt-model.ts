@@ -74,7 +74,7 @@ export function dragBar(bar: GanttBar, mode: GanttDragMode, delta: number): Gant
  * re-lays it (a scroll, a live update that changes the range, a new step, the
  * window or the open issue changing its width) lets the bar go: the caller
  * calls `cancelHold`, the bar returns and nothing is saved. What is saved is
- * always the last preview.
+ * always the preview on screen at the release.
  */
 export type Hold = { x: number; dayWidth: number; moved: boolean; delta: number; cancelled: boolean };
 /** A press that travels less than this many pixels is a click, not a drag. */
@@ -96,8 +96,12 @@ export function cancelHold(hold: Hold) {
   hold.cancelled = true;
 }
 
-/** The release: the days to move the bar by (the last preview), or null when there is nothing to save. */
-export const dropHold = (hold: Hold): number | null => (hold.moved && !hold.cancelled ? hold.delta : null);
+/**
+ * The release: the days to move the bar by, or null when there is nothing to
+ * save. `previewed` is the preview on screen (null when none has been drawn):
+ * that is what is saved, even if the pointer moved on just before the release.
+ */
+export const dropHold = (hold: Hold, previewed: number | null): number | null => (hold.moved && !hold.cancelled ? previewed : null);
 
 export const sameBar = (a: GanttBar | null, b: GanttBar | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.hasStart === b.hasStart && a.hasEnd === b.hasEnd);
