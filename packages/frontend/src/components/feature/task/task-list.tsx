@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
@@ -206,6 +206,11 @@ export function TaskList({
   const shownTasks = activeTasks.slice(0, limit);
   const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize });
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  // A new list starts at its top. Layout effects run before the footer's observer
+  // looks, so an old offset can't pull in the next page unasked.
+  useLayoutEffect(() => {
+    if (scroller) scroller.scrollTop = 0;
+  }, [scroller, listKey]);
   let lastGroup = "";
   return (
     <section
