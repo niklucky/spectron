@@ -64,6 +64,43 @@ export function dragBar(bar: GanttBar, mode: GanttDragMode, delta: number): Gant
   return { ...bar, end, hasEnd: bar.hasEnd || end !== bar.end };
 }
 
+/** Where a lane is on screen and what it shows: its left edge in client pixels, the day at that edge, pixels per day. */
+export type LaneLayout = { laneLeft: number; rangeStart: number; dayWidth: number };
+/** A held bar: where the pointer last was, the day under it at the press, and how far it has been dragged. */
+export type DragTrack = { x: number; day: number; days: number; rangeStart: number; dayWidth: number };
+
+const dayAtX = (x: number, layout: LaneLayout) => layout.rangeStart + (x - layout.laneLeft) / layout.dayWidth;
+
+export const startDrag = (x: number, layout: LaneLayout): DragTrack => ({
+  x,
+  day: dayAtX(x, layout),
+  days: 0,
+  rangeStart: layout.rangeStart,
+  dayWidth: layout.dayWidth,
+});
+
+/**
+ * How many days (with a fraction) a held bar has been dragged, updating
+ * `track`. `x` is the pointer's new position; leave it out when only the chart
+ * moved (a scroll).
+ *
+ * The drag is the day under the pointer now minus the day under it at the
+ * press, so scrolling the chart under a still pointer drags the bar too. When
+ * the chart is laid out again under the held bar (a live update moved its
+ * range, or the step changed) the day under the pointer may change on its own:
+ * that is not the user's movement, and the drag carries on from where it was.
+ */
+export function dragDays(track: DragTrack, layout: LaneLayout, x = track.x): number {
+  if (track.rangeStart !== layout.rangeStart || track.dayWidth !== layout.dayWidth) {
+    track.day = dayAtX(track.x, layout) - track.days;
+    track.rangeStart = layout.rangeStart;
+    track.dayWidth = layout.dayWidth;
+  }
+  track.x = x;
+  track.days = dayAtX(x, layout) - track.day;
+  return track.days;
+}
+
 export const sameBar = (a: GanttBar | null, b: GanttBar | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.hasStart === b.hasStart && a.hasEnd === b.hasEnd);
 

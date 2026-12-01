@@ -9,7 +9,6 @@ import {
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
-  type SetStateAction,
 } from "react";
 import type { IssueSettings, IssueState, IssueSummary } from "@spectron/shared";
 import { Button, IconButton } from "../../ui/button";
@@ -28,6 +27,7 @@ import {
   barOf,
   dayToDate,
   dragBar,
+  dragDays,
   ganttHeader,
   ganttRange,
   ganttRows,
@@ -39,6 +39,8 @@ import {
   parentIds,
   sameBar,
   scaleSpecs,
+  startDrag,
+  type DragTrack,
   type GanttBar,
   type GanttDates,
   type GanttDragMode,
@@ -51,6 +53,8 @@ const headerHeight = 52;
 /** Rows and pixels rendered beyond the visible part, and the step in which that part is tracked. */
 const rowStep = 8;
 const columnStep = 320;
+/** Lanes narrower than this beside the open issue count as covered. */
+const minLanes = 48;
 /** A press that travels less than this is a click, not a drag. */
 const dragThreshold = 4;
 
@@ -153,19 +157,15 @@ export function IssueGantt({
   const today = todayProp ?? clock;
 
   // Every search starts with every parent open, so a collapsed parent never hides a result.
-  // Rows collapsed while searching last until the query changes; the saved ones return when it is cleared.
-  const [searchCollapsed, setSearchCollapsed] = useState<{ query: string; ids: ReadonlySet<string> }>(() => ({ query, ids: new Set() }));
+  // Rows collapsed while searching last until the query changes in any way; the saved ones return when it is cleared.
+  const [searchFolded, setSearchFolded] = useState<ReadonlySet<string>>(noRows);
+  const [foldedFor, setFoldedFor] = useState(query);
+  if (foldedFor !== query) {
+    setFoldedFor(query);
+    setSearchFolded(noRows);
+  }
   const searching = !!query;
-  const searchFolded = searchCollapsed.query === query ? searchCollapsed.ids : noRows;
-  const setSearchFolded = useCallback(
-    (update: SetStateAction<ReadonlySet<string>>) =>
-      setSearchCollapsed((previous) => {
-        const ids = previous.query === query ? previous.ids : noRows;
-        return { query, ids: typeof update === "function" ? update(ids) : update };
-      }),
-    [query],
-  );
-  const folded = searching ? searchFolded : collapsed;
+  const folded = searching ? (foldedFor === query ? searchFolded : noRows) : collapsed;
   const setFolded = searching ? setSearchFolded : setCollapsed;
   const rows = useMemo(() => ganttRows(tasks, issues, folded), [tasks, issues, folded]);
   const parents = useMemo(() => parentIds(rows), [rows]);
@@ -332,6 +332,9 @@ export function IssueGantt({
     else if (box.right > right) element.scrollLeft += Math.min(box.right - right, box.left - left);
   };
 
+  // Next to the open issue a chart may have its issue column left and no lanes at all.
+  const lanesCovered = !!peek && view.width - view.pane - Math.min(peekWidth, view.width) < minLanes;
+
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
   // Collapsing a parent hides rows, not issues: the count is what the filters left.
   const shown = tasks.length;
@@ -484,6 +487,7 @@ export function IssueGantt({
                     rangeStart={range.start}
                     dayWidth={dayWidth}
                     today={today}
+                    barsTabbable={!lanesCovered}
                     onOpen={openIssue}
                     onToggle={toggle}
                     onCommit={commit}
@@ -515,12 +519,14 @@ type RowProps = {
   rangeStart: number;
   dayWidth: number;
   today: number;
+  /** False while the open issue leaves no lane in sight: a bar nobody can see is not a Tab stop. */
+  barsTabbable: boolean;
   onOpen: (id: string) => void;
   onToggle: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 };
 
-const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, onOpen, onToggle, onCommit }: RowProps) {
+const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, barsTabbable, onOpen, onToggle, onCommit }: RowProps) {
   const { issue, depth, span } = row;
   const bar = saving ? override : barOf(issue);
   const editable = !issue.deletedAt && !saving;
@@ -605,6 +611,7 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
             overdue={!closed && bar.hasEnd && bar.end < today}
             rangeStart={rangeStart}
             dayWidth={dayWidth}
+            tabbable={barsTabbable}
             onOpen={onOpen}
             onCommit={onCommit}
           />
@@ -626,6 +633,7 @@ function Bar({
   overdue,
   rangeStart,
   dayWidth,
+  tabbable,
   onOpen,
   onCommit,
 }: {
@@ -640,6 +648,7 @@ function Bar({
   overdue: boolean;
   rangeStart: number;
   dayWidth: number;
+  tabbable: boolean;
   onOpen: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 }) {
@@ -651,8 +660,9 @@ function Bar({
   const gesture = useRef<{
     pointerId: number;
     mode: GanttDragMode;
-    /** The day, with its fraction, that was under the pointer at the press. */
-    day: number;
+    track: DragTrack;
+    /** Stops listening for the chart scrolling under the held bar. */
+    stop: () => void;
     moved: boolean;
     delta: number;
     cancelled: boolean;
@@ -678,20 +688,39 @@ function Bar({
     return () => window.removeEventListener("keydown", cancel, true);
   }, [dragging]);
 
-  // A drag is measured in days under the pointer, not in pixels travelled: the
-  // chart can scroll, grow to the left or change step under a held bar (a live
-  // update to another issue does that) without moving the bar.
-  const dayUnder = (event: PointerEvent<HTMLButtonElement>) =>
-    rangeStart + (event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left) / dayWidth;
+  // A drag is measured in days under the pointer, not in pixels travelled
+  // (see `dragDays`). It is read again whenever the pointer moves, the chart
+  // scrolls under it, and at the release, always against the lane as it is
+  // then: these run from listeners that outlive a render, so they read refs.
+  const button = useRef<HTMLButtonElement>(null);
+  const scale = useRef({ rangeStart, dayWidth });
+  scale.current = { rangeStart, dayWidth };
+  const sample = (x?: number) => {
+    const current = gesture.current;
+    const lane = button.current?.parentElement;
+    if (!current || current.cancelled || !lane) return;
+    const days = dragDays(current.track, { laneLeft: lane.getBoundingClientRect().left, ...scale.current }, x);
+    if (!current.moved && Math.abs(days * scale.current.dayWidth) < dragThreshold) return;
+    current.moved = true;
+    const delta = Math.round(days);
+    current.delta = delta;
+    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
+  };
+  useEffect(() => () => gesture.current?.stop(), []);
   const down = (event: PointerEvent<HTMLButtonElement>) => {
     // One pointer at a time: a second finger must not take over a drag in progress.
     if (!editable || event.button !== 0 || gesture.current) return;
     const edge = (event.target as Element).closest("[data-edge]")?.getAttribute("data-edge");
+    const lane = event.currentTarget.parentElement!;
     event.currentTarget.setPointerCapture(event.pointerId);
+    // Scroll events don't bubble; they are caught on the way down.
+    const scrolled = () => sample();
+    window.addEventListener("scroll", scrolled, true);
     gesture.current = {
       pointerId: event.pointerId,
       mode: edge === "start" || edge === "end" ? edge : "move",
-      day: dayUnder(event),
+      track: startDrag(event.clientX, { laneLeft: lane.getBoundingClientRect().left, ...scale.current }),
+      stop: () => window.removeEventListener("scroll", scrolled, true),
       moved: false,
       delta: 0,
       cancelled: false,
@@ -700,18 +729,14 @@ function Bar({
     };
   };
   const move = (event: PointerEvent<HTMLButtonElement>) => {
-    const current = gesture.current;
-    if (!current || current.cancelled || event.pointerId !== current.pointerId) return;
-    const days = dayUnder(event) - current.day;
-    if (!current.moved && Math.abs(days * dayWidth) < dragThreshold) return;
-    current.moved = true;
-    const delta = Math.round(days);
-    current.delta = delta;
-    setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
+    if (event.pointerId === gesture.current?.pointerId) sample(event.clientX);
   };
   const up = (event: PointerEvent<HTMLButtonElement>) => {
     const current = gesture.current;
     if (!current || event.pointerId !== current.pointerId) return;
+    // The drop is where the pointer is now, whatever happened since it last moved.
+    sample(event.clientX);
+    current.stop();
     gesture.current = null;
     if (!current.moved) return;
     dragged.current = true;
@@ -721,7 +746,9 @@ function Bar({
   };
   // The pointer was taken away (a system gesture, the capture lost): nothing is saved.
   const cancel = (event: PointerEvent<HTMLButtonElement>) => {
-    if (event.pointerId !== gesture.current?.pointerId) return;
+    const current = gesture.current;
+    if (!current || event.pointerId !== current.pointerId) return;
+    current.stop();
     gesture.current = null;
     setDrag(null);
   };
@@ -746,7 +773,9 @@ function Bar({
   const label = barLabel(shown);
   return (
     <button
+      ref={button}
       type="button"
+      tabIndex={tabbable ? undefined : -1}
       aria-label={`${issue.key} ${issue.title}, ${label}`}
       title={dragging ? undefined : editable ? `${label}\nDrag to move, drag an edge to resize, Delete to clear` : label}
       onPointerDown={down}

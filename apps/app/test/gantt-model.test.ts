@@ -6,6 +6,7 @@ import {
   barOf,
   dayOf,
   dragBar,
+  dragDays,
   formatDayRange,
   ganttHeader,
   ganttRange,
@@ -16,6 +17,7 @@ import {
   parentIds,
   sameBar,
   scaleSpecs,
+  startDrag,
   type GanttIssue,
 } from "../../../packages/frontend/src/components/feature/gantt/gantt-model";
 
@@ -121,6 +123,44 @@ test("the days in view stay put when the step or the range changes", () => {
   assert.equal(keptScroll(1300, 36, -70, 36, 1000), 1370 * 36);
   // The range now starts after the day that was in view: the browser clamps the negative value to the start.
   assert.ok(keptScroll(1300, 36, 1400, 36, 1000) < 0);
+});
+
+test("a drag is the days between the press and the pointer, scrolling included", () => {
+  // Week step: 36px a day. The lane's left edge is at x=300 on screen and shows day 1000.
+  const lane = { laneLeft: 300, rangeStart: 1000, dayWidth: 36 };
+  const track = startDrag(500, lane);
+  assert.ok(Math.abs(dragDays(track, lane, 505) * 36 - 5) < 1e-9, "5px of travel");
+  assert.equal(Math.round(dragDays(track, lane, 536)), 1);
+  // The chart scrolls a week to the left under a still pointer: the bar goes with the pointer.
+  const scrolled = { ...lane, laneLeft: 300 - 7 * 36 };
+  assert.equal(Math.round(dragDays(track, scrolled)), 8);
+  // The release reads the pointer once more.
+  assert.equal(Math.round(dragDays(track, scrolled, 536 - 36)), 7);
+});
+
+test("a chart laid out again under a held bar does not drag it", () => {
+  const lane = { laneLeft: 300, rangeStart: 1000, dayWidth: 36 };
+  // The range grows a week to the left and the scroll makes up for it: the same day stays under the pointer.
+  const grown = startDrag(500, lane);
+  dragDays(grown, lane, 536);
+  const kept = { laneLeft: 300 - 7 * 36, rangeStart: 993, dayWidth: 36 };
+  assert.equal(Math.round(dragDays(grown, kept)), 1);
+  assert.equal(Math.round(dragDays(grown, kept, 572)), 2);
+
+  // The range loses its first week and the scroll, already at the start, cannot make up for it:
+  // every day jumps a week on screen. A 5px move afterwards is still 5px.
+  const shrunk = startDrag(500, lane);
+  const clamped = { laneLeft: 300, rangeStart: 1007, dayWidth: 36 };
+  assert.equal(Math.round(dragDays(shrunk, clamped, 505)), 0);
+  assert.ok(Math.abs(dragDays(shrunk, clamped, 505) * 36 - 5) < 1e-9);
+  assert.equal(Math.round(dragDays(shrunk, clamped, 536)), 1);
+
+  // A change of step mid-drag keeps the days dragged so far and counts on in the new step.
+  const zoomed = startDrag(500, lane);
+  dragDays(zoomed, lane, 572);
+  const month = { laneLeft: 120, rangeStart: 1000, dayWidth: 10 };
+  assert.equal(Math.round(dragDays(zoomed, month)), 2);
+  assert.equal(Math.round(dragDays(zoomed, month, 602)), 5);
 });
 
 test("clearing a bar clears both dates", () => {
