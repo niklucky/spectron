@@ -44,6 +44,13 @@ const hasIcon = (kind: IssueOptionKind) => kind === "priority" || kind === "type
 
 type Row = IssuePriority & Partial<Pick<IssueState, "trigger" | "isDefault">>;
 
+/**
+ * Pending option writes per project. It outlives the settings tab, which
+ * remounts when switching between States, Priorities, Types and Tags, so a
+ * pick made after switching back still saves after the earlier ones.
+ */
+const writeQueues = new Map<string, Promise<void>>();
+
 export type IssueSettingsActions = {
   load: () => Promise<IssueSettings>;
   save: (input: IssueOptionInput) => Promise<void>;
@@ -79,9 +86,8 @@ export function ProjectIssueSettings({
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
   // The edited option's values when the form opened; unchanged ones are not sent.
   const draftOrigin = useRef<Pick<IssueOptionInput, "color" | "icon" | "isDefault">>({});
-  // Appearance picks and form saves write one at a time, in the order they
-  // were made. Until the last pick is saved, picks are laid over every reload.
-  const styleQueue = useRef(Promise.resolve());
+  // Picks and form saves write one at a time through `writeQueues`. Until
+  // this tab's last pick is saved, its picks are laid over every reload.
   const pendingStyles = useRef(new Map<string, Partial<OptionStyle>>());
   const stylesSaving = useRef(0);
   // Only the latest load is shown, whichever answers first.
@@ -168,8 +174,13 @@ export function ProjectIssueSettings({
 
   /** Runs `write` after every earlier pick or form save has finished. */
   function queued(write: () => Promise<void>) {
-    const done = styleQueue.current.then(write);
-    styleQueue.current = done.catch(() => undefined);
+    const done = (writeQueues.get(projectId) ?? Promise.resolve()).then(write);
+    const tail = done.catch(() => undefined);
+    writeQueues.set(projectId, tail);
+    // Forget an idle queue so the map does not grow with every project.
+    void tail.then(() => {
+      if (writeQueues.get(projectId) === tail) writeQueues.delete(projectId);
+    });
     return done;
   }
 
