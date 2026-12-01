@@ -19,6 +19,10 @@ import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
 import { ParentIssuePicker } from "../task/issue-parent";
+import { ReleaseNotesDialog, VersionSlot } from "../releases";
+import { Sidebar } from "../workspace/sidebar";
+import { AccountMenu } from "../account";
+import type { ReleaseNote } from "@spectron/shared";
 import type { IssueSettings, IssueSummary } from "@spectron/shared";
 import {
   DaySeparator,
@@ -143,6 +147,7 @@ const nav: { id: string; label: string }[] = [
   { id: "controls", label: "Controls" },
   { id: "tables", label: "Tables" },
   { id: "parent", label: "Parent issue" },
+  { id: "releases", label: "Release notes" },
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
   { id: "list", label: "Issue list" },
@@ -165,7 +170,12 @@ const project = { name: "Spectron", initial: "S", logo: null };
 
 /* ---------- page ---------- */
 
-export function DesignSystemPage() {
+export function DesignSystemPage({
+  releases,
+}: {
+  /** The app's real notes from releases/, so the preview shows what ships. */
+  releases?: { notes: ReleaseNote[]; resolveImage: (path: string) => string } | undefined;
+} = {}) {
   const { theme, setTheme, palette, setPalette } = useTheme();
   const [view, setView] = useState<"simple" | "dev">("dev");
   const [seg, setSeg] = useState<"all" | "mine" | "unread">("all");
@@ -294,6 +304,10 @@ export function DesignSystemPage() {
 
         <Section id="parent" title="Parent issue" lead="The Parent property opens a search over the project's issues: recent ones first, then matches by key, title or description. The issue itself and its descendants are left out. Enter or a click saves.">
           <ParentPickerDemo />
+        </Section>
+
+        <Section id="releases" title="Release notes" lead="Written once in releases/<version>.md. After an update the app opens What’s new with the releases this browser has not seen. The running version sits muted at the bottom of the sidebar and opens every release; when a newer build is deployed, the same spot offers a reload.">
+          <ReleaseNotesDemo releases={releases} />
         </Section>
 
         <Section id="icons" title="Icons" lead="Stroke icons at 1.75px, 16px default. Play and stop are filled so they read at small sizes.">
@@ -519,6 +533,95 @@ function ParentPickerDemo() {
       <dd className="text-ink-2">Unassigned</dd>
     </dl>
     <p role="status" className="min-h-4 text-xs text-ink-3">{opened}</p>
+    </div>
+  );
+}
+
+const demoReleases: ReleaseNote[] = [
+  {
+    version: "0.9.0",
+    date: "2026-12-14",
+    title: "Sub-issues and quieter notifications",
+    summary: "",
+    items: [
+      { title: "Break work into sub-issues", body: "Add sub-issues from the issue card. Their progress shows next to the parent in every list." },
+      { title: "Smaller improvements", body: "- Flow groups replies from one thread.\n- Board cards show the assignee." },
+    ],
+  },
+  {
+    version: "0.8.0",
+    date: "2026-12-02",
+    title: "Release notes, faster lists and a parent picker",
+    summary: "",
+    items: [
+      { title: "Choose a parent issue by searching", body: "The Parent field opens a search. Type a key or a word from the title and pick with Enter." },
+    ],
+  },
+];
+
+const sidebarProjects = [
+  { role: "owner" as const, id: "p1", name: "Spectron", key: "SPC", initial: "S", logo: null, url: null },
+  { role: "member" as const, id: "p2", name: "Website", key: "WEB", initial: "W", logo: null, url: null },
+];
+
+function DemoSidebar({ collapsed, update, onOpenNotes }: { collapsed: boolean; update?: string; onOpenNotes: () => void }) {
+  return (
+    <div className={cn("h-[440px] overflow-hidden rounded-xl hairline [&>aside]:h-full", collapsed ? "w-16" : "w-[236px]")}>
+      <Sidebar
+        collapsed={collapsed}
+        project="p1"
+        projects={sidebarProjects}
+        isFlow
+        unreadCount={3}
+        onSelectProject={() => {}}
+        onSelectFlow={() => {}}
+        onCreateProject={() => {}}
+        onOpenOverview={() => {}}
+        footer={<VersionSlot version="0.8.0" update={update} collapsed={collapsed} onOpenNotes={onOpenNotes} onReload={() => {}} />}
+        accountMenu={<AccountMenu name="Nikita" email="nikita@example.com" theme="light" collapsed={collapsed} onThemeChange={() => {}} onAction={() => {}} />}
+      />
+    </div>
+  );
+}
+
+function ReleaseNotesDemo({ releases }: { releases?: { notes: ReleaseNote[]; resolveImage: (path: string) => string } | undefined }) {
+  const notes = releases?.notes.length ? releases.notes : demoReleases;
+  const [dialog, setDialog] = useState<"new" | "all" | null>(null);
+  const label = "text-xs text-ink-3";
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start gap-6">
+        <figure className="m-0 flex flex-col gap-2">
+          <DemoSidebar collapsed={false} onOpenNotes={() => setDialog("all")} />
+          <figcaption className={label}>Current version</figcaption>
+        </figure>
+        <figure className="m-0 flex flex-col gap-2">
+          <DemoSidebar collapsed={false} update="0.9.0" onOpenNotes={() => setDialog("all")} />
+          <figcaption className={label}>Newer version deployed</figcaption>
+        </figure>
+        <figure className="m-0 flex flex-col gap-2">
+          <DemoSidebar collapsed onOpenNotes={() => setDialog("all")} />
+          <figcaption className={label}>Rail</figcaption>
+        </figure>
+        <figure className="m-0 flex flex-col gap-2">
+          <DemoSidebar collapsed update="0.9.0" onOpenNotes={() => setDialog("all")} />
+          <figcaption className={label}>Rail, update</figcaption>
+        </figure>
+      </div>
+      <div className="flex gap-2">
+        <Button variant="secondary" onClick={() => setDialog("new")}>Open What’s new</Button>
+        <Button variant="ghost" onClick={() => setDialog("all")}>Open all release notes</Button>
+      </div>
+      {dialog && (
+        <ReleaseNotesDialog
+          key={dialog}
+          mode={dialog}
+          notes={dialog === "new" ? notes.slice(0, 1) : notes}
+          resolveImage={releases?.resolveImage}
+          onClose={() => setDialog(null)}
+          onShowAll={() => setDialog("all")}
+        />
+      )}
     </div>
   );
 }

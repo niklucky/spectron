@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["tsconfig.base.json"],
+  "globalDependencies": ["tsconfig.base.json", "releases/**"],
   "tasks": {
     "dev": {
       "cache": false,
@@ -20,6 +20,7 @@
     },
     "build": {
       "dependsOn": ["^build", "^typecheck"],
+      "env": ["SPECTRON_VERSION"],
       "outputs": ["dist/**"]
     },
     "typecheck": {

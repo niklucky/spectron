@@ -12,6 +12,8 @@ type SidebarProps = {
   isFlow: boolean;
   isOverview?: boolean | undefined;
   accountMenu: ReactNode;
+  /** Above the account menu: the version, or a new-version notice. */
+  footer?: ReactNode;
   unreadCount?: number | undefined;
   onSelectProject: (project: string) => void;
   onSelectFlow: () => void;
@@ -67,6 +69,7 @@ export function Sidebar({
   isFlow,
   isOverview = false,
   accountMenu,
+  footer,
   unreadCount = 0,
   onSelectProject,
   onSelectFlow,
@@ -175,7 +178,10 @@ export function Sidebar({
           </nav>
         </>
       )}
-      <div className="mt-auto flex flex-col gap-px">{accountMenu}</div>
+      <div className="mt-auto flex flex-col gap-px pt-3">
+        {footer}
+        {accountMenu}
+      </div>
     </aside>
   );
 }

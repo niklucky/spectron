@@ -4,7 +4,8 @@ name: Release
 #
 #   pull request  -> checks
 #   main          -> checks
-#   v1.2.3        -> checks, three images to ghcr.io, deploy to spectron.dev
+#   v1.2.3        -> checks, three images to ghcr.io, deploy to spectron.dev,
+#                    GitHub release from releases/1.2.3.md
 #
 # There is no dev server yet. When there is, copy the deploy job, point it at a
 # `dev` environment and trigger it from the dev branch; everything it needs is
@@ -240,3 +241,46 @@ jobs:
           done
           echo "::error::$APP_URL/api/health never became healthy"
           exit 1
+
+  # The GitHub release, once the version is live: its notes are
+  # releases/<version>.md, the same file the app's "What's new" shows (see
+  # releases/README.md). A tag without one, such as a quick patch, gets
+  # GitHub's generated notes instead. Re-running updates the release.
+  github-release:
+    needs: [version, deploy]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Create or update the release
+        run: |
+          status=0
+          node scripts/release-notes.mts "$VERSION" "$GITHUB_REPOSITORY" > notes.md || status=$?
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          if [ "$status" = 0 ]; then
+            title="$TAG: $(node scripts/release-notes.mts "$VERSION" --title)"
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release edit "$TAG" --title "$title" --notes-file notes.md $prerelease
+            else
+              gh release create "$TAG" --verify-tag --title "$title" --notes-file notes.md $prerelease
+            fi
+          elif [ "$status" = 3 ]; then
+            echo "::notice::No releases/$VERSION.md; using GitHub's generated notes."
+            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes $prerelease
+          else
+            exit "$status"
+          fi
