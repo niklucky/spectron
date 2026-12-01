@@ -527,9 +527,20 @@ export const issuePriority = pgTable(
     uniqueIndex("issue_priorities_project_id_unique").on(t.projectId, t.id),
   ],
 );
-export const issueType = pgTable("issue_types", optionFields(), (t) => [
-  uniqueIndex("issue_types_project_id_unique").on(t.projectId, t.id),
-]);
+export const issueType = pgTable(
+  "issue_types",
+  {
+    ...optionFields(),
+    isDefault: boolean("is_default").default(false).notNull(),
+  },
+  (t) => [
+    uniqueIndex("issue_types_project_id_unique").on(t.projectId, t.id),
+    uniqueIndex("issue_types_default_unique")
+      .on(t.projectId)
+      .where(sql`${t.isDefault} AND ${t.deletedAt} IS NULL`),
+    check("issue_types_default_active", sql`NOT ${t.isDefault} OR ${t.deletedAt} IS NULL`),
+  ],
+);
 export const tag = pgTable("tags", optionFields(), (t) => [
   uniqueIndex("tags_project_id_unique").on(t.projectId, t.id),
   uniqueIndex("tags_project_name_unique").on(t.projectId, t.name).where(sql`${t.deletedAt} IS NULL`),

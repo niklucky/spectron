@@ -387,6 +387,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       ...firstMessageFields(title),
       ...(stateId ? { stateId } : {}),
       projectFileIds,
+      useDefaultIssueType: true,
     });
     apply(row);
     try {

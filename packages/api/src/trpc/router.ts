@@ -687,6 +687,7 @@ export const appRouter = t.router({
           projectId: applicationId,
           title: issueFields.shape.title,
           projectFileIds: z.array(applicationId).max(20).optional(),
+          useDefaultIssueType: z.boolean().optional(),
         }),
       )
       .mutation(({ ctx, input }) => ctx.issues.create(ctx.userId, input)),
