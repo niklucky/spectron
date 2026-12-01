@@ -21,6 +21,7 @@ import { CommandTrigger } from "../../ui/command";
 import { ParentIssuePicker } from "../task/issue-parent";
 import { IssueGantt } from "../gantt";
 import { defaultGanttFilters, type TaskFilters } from "../task/task-filters";
+import { matchesDatePeriod } from "../task/date-period";
 import { ReleaseNotesDialog, VersionSlot } from "../releases";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
@@ -556,6 +557,7 @@ function GanttDemo() {
   const tasks = issues.filter(
     (issue) =>
       (!filter.values.length || filter.values.includes(triggers.get(issue.stateId) ?? "")) &&
+      matchesDatePeriod(issue, filter, new Date(2026, 11, 9)) &&
       `${issue.key} ${issue.title}`.toLowerCase().includes(query.toLowerCase()),
   );
   return (

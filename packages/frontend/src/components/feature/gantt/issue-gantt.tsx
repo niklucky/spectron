@@ -9,13 +9,13 @@ import {
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
-  type RefObject,
+  type SetStateAction,
 } from "react";
 import type { IssueSettings, IssueState, IssueSummary } from "@spectron/shared";
 import { Button, IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { PageToolbar } from "../../ui/page-shell";
-import { PeekFrame, peekSpace } from "../../ui/peek";
+import { PeekFrame, peekSpace, peekWidth } from "../../ui/peek";
 import { Segmented } from "../../ui/segmented";
 import { StatusDot, statusColor } from "../../ui/status";
 import { cn } from "../../ui/cn";
@@ -53,6 +53,8 @@ const rowStep = 8;
 const columnStep = 320;
 /** A press that travels less than this is a click, not a drag. */
 const dragThreshold = 4;
+
+const noRows: ReadonlySet<string> = new Set();
 
 const scaleKey = "spectron:gantt-scale:v1";
 const collapsedKey = (projectId: string) => `spectron:gantt-collapsed:v1:${projectId}`;
@@ -150,15 +152,21 @@ export function IssueGantt({
   }, []);
   const today = todayProp ?? clock;
 
-  // A search starts with every parent open, so a collapsed parent never hides a result.
-  // Rows collapsed while searching are forgotten with the search; the saved ones return.
-  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  // Every search starts with every parent open, so a collapsed parent never hides a result.
+  // Rows collapsed while searching last until the query changes; the saved ones return when it is cleared.
+  const [searchCollapsed, setSearchCollapsed] = useState<{ query: string; ids: ReadonlySet<string> }>(() => ({ query, ids: new Set() }));
   const searching = !!query;
-  useEffect(() => {
-    if (!searching) setSearchCollapsed(new Set());
-  }, [searching]);
-  const folded = searching ? searchCollapsed : collapsed;
-  const setFolded = searching ? setSearchCollapsed : setCollapsed;
+  const searchFolded = searchCollapsed.query === query ? searchCollapsed.ids : noRows;
+  const setSearchFolded = useCallback(
+    (update: SetStateAction<ReadonlySet<string>>) =>
+      setSearchCollapsed((previous) => {
+        const ids = previous.query === query ? previous.ids : noRows;
+        return { query, ids: typeof update === "function" ? update(ids) : update };
+      }),
+    [query],
+  );
+  const folded = searching ? searchFolded : collapsed;
+  const setFolded = searching ? setSearchFolded : setCollapsed;
   const rows = useMemo(() => ganttRows(tasks, issues, folded), [tasks, issues, folded]);
   const parents = useMemo(() => parentIds(rows), [rows]);
   const states = useMemo(() => new Map((settings?.states ?? []).map((state) => [state.id, state])), [settings?.states]);
@@ -294,12 +302,35 @@ export function IssueGantt({
   // live update, scrolling far away). Focus then stays in the chart instead of
   // falling back to the page.
   const focused = useRef<Element | null>(null);
+  /** What stands in for the chart when there is nothing to show. */
+  const message = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     const last = focused.current;
     if (!last || last.isConnected) return;
     focused.current = null;
-    if (!document.activeElement || document.activeElement === document.body) scroller.current?.focus({ preventScroll: true });
+    if (document.activeElement && document.activeElement !== document.body) return;
+    // The last row may take the whole chart with it; the message that replaces it, or its action, is next.
+    const next = scroller.current ?? message.current?.querySelector("button") ?? message.current;
+    next?.focus({ preventScroll: true });
   });
+  // A bar or row reached with the keyboard is brought out from under the issue
+  // column, the header and the open issue, which all sit over the scrolled chart.
+  const reveal = (target: Element) => {
+    const element = scroller.current;
+    const row = target.closest("[data-gantt-row]");
+    if (!element || !row || !target.matches(":focus-visible")) return;
+    const frame = element.getBoundingClientRect();
+    const box = target.getBoundingClientRect();
+    const top = frame.top + headerHeight;
+    if (box.top < top) element.scrollTop -= top - box.top;
+    if (!target.matches("[data-gantt-bar]")) return;
+    const margin = 12;
+    const left = frame.left + (corner.current?.offsetWidth ?? 0) + margin;
+    const right = frame.left + element.clientWidth - (peek ? Math.min(peekWidth, element.clientWidth) : 0) - margin;
+    if (box.left < left) element.scrollLeft -= left - box.left;
+    // A bar wider than the lanes shows its start.
+    else if (box.right > right) element.scrollLeft += Math.min(box.right - right, box.left - left);
+  };
 
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
   // Collapsing a parent hides rows, not issues: the count is what the filters left.
@@ -348,18 +379,18 @@ export function IssueGantt({
       </PageToolbar>
       <PeekFrame peek={peek} peekKey={selectedId} onClose={onClosePeek}>
         {error ? (
-          <p className="m-auto px-6 text-center text-base text-ink-2" role="alert">
+          <p ref={message} tabIndex={-1} className="m-auto px-6 text-center text-base text-ink-2 outline-none" role="alert">
             {error}{" "}
             <button type="button" className="underline" onClick={onRetry}>
               Retry
             </button>
           </p>
         ) : loading && !rows.length ? (
-          <p className="m-auto text-base text-ink-2" role="status">
+          <p ref={message} tabIndex={-1} className="m-auto text-base text-ink-2 outline-none" role="status">
             Loading issues…
           </p>
         ) : !rows.length ? (
-          <p className="m-auto px-6 text-center text-base text-ink-2">
+          <p ref={message} tabIndex={-1} className="m-auto px-6 text-center text-base text-ink-2 outline-none">
             {issues.length ? (
               <>
                 {query ? `Nothing matches “${query}”.` : "No issues match these filters."}{" "}
@@ -375,7 +406,10 @@ export function IssueGantt({
           <div
             ref={scroller}
             tabIndex={-1}
-            onFocus={(event) => (focused.current = event.target)}
+            onFocus={(event) => {
+              focused.current = event.target;
+              reveal(event.target);
+            }}
             // Its own stacking context: the sticky header and column stay under the open issue.
             className="isolate min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain -outline-offset-2 [--gantt-pane:clamp(136px,34vw,340px)]"
             onClick={(event) => {
@@ -450,7 +484,6 @@ export function IssueGantt({
                     rangeStart={range.start}
                     dayWidth={dayWidth}
                     today={today}
-                    scroller={scroller}
                     onOpen={openIssue}
                     onToggle={toggle}
                     onCommit={commit}
@@ -482,13 +515,12 @@ type RowProps = {
   rangeStart: number;
   dayWidth: number;
   today: number;
-  scroller: RefObject<HTMLDivElement | null>;
   onOpen: (id: string) => void;
   onToggle: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 };
 
-const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, scroller, onOpen, onToggle, onCommit }: RowProps) {
+const Row = memo(function Row({ row, top, width, saving, override, state, selected, rangeStart, dayWidth, today, onOpen, onToggle, onCommit }: RowProps) {
   const { issue, depth, span } = row;
   const bar = saving ? override : barOf(issue);
   const editable = !issue.deletedAt && !saving;
@@ -573,7 +605,6 @@ const Row = memo(function Row({ row, top, width, saving, override, state, select
             overdue={!closed && bar.hasEnd && bar.end < today}
             rangeStart={rangeStart}
             dayWidth={dayWidth}
-            scroller={scroller}
             onOpen={onOpen}
             onCommit={onCommit}
           />
@@ -595,7 +626,6 @@ function Bar({
   overdue,
   rangeStart,
   dayWidth,
-  scroller,
   onOpen,
   onCommit,
 }: {
@@ -610,7 +640,6 @@ function Bar({
   overdue: boolean;
   rangeStart: number;
   dayWidth: number;
-  scroller: RefObject<HTMLDivElement | null>;
   onOpen: (id: string) => void;
   onCommit: (issue: IssueSummary, bar: GanttBar | null) => void;
 }) {
@@ -622,8 +651,8 @@ function Bar({
   const gesture = useRef<{
     pointerId: number;
     mode: GanttDragMode;
-    x: number;
-    scroll: number;
+    /** The day, with its fraction, that was under the pointer at the press. */
+    day: number;
     moved: boolean;
     delta: number;
     cancelled: boolean;
@@ -649,6 +678,11 @@ function Bar({
     return () => window.removeEventListener("keydown", cancel, true);
   }, [dragging]);
 
+  // A drag is measured in days under the pointer, not in pixels travelled: the
+  // chart can scroll, grow to the left or change step under a held bar (a live
+  // update to another issue does that) without moving the bar.
+  const dayUnder = (event: PointerEvent<HTMLButtonElement>) =>
+    rangeStart + (event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left) / dayWidth;
   const down = (event: PointerEvent<HTMLButtonElement>) => {
     // One pointer at a time: a second finger must not take over a drag in progress.
     if (!editable || event.button !== 0 || gesture.current) return;
@@ -657,8 +691,7 @@ function Bar({
     gesture.current = {
       pointerId: event.pointerId,
       mode: edge === "start" || edge === "end" ? edge : "move",
-      x: event.clientX,
-      scroll: scroller.current?.scrollLeft ?? 0,
+      day: dayUnder(event),
       moved: false,
       delta: 0,
       cancelled: false,
@@ -669,11 +702,10 @@ function Bar({
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     const current = gesture.current;
     if (!current || current.cancelled || event.pointerId !== current.pointerId) return;
-    // The chart may scroll under a held bar.
-    const distance = event.clientX - current.x + (scroller.current?.scrollLeft ?? 0) - current.scroll;
-    if (!current.moved && Math.abs(distance) < dragThreshold) return;
+    const days = dayUnder(event) - current.day;
+    if (!current.moved && Math.abs(days * dayWidth) < dragThreshold) return;
     current.moved = true;
-    const delta = Math.round(distance / dayWidth);
+    const delta = Math.round(days);
     current.delta = delta;
     setDrag((previous) => (previous && previous.delta === delta ? previous : { mode: current.mode, delta, origin: current.bar }));
   };
@@ -732,6 +764,7 @@ function Bar({
         event.currentTarget.closest("[data-gantt-row]")?.querySelector<HTMLElement>("[data-gantt-title]")?.focus();
         onCommit(issue, null);
       }}
+      data-gantt-bar
       className={cn(
         "group/bar absolute top-[7px] h-5 touch-none rounded-md outline-offset-1 select-none",
         open
