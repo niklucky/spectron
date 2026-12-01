@@ -146,9 +146,24 @@ function Choice({ label, checked, onPick, children }: { label: string; checked: 
   );
 }
 
+/**
+ * Clears a value. The button disappears once there is nothing to clear, so
+ * focus moves to the panel's first choice instead of falling to the page.
+ */
 function Clear({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="rounded-sm px-1 text-xs text-ink-3 hover:text-ink" onClick={onClick}>
+    <button
+      type="button"
+      className="rounded-sm px-1 text-xs text-ink-3 hover:text-ink"
+      onClick={(event) => {
+        const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
+        onClick();
+        requestAnimationFrame(() => {
+          if (panel?.matches(":popover-open") && !panel.contains(document.activeElement))
+            panel.querySelector<HTMLElement>("[role=group] button[tabindex='0']")?.focus();
+        });
+      }}
+    >
       {children}
     </button>
   );

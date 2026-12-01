@@ -45,12 +45,42 @@ const hasIcon = (kind: IssueOptionKind) => kind === "priority" || kind === "type
 type Row = IssuePriority & Partial<Pick<IssueState, "trigger" | "isDefault">>;
 
 /**
- * Pending option writes per project: picks, form saves and moves. It
+ * Option writes per project: picks, form saves, moves and deletes. This
  * outlives the settings tab, which remounts when switching between States,
  * Priorities, Types and Tags, so a write made after switching back still
- * lands after the earlier ones, and the new tab reloads once they have.
+ * lands after the earlier ones. `revision` counts finished writes, so a tab
+ * can tell its read is older than them; `failure` holds an error that no
+ * mounted tab has shown yet.
  */
-const writeQueues = new Map<string, Promise<void>>();
+type ProjectWrites = { queue: Promise<void> | null; revision: number; failure: string };
+const projectWrites = new Map<string, ProjectWrites>();
+function writesOf(projectId: string) {
+  let writes = projectWrites.get(projectId);
+  if (!writes) projectWrites.set(projectId, (writes = { queue: null, revision: 0, failure: "" }));
+  return writes;
+}
+const messageOf = (cause: unknown, fallback: string) => (cause instanceof Error ? cause.message : fallback);
+
+/** Runs `write` after every earlier write to the project has finished. */
+function queueWrite(projectId: string, write: () => Promise<void>) {
+  const writes = writesOf(projectId);
+  const done = (writes.queue ?? Promise.resolve()).then(async () => {
+    try {
+      await write();
+    } catch (cause) {
+      writes.failure = messageOf(cause, "Could not save settings.");
+      throw cause;
+    } finally {
+      writes.revision += 1;
+    }
+  });
+  const tail = done.catch(() => undefined);
+  writes.queue = tail;
+  void tail.then(() => {
+    if (writes.queue === tail) writes.queue = null;
+  });
+  return done;
+}
 
 export type IssueSettingsActions = {
   load: () => Promise<IssueSettings>;
@@ -87,12 +117,26 @@ export function ProjectIssueSettings({
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
   // The edited option's values when the form opened; unchanged ones are not sent.
   const draftOrigin = useRef<Pick<IssueOptionInput, "color" | "icon" | "isDefault">>({});
-  // Picks and form saves write one at a time through `writeQueues`. Until
+  // Every write goes through the project queue (`queueWrite`). Until
   // this tab's last pick is saved, its picks are laid over every reload.
   const pendingStyles = useRef(new Map<string, Partial<OptionStyle>>());
   const stylesSaving = useRef(0);
   // Only the latest load is shown, whichever answers first.
   const loads = useRef({ started: 0, shown: 0 });
+  // A write that fails after this tab unmounts is shown by the next one.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const queued = (write: () => Promise<void>) => queueWrite(projectId, write);
+  function reportWriteError(cause: unknown, fallback: string) {
+    if (!mounted.current) return;
+    setError(messageOf(cause, fallback));
+    writesOf(projectId).failure = "";
+  }
   const nameId = useId();
   useEffect(() => {
     onBusyChange(busy);
@@ -108,27 +152,36 @@ export function ProjectIssueSettings({
     pendingStyles.current.size
       ? withList(from, listOf(from).map((row) => ({ ...row, ...pendingStyles.current.get(row.id) })))
       : from;
+  /** Shows fresh settings; `stale` means a write finished while reading. */
   async function load() {
     const seq = ++loads.current.started;
+    const writes = writesOf(projectId);
+    const revision = writes.revision;
     const result = await actions.load();
-    if (seq < loads.current.shown) return false;
+    if (seq < loads.current.shown) return null;
     loads.current.shown = seq;
     setSettings(withPendingStyles(result));
-    return true;
+    if (writes.failure) {
+      setError(writes.failure);
+      writes.failure = "";
+    }
+    return { stale: writes.revision !== revision };
   }
   useEffect(() => {
     let active = true;
     load()
       .then((shown) => {
-        if (active && shown) {
-          setLoadError("");
-          setLoaded(true);
-        }
-        // Writes queued before this tab mounted (another tab, or this one
-        // before a tab switch) show up once they are saved.
-        writeQueues.get(projectId)?.then(() => {
-          if (active) setReload((n) => n + 1);
-        });
+        if (!active || !shown) return;
+        setLoadError("");
+        setLoaded(true);
+        // Writes still queued (from another tab, or this one before a tab
+        // switch) or finished during the read show up once saved.
+        const { queue } = writesOf(projectId);
+        if (queue)
+          void queue.then(() => {
+            if (active) setReload((n) => n + 1);
+          });
+        else if (shown.stale) setReload((n) => n + 1);
       })
       .catch((cause) => {
         if (active)
@@ -155,7 +208,7 @@ export function ProjectIssueSettings({
         await queued(() => actions.move({ projectId, kind, id, beforeId }));
         await load();
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not save the new order.");
+        reportWriteError(cause, "Could not save the new order.");
         setReload((n) => n + 1);
         throw cause;
       }
@@ -171,24 +224,10 @@ export function ProjectIssueSettings({
       setDraft(null);
       setReload((n) => n + 1);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not save settings.",
-      );
+      reportWriteError(cause, "Could not save settings.");
     } finally {
       setBusy(false);
     }
-  }
-
-  /** Runs `write` after every earlier pick or form save has finished. */
-  function queued(write: () => Promise<void>) {
-    const done = (writeQueues.get(projectId) ?? Promise.resolve()).then(write);
-    const tail = done.catch(() => undefined);
-    writeQueues.set(projectId, tail);
-    // Forget an idle queue so the map does not grow with every project.
-    void tail.then(() => {
-      if (writeQueues.get(projectId) === tail) writeQueues.delete(projectId);
-    });
-    return done;
   }
 
   function saveStyle(row: Row, style: Partial<OptionStyle>) {
@@ -203,7 +242,7 @@ export function ProjectIssueSettings({
     setError("");
     stylesSaving.current += 1;
     void queued(() => actions.style({ projectId, kind, id: row.id, ...patch }))
-      .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not save settings."))
+      .catch((cause) => reportWriteError(cause, "Could not save settings."))
       .finally(() => {
         stylesSaving.current -= 1;
         if (stylesSaving.current) return;
@@ -296,7 +335,7 @@ export function ProjectIssueSettings({
                         title={row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
                         className="hover:not-disabled:text-bad"
                         disabled={busy || !!row.isDefault}
-                        onClick={() => void run(() => actions.remove(kind, row.id))}
+                        onClick={() => void run(() => queued(() => actions.remove(kind, row.id)))}
                       />
                     </div>
                   </Td>
