@@ -133,7 +133,18 @@ export function ProjectIssueSettings({
       mounted.current = false;
     };
   }, []);
-  const queued = (write: () => Promise<void>) => queueWrite(projectId, write);
+  /**
+   * Queues a write. Once it settles, the list on screen is older than the
+   * server until a fresh read arrives, so reordering waits until then.
+   */
+  function queued(write: () => Promise<void>) {
+    const done = queueWrite(projectId, write);
+    const settle = () => {
+      if (mounted.current) setSettling(true);
+    };
+    done.then(settle, settle);
+    return done;
+  }
   function reportWriteError(cause: unknown, fallback: string) {
     if (!mounted.current) return;
     setError(messageOf(cause, fallback));
@@ -154,17 +165,27 @@ export function ProjectIssueSettings({
     pendingStyles.current.size
       ? withList(from, listOf(from).map((row) => ({ ...row, ...pendingStyles.current.get(row.id) })))
       : from;
-  /** Shows fresh settings; `stale` means a write finished while reading. */
+  /**
+   * Shows fresh settings. The order is trusted, and reordering allowed, only
+   * when no write is queued and none finished during the read; otherwise it
+   * reads again once the writes are done. A failed read changes nothing.
+   */
   async function load() {
     const seq = ++loads.current.started;
     const writes = writesOf(projectId);
     const revision = writes.revision;
     const result = await actions.load();
-    if (seq < loads.current.shown) return null;
+    if (seq < loads.current.shown || !mounted.current) return false;
     loads.current.shown = seq;
     setSettings(withPendingStyles(result));
     setLoadError("");
-    return { stale: writes.revision !== revision };
+    const pending = writes.queue ?? (writes.revision !== revision ? Promise.resolve() : null);
+    setSettling(!!pending);
+    if (pending)
+      void pending.then(() => {
+        if (mounted.current) setReload((n) => n + 1);
+      });
+    return true;
   }
   /** Shows a write error that its own tab was gone to show. Call only while mounted. */
   function showOrphanedFailure() {
@@ -180,16 +201,6 @@ export function ProjectIssueSettings({
         if (!active || !shown) return;
         setLoaded(true);
         showOrphanedFailure();
-        // Writes still queued (from another tab, or this one before a tab
-        // switch) or finished during the read show up once saved. Until
-        // then the order on screen may be old, so moves wait.
-        const { queue } = writesOf(projectId);
-        setSettling(!!queue || shown.stale);
-        if (queue)
-          void queue.then(() => {
-            if (active) setReload((n) => n + 1);
-          });
-        else if (shown.stale) setReload((n) => n + 1);
       })
       .catch((cause) => {
         // A failed read leaves `settling` as it was: the order on screen
@@ -210,8 +221,8 @@ export function ProjectIssueSettings({
     getId: (row) => row.id,
     getLabel: (row) => row.name,
     disabled: !owner,
-    // Also wait while a delete or form save runs: a move made now could
-    // target a row that is about to go.
+    // Wait while a delete or form save runs, and after any write until a
+    // fresh read: a move made then could target a row that moved or went.
     waiting: settling || busy,
     // Resolves once the list shows the saved order.
     onMove: async ({ id, beforeId }) => {
@@ -219,12 +230,17 @@ export function ProjectIssueSettings({
       try {
         // Queued with every other write, so moves land in the order made.
         await queued(() => actions.move({ projectId, kind, id, beforeId }));
-        await load();
-        if (mounted.current) showOrphanedFailure();
       } catch (cause) {
         reportWriteError(cause, "Could not save the new order.");
         setReload((n) => n + 1);
         throw cause;
+      }
+      try {
+        await load();
+        if (mounted.current) showOrphanedFailure();
+      } catch (cause) {
+        // Saved but not read back: reordering keeps waiting; Reload retries.
+        if (mounted.current) setLoadError(messageOf(cause, "Could not load settings."));
       }
     },
   });
@@ -239,6 +255,8 @@ export function ProjectIssueSettings({
       setReload((n) => n + 1);
     } catch (cause) {
       reportWriteError(cause, "Could not save settings.");
+      // Read again anyway, so the list (and reordering) settles.
+      setReload((n) => n + 1);
     } finally {
       setBusy(false);
     }
