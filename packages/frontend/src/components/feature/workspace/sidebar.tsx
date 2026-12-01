@@ -12,6 +12,8 @@ type SidebarProps = {
   isFlow: boolean;
   isOverview?: boolean | undefined;
   accountMenu: ReactNode;
+  /** Above the account menu: the version, or a new-version notice. */
+  footer?: ReactNode;
   unreadCount?: number | undefined;
   onSelectProject: (project: string) => void;
   onSelectFlow: () => void;
@@ -67,6 +69,7 @@ export function Sidebar({
   isFlow,
   isOverview = false,
   accountMenu,
+  footer,
   unreadCount = 0,
   onSelectProject,
   onSelectFlow,
@@ -126,6 +129,10 @@ export function Sidebar({
           onClick={onOpenOverview}
         />
       </nav>
+      {/* Projects and Team scroll on their own, so a long project list never
+          pushes the version notice or the account menu out of reach. The
+          negative margin keeps row shadows and focus rings unclipped. */}
+      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 max-[700px]:-mx-2 max-[700px]:px-2">
       <div
         className={cn(
           "label-caps flex items-center px-2.5 pt-3.5 pb-1.5",
@@ -175,7 +182,11 @@ export function Sidebar({
           </nav>
         </>
       )}
-      <div className="mt-auto flex flex-col gap-px">{accountMenu}</div>
+      </div>
+      <div className="flex shrink-0 flex-col gap-px pt-3">
+        {footer}
+        {accountMenu}
+      </div>
     </aside>
   );
 }

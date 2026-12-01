@@ -18,6 +18,7 @@
     "./components/feature/board": "./src/components/feature/board/index.ts",
     "./components/feature/account": "./src/components/feature/account/index.ts",
     "./components/feature/workspace": "./src/components/feature/workspace/index.ts",
+    "./components/feature/releases": "./src/components/feature/releases/index.tsx",
     "./tokens.css": "./src/styles/tokens/index.css",
     "./workspace.css": "./src/workspace.css",
     "./hooks/use-theme": "./src/hooks/use-theme.ts",

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import {
   agentCommands,
   commentBodyFromText,
@@ -131,6 +132,7 @@ export function ChatComposer({
     [dismissed, setDismissed] = useState(false),
     [preview, setPreview] = useState(false),
     [dragging, setDragging] = useState(false);
+  useUnsavedChanges(draft.text.trim() !== "" || files.length > 0);
   const [language, setLanguage] = useState(() => (navigator.language.startsWith("ru") ? "ru-RU" : "en-US"));
   const voice = useDictation((text) =>
     setDraft((previous) => {

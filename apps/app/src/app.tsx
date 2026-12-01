@@ -56,6 +56,9 @@ import { useFlowEvents } from "./hooks/use-flow-events";
 import { useProjects } from "./hooks/use-projects";
 import { useWorkspace } from "./hooks/use-workspace";
 import { AuthGate, type AuthUser } from "./auth-gate";
+import { ReleaseNotesDialog, VersionSlot } from "@spectron/frontend/components/feature/releases";
+import { useAvailableUpdate, useReleaseNotes } from "./hooks/use-release-notes";
+import { appVersion, isLocalBuild, releaseImageURL, releaseNotes } from "./lib/release-notes";
 import { authClient } from "./lib/auth-client";
 import { trpc } from "./lib/trpc";
 import "@spectron/frontend/workspace.css";
@@ -68,7 +71,7 @@ export function App() {
     return () => window.removeEventListener("hashchange", change);
   }, []);
   if (hash.startsWith("#design/auth")) return <AuthPreview hash={hash} />;
-  if (hash.startsWith("#design")) return <DesignSystemPage />;
+  if (hash.startsWith("#design")) return <DesignSystemPage releases={{ notes: releaseNotes, resolveImage: releaseImageURL }} />;
   return (
     <HotkeysProvider defaultOptions={{ hotkey: { preventDefault: true } }}>
     <AuthGate>
@@ -107,6 +110,8 @@ function Workspace({
     [projectState.projects],
   );
   const workspace = useWorkspace(projects, user.id);
+  const releases = useReleaseNotes(user);
+  const update = useAvailableUpdate();
   const profileImage = user.image ?? null;
   const [integrationBusy, setIntegrationBusy] = useState(false);
   const settingsId =
@@ -293,6 +298,7 @@ function Workspace({
           { id: "act:dark", label: "Theme: dark", icon: "moon" as const, keywords: "appearance", onSelect: () => workspace.setTheme("dark") },
           { id: "act:system", label: "Theme: system", icon: "globe" as const, keywords: "appearance", onSelect: () => workspace.setTheme("system") },
           { id: "act:profile", label: "Edit profile", icon: "user" as const, onSelect: () => workspace.openModal("profile") },
+          { id: "act:releases", label: "What’s new", icon: "sparkle" as const, keywords: "what's new whats new release notes changelog version updates", onSelect: releases.showAll },
         ],
         limit: 2,
       },
@@ -317,7 +323,7 @@ function Workspace({
         limit: 6,
       },
     ];
-  }, [projects, project, workspace, integrationBusy, sidebarToggle]);
+  }, [projects, project, workspace, integrationBusy, sidebarToggle, releases.showAll]);
   const commandTrigger = <CommandTrigger onClick={() => setCommandOpen(true)} />;
   const issueActions = useMemo(
     () => ({
@@ -673,6 +679,16 @@ function Workspace({
         onOpenOverview={() => { if (!integrationBusy) { setAISettings(false); workspace.selectOverview(); } }}
         onCreateProject={projectState.openCreate}
         onOpenAgents={() => { if (!integrationBusy) setAISettings(true); }}
+        footer={
+          <VersionSlot
+            version={appVersion}
+            local={isLocalBuild}
+            update={update}
+            collapsed={workspace.collapsed}
+            onOpenNotes={releases.showAll}
+            onReload={() => window.location.reload()}
+          />
+        }
         accountMenu={
           <AccountMenu
             name={user.name}
@@ -820,6 +836,16 @@ function Workspace({
       )}
       <Toast message={workspace.notice || projectState.error} />
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} groups={commandGroups} />
+      {releases.dialog && (
+        <ReleaseNotesDialog
+          key={releases.dialog.mode}
+          mode={releases.dialog.mode}
+          notes={releases.dialog.notes}
+          resolveImage={releaseImageURL}
+          onClose={releases.close}
+          onShowAll={releases.showAll}
+        />
+      )}
       {projectState.showCreate && (
         <CreateProjectDialog
           first={!projectState.projects.length}

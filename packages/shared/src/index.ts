@@ -29,3 +29,4 @@ export * from './git-workflow';
 export * from "./api-tokens";
 export * from "./flow";
 export { equalJson } from "./equal-json";
+export * from "./release-notes";

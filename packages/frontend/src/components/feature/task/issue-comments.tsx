@@ -7,6 +7,7 @@ import { Icon } from "../../ui/icon";
 import { ChatComposer } from "./chat-composer";
 import { useDictation } from "./use-dictation";
 import { useEffect, useRef, useState } from "react";
+import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import {
   trackerImages,
   commentDraftText,
@@ -236,7 +237,8 @@ export function CommentEditor({
   onClose: () => void;
 }) {
   const baseline = useRef(existing);
-  const [draft, setDraft] = useState(() => commentDraftText(existing.body)),
+  const [initialDraft] = useState(() => commentDraftText(existing.body));
+  const [draft, setDraft] = useState(initialDraft),
     [files, setFiles] = useState<ProjectFileSummary[]>(existing.attachments),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -244,6 +246,7 @@ export function CommentEditor({
     [picker, setPicker] = useState(false),
     [caret, setCaret] = useState(0),
     [dismissed, setDismissed] = useState(false);
+  useUnsavedChanges(draft.text !== initialDraft.text);
   const [language] = useState(() => (navigator.language.startsWith("ru") ? "ru-RU" : "en-US"));
   const voice = useDictation((text) =>
     setDraft((previous) => {
