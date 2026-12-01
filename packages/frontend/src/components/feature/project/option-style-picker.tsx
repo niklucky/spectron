@@ -61,7 +61,7 @@ export function OptionStylePicker({
       {(close) => (
         <div className="flex flex-col gap-3">
           {kind === "priority" && (
-            <Group label="Urgency">
+            <Group label="Urgency" action={value.icon ? <Clear onClick={() => set({ icon: null })}>No icon</Clear> : undefined}>
               {priorityIcons.map((icon, level) => (
                 <Choice key={icon} label={level === 0 ? "No bars filled" : `${level} of 4 bars filled`} checked={value.icon === icon} onPick={() => set({ icon })}>
                   <PriorityIcon icon={icon} color={value.color} size={15} />
