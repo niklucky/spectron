@@ -65,31 +65,33 @@ export function InvitationScreen({
         <section
           className="flex w-[360px] max-w-full flex-col items-center"
           aria-labelledby="invitation-title"
-          aria-busy={loading || undefined}
         >
-          {invitation?.logo ? (
-            <img
-              src={invitation.logo}
-              alt=""
-              className="size-20 rounded-2xl bg-surface object-contain shadow-pop"
-            />
-          ) : invitation ? (
-            <span
-              className="grid size-20 place-items-center rounded-2xl bg-ink text-3xl font-semibold text-surface shadow-pop"
-              aria-hidden
+          {/* Only the preview is busy, so action alerts below are announced at once. */}
+          <div className="flex w-full flex-col items-center" aria-busy={loading || undefined}>
+            {invitation?.logo ? (
+              <img
+                src={invitation.logo}
+                alt=""
+                className="size-20 rounded-2xl bg-surface object-contain shadow-pop"
+              />
+            ) : invitation ? (
+              <span
+                className="grid size-20 place-items-center rounded-2xl bg-ink text-3xl font-semibold text-surface shadow-pop"
+                aria-hidden
+              >
+                {invitation.projectName.trim().slice(0, 1).toUpperCase()}
+              </span>
+            ) : (
+              <BrandLogo className={loading ? "size-20 animate-pulse" : "size-20"} />
+            )}
+            <h1
+              id="invitation-title"
+              className="mt-6 text-center text-xl font-semibold tracking-[-0.015em]"
             >
-              {invitation.projectName.trim().slice(0, 1).toUpperCase()}
-            </span>
-          ) : (
-            <BrandLogo className={loading ? "size-20 animate-pulse" : "size-20"} />
-          )}
-          <h1
-            id="invitation-title"
-            className="mt-6 text-center text-xl font-semibold tracking-[-0.015em]"
-          >
-            {title}
-          </h1>
-          {lead && <p className="mt-2 text-center text-sm text-ink-2">{lead}</p>}
+              {title}
+            </h1>
+            {lead && <p className="mt-2 text-center text-sm text-ink-2">{lead}</p>}
+          </div>
           {!loading && (
             <p className="mt-6 flex w-full items-center gap-2.5 rounded-xl bg-surface-2 px-3.5 py-3 text-sm">
               <Icon name="user" size={15} className="shrink-0 text-ink-3" />
@@ -106,28 +108,25 @@ export function InvitationScreen({
               {message}
             </p>
           )}
-          {!loading && (
+          {invitation && (
             <Button
               variant="primary"
               size="md"
               className="mt-8 h-11 w-full rounded-xl text-base font-medium"
               disabled={!!busy}
-              onClick={() =>
-                invitation ? void run("accept", onAccept) : window.location.assign("/")
-              }
+              onClick={() => void run("accept", onAccept)}
             >
-              {!invitation
-                ? "Back to workspace"
-                : busy === "accept"
-                  ? accepted
-                    ? "Opening…"
-                    : "Joining…"
-                  : accepted
-                    ? "Open project"
-                    : "Accept invitation"}
+              {busy === "accept"
+                ? accepted
+                  ? "Opening…"
+                  : "Joining…"
+                : accepted
+                  ? "Open project"
+                  : "Accept invitation"}
             </Button>
           )}
-          {/* Always reachable, even while a slow preview is still loading. */}
+          {/* Always reachable and never swapped out: while loading, after a
+              failed preview, and during a pending action. */}
           <p className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-center text-sm text-ink-3">
             <button
               type="button"
@@ -137,11 +136,9 @@ export function InvitationScreen({
             >
               {busy === "switch" ? "Signing out…" : "Use another account"}
             </button>
-            {(invitation || loading) && (
-              <a href="/" className="text-ink-3 no-underline transition-colors hover:text-ink">
-                Back to workspace
-              </a>
-            )}
+            <a href="/" className="text-ink-3 no-underline transition-colors hover:text-ink">
+              Back to workspace
+            </a>
           </p>
         </section>
       </div>

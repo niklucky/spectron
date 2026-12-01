@@ -7,6 +7,8 @@
  *   data-palette="warm" | "slate"
  * Text tokens (ink, ink-2, ink-3, bad on bad-soft) keep at least 4.5:1
  * contrast on bg, surface, surface-2 and surface-3 in every palette (WCAG AA).
+ * ink-faint is lighter and only for marks that sit next to a label, such as
+ * the cancelled status dot; never use it for text.
  * Tailwind utilities read these through @theme inline in tailwind.css, so
  * `bg-surface`, `text-ink-2`, `border-line-soft` etc. follow the active theme.
  */
@@ -19,6 +21,7 @@
   --sp-ink: #1b1a17;
   --sp-ink-2: #5f5d57;
   --sp-ink-3: #6d6b65;
+  --sp-ink-faint: #95928a;
   --sp-line: #e8e5de;
   --sp-line-2: #d8d4cb;
   --sp-accent: #0f766e;
@@ -59,6 +62,7 @@
   --sp-ink: #eceae3;
   --sp-ink-2: #a9a69d;
   --sp-ink-3: #908e88;
+  --sp-ink-faint: #72706a;
   --sp-line: #2a2a28;
   --sp-line-2: #3a3936;
   --sp-accent: #3fb5a8;
@@ -88,6 +92,7 @@
   --sp-ink: #1a1d22;
   --sp-ink-2: #55595f;
   --sp-ink-3: #666a70;
+  --sp-ink-faint: #8d9198;
   --sp-line: #e3e5e8;
   --sp-line-2: #cdd0d5;
   --sp-accent: #3b5ba9;
@@ -107,6 +112,7 @@
   --sp-ink: #e6e7ea;
   --sp-ink-2: #a2a6ad;
   --sp-ink-3: #8e9297;
+  --sp-ink-faint: #6e7278;
   --sp-line: #26282c;
   --sp-line-2: #35383e;
   --sp-accent: #84a4da;
