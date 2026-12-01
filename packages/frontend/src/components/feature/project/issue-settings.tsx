@@ -192,8 +192,9 @@ export function ProjectIssueSettings({
         else if (shown.stale) setReload((n) => n + 1);
       })
       .catch((cause) => {
+        // A failed read leaves `settling` as it was: the order on screen
+        // is only trusted again after a fresh read (Reload retries).
         if (!active) return;
-        setSettling(false);
         setLoadError(
           cause instanceof Error ? cause.message : "Could not load settings.",
         );
@@ -209,7 +210,9 @@ export function ProjectIssueSettings({
     getId: (row) => row.id,
     getLabel: (row) => row.name,
     disabled: !owner,
-    waiting: settling,
+    // Also wait while a delete or form save runs: a move made now could
+    // target a row that is about to go.
+    waiting: settling || busy,
     // Resolves once the list shows the saved order.
     onMove: async ({ id, beforeId }) => {
       setError("");

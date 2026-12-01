@@ -243,7 +243,8 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
   const apply = () => {
     if (field.edited && valid && trimmed !== value) {
       onApply(trimmed);
-      field.done(trimmed);
+      // A preset shows in the grid, not here, so the field goes back to empty.
+      field.done(emojis.includes(trimmed) ? "" : trimmed);
     } else field.done();
   };
   return (
