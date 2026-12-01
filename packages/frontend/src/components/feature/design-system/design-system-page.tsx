@@ -60,7 +60,7 @@ function SortableTableDemo() {
     items: rows,
     getId: (row) => row.id,
     getLabel: (row) => row.name,
-    onReorder: (ids) => setRows(ids.map((id) => rows.find((row) => row.id === id)!)),
+    onMove: ({ ids }) => setRows(ids.map((id) => rows.find((row) => row.id === id)!)),
   });
   return (
     <div className="max-w-[480px]">
@@ -73,10 +73,10 @@ function SortableTableDemo() {
         <tbody>
           {sortable.items.map((row) => (
             <Tr key={row.id} data-sortable-row {...sortable.rowProps(row.id)}>
-              <Td kind="control"><SortHandle {...sortable.handleProps(row.id)} /></Td>
+              <Td kind="control"><SortHandle {...sortable.handleProps(row.id)} actions={sortable.actions(row.id)} /></Td>
               <Td kind="control">
                 <OptionStylePicker kind="priority" name={row.name} value={row.style}
-                  onChange={(style) => setRows((all) => all.map((item) => (item.id === row.id ? { ...item, style } : item)))} />
+                  onChange={(style) => setRows((all) => all.map((item) => (item.id === row.id ? { ...item, style: { ...item.style, ...style } } : item)))} />
               </Td>
               <Td className="pl-1! font-medium">{row.name}</Td>
             </Tr>

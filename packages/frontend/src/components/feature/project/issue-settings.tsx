@@ -3,6 +3,8 @@ import {
   issueTriggers,
   type IssueOptionInput,
   type IssueOptionKind,
+  type IssueOptionMoveInput,
+  type IssueOptionStyleInput,
   type IssuePriority,
   type IssueState,
   type IssueSettings,
@@ -45,8 +47,10 @@ type Row = IssuePriority & Partial<Pick<IssueState, "trigger" | "isDefault">>;
 export type IssueSettingsActions = {
   load: () => Promise<IssueSettings>;
   save: (input: IssueOptionInput) => Promise<void>;
-  /** Puts the options of `kind` in the order of `ids`. */
-  reorder: (kind: IssueOptionKind, ids: string[]) => Promise<void>;
+  /** Changes only an option's color or icon. */
+  style: (input: IssueOptionStyleInput) => Promise<void>;
+  /** Moves one option before another, or to the end. */
+  move: (input: IssueOptionMoveInput) => Promise<void>;
   remove: (kind: IssueOptionKind, id: string) => Promise<void>;
 };
 export function ProjectIssueSettings({
@@ -71,19 +75,43 @@ export function ProjectIssueSettings({
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
-  // Appearance picks save in the order they were made.
+  // The edited option's values when the form opened; unchanged ones are not sent.
+  const draftOrigin = useRef<Pick<IssueOptionInput, "color" | "icon" | "isDefault">>({});
+  // Appearance picks save one at a time, in the order they were made. Until
+  // the last one is saved, they are laid over every reload.
   const styleQueue = useRef(Promise.resolve());
+  const pendingStyles = useRef(new Map<string, Partial<OptionStyle>>());
+  const stylesSaving = useRef(0);
+  // Only the latest load is shown, whichever answers first.
+  const loads = useRef({ started: 0, shown: 0 });
   const nameId = useId();
   useEffect(() => {
     onBusyChange(busy);
   }, [busy, onBusyChange]);
+  const listOf = (from: IssueSettings): Row[] =>
+    kind === "state" ? from.states : kind === "type" ? from.issueTypes ?? [] : kind === "tag" ? from.tags ?? [] : from.priorities;
+  const withList = (from: IssueSettings, list: Row[]): IssueSettings =>
+    kind === "state" ? { ...from, states: list as IssueState[] }
+    : kind === "type" ? { ...from, issueTypes: list }
+    : kind === "tag" ? { ...from, tags: list }
+    : { ...from, priorities: list };
+  const withPendingStyles = (from: IssueSettings) =>
+    pendingStyles.current.size
+      ? withList(from, listOf(from).map((row) => ({ ...row, ...pendingStyles.current.get(row.id) })))
+      : from;
+  async function load() {
+    const seq = ++loads.current.started;
+    const result = await actions.load();
+    if (seq < loads.current.shown) return false;
+    loads.current.shown = seq;
+    setSettings(withPendingStyles(result));
+    return true;
+  }
   useEffect(() => {
     let active = true;
-    actions
-      .load()
-      .then((result) => {
-        if (active) {
-          setSettings(result);
+    load()
+      .then((shown) => {
+        if (active && shown) {
           setError("");
           setLoaded(true);
         }
@@ -98,8 +126,6 @@ export function ProjectIssueSettings({
       active = false;
     };
   }, [actions, reload]);
-  const listOf = (from: IssueSettings): Row[] =>
-    kind === "state" ? from.states : kind === "type" ? from.issueTypes ?? [] : kind === "tag" ? from.tags ?? [] : from.priorities;
   const rows = listOf(settings);
   const visibleRows = rows.filter((row) => !row.deletedAt);
   const sortable = useSortable({
@@ -107,15 +133,16 @@ export function ProjectIssueSettings({
     getId: (row) => row.id,
     getLabel: (row) => row.name,
     disabled: !owner,
-    onReorder: async (ids) => {
+    // Resolves once the list shows the saved order.
+    onMove: async ({ id, beforeId }) => {
       setError("");
       try {
-        await actions.reorder(kind, ids);
+        await actions.move({ projectId, kind, id, beforeId });
+        await load();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save the new order.");
-        throw cause;
-      } finally {
         setReload((n) => n + 1);
+        throw cause;
       }
     },
   });
@@ -137,26 +164,26 @@ export function ProjectIssueSettings({
     }
   }
 
-  function saveStyle(row: Row, style: OptionStyle) {
-    const patch = { color: style.color, ...(hasIcon(kind) ? { icon: style.icon } : {}) };
-    // Shown at once; the reload after saving confirms it.
-    setSettings((current) => {
-      const list = listOf(current).map((item) => (item.id === row.id ? { ...item, ...patch } : item));
-      return kind === "state" ? { ...current, states: list as IssueState[] }
-        : kind === "type" ? { ...current, issueTypes: list }
-        : kind === "tag" ? { ...current, tags: list }
-        : { ...current, priorities: list };
-    });
+  function saveStyle(row: Row, style: Partial<OptionStyle>) {
+    const patch: Partial<OptionStyle> = {
+      ...(style.color !== undefined ? { color: style.color } : {}),
+      ...(hasIcon(kind) && style.icon !== undefined ? { icon: style.icon } : {}),
+    };
+    if (!Object.keys(patch).length) return;
+    // Shown at once, and kept over reloads until every pick is saved.
+    pendingStyles.current.set(row.id, { ...pendingStyles.current.get(row.id), ...patch });
+    setSettings((current) => withList(current, listOf(current).map((item) => (item.id === row.id ? { ...item, ...patch } : item))));
     setError("");
+    stylesSaving.current += 1;
     styleQueue.current = styleQueue.current
-      .then(() =>
-        actions.save({
-          projectId, kind, id: row.id, name: row.name, ...patch,
-          ...(kind === "state" ? { trigger: row.trigger, isDefault: row.isDefault } : {}),
-        }),
-      )
+      .then(() => actions.style({ projectId, kind, id: row.id, ...patch }))
       .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not save settings."))
-      .finally(() => setReload((n) => n + 1));
+      .finally(() => {
+        stylesSaving.current -= 1;
+        if (stylesSaving.current) return;
+        pendingStyles.current.clear();
+        setReload((n) => n + 1);
+      });
   }
 
   const columns = 2 + (kind === "state" ? 1 : 0) + (owner ? 2 : 0);
@@ -196,7 +223,7 @@ export function ProjectIssueSettings({
               <Tr key={row.id} data-sortable-row {...sortable.rowProps(row.id)}>
                 {owner && (
                   <Td kind="control">
-                    <SortHandle {...sortable.handleProps(row.id)} />
+                    <SortHandle {...sortable.handleProps(row.id)} actions={sortable.actions(row.id)} />
                   </Td>
                 )}
                 <Td kind="control">
@@ -229,11 +256,15 @@ export function ProjectIssueSettings({
                   <Td kind="control">
                     <div className="flex justify-end gap-1">
                       <IconButton icon="edit" label={`Edit ${row.name}`} disabled={busy}
-                        onClick={() => setDraft({
-                          projectId, kind, id: row.id, name: row.name, color: row.color,
-                          ...(hasIcon(kind) ? { icon: row.icon ?? null } : {}),
-                          ...(row.trigger !== undefined ? { trigger: row.trigger, isDefault: row.isDefault } : {}),
-                        })}
+                        onClick={() => {
+                          const editable = {
+                            color: row.color,
+                            ...(hasIcon(kind) ? { icon: row.icon ?? null } : {}),
+                            ...(row.trigger !== undefined ? { isDefault: row.isDefault } : {}),
+                          };
+                          draftOrigin.current = editable;
+                          setDraft({ projectId, kind, id: row.id, name: row.name, trigger: row.trigger, ...editable });
+                        }}
                       />
                       <IconButton icon="trash" label={`Delete ${row.name}`}
                         title={row.isDefault ? "The default state cannot be deleted" : `Delete ${row.name}`}
@@ -256,7 +287,13 @@ export function ProjectIssueSettings({
           className="rounded-lg bg-surface-2 p-4 hairline"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(() => actions.save(draft));
+            // An edit sends only what changed, so it cannot undo someone
+            // else's recolor or default made while the form was open.
+            const input = { ...draft };
+            if (draft.id)
+              for (const field of ["color", "icon", "isDefault"] as const)
+                if (draft[field] === draftOrigin.current[field]) delete input[field];
+            void run(() => actions.save(input));
           }}
         >
           <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
@@ -268,8 +305,8 @@ export function ProjectIssueSettings({
                   kind={kind}
                   name={draft.name}
                   trigger={draft.trigger}
-                  value={{ color: draft.color, icon: draft.icon ?? null }}
-                  onChange={(style) => setDraft({ ...draft, color: style.color, ...(hasIcon(kind) ? { icon: style.icon } : {}) })}
+                  value={{ color: draft.color ?? null, icon: draft.icon ?? null }}
+                  onChange={(style) => setDraft({ ...draft, ...(style.color !== undefined ? { color: style.color } : {}), ...(hasIcon(kind) && style.icon !== undefined ? { icon: style.icon } : {}) })}
                 />
                 <Input
                   id={nameId}

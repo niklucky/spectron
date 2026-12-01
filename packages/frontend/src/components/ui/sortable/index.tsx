@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type DragEvent,
@@ -8,33 +9,45 @@ import {
 } from "react";
 import { Icon } from "../icon";
 import { cn } from "../cn";
+import { popoverPanelClass, useAnchoredPanel } from "../popover";
+import { rovingFocus } from "../roving";
 
 const dragType = "application/x-spectron-sortable";
 
-function moveTo(order: string[], id: string, index: number) {
+function placed(order: string[], id: string, index: number) {
   const next = order.filter((item) => item !== id);
   next.splice(Math.max(0, Math.min(index, next.length)), 0, id);
   return next;
 }
 
+export type SortMove = {
+  /** The item that moved. */
+  id: string;
+  /** The item it now sits before, or null at the end. */
+  beforeId: string | null;
+  /** The whole new order. */
+  ids: string[];
+};
+export type SortAction = { label: string; disabled: boolean; run: () => void };
+
 /**
- * Reorders a list by dragging a handle, or with the arrow keys on the
- * handle. Rows move while dragging; `onReorder` receives the new id order
- * once on drop. The shown order is kept until `items` arrive in a new order,
- * so a save followed by a reload does not flicker back.
+ * Reorders a list by dragging a handle, with the arrow keys on the handle, or
+ * from the handle's menu. Rows move while dragging; `onMove` gets each move
+ * once. It should resolve after `items` show the saved order: until then the
+ * shown order is kept and the handles wait, so a reload cannot flicker back.
  */
 export function useSortable<T>({
   items,
   getId,
   getLabel,
-  onReorder,
+  onMove,
   disabled = false,
 }: {
   items: readonly T[];
   getId: (item: T) => string;
   /** Names an item in announcements, e.g. "Moved Bug to position 2 of 5". */
   getLabel: (item: T) => string;
-  onReorder: (ids: string[]) => void | Promise<void>;
+  onMove: (move: SortMove) => void | Promise<void>;
   disabled?: boolean | undefined;
 }) {
   const ids = items.map(getId);
@@ -43,12 +56,15 @@ export function useSortable<T>({
   const [dragId, setDragId] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
   const dropped = useRef(false);
+  const dragStart = useRef<string[]>([]);
   const handles = useRef(new Map<string, HTMLElement>());
 
-  // New data from the server replaces the optimistic order.
+  // New data from the server replaces the optimistic order, unless a move is
+  // still saving: its own reload settles that.
   useEffect(() => {
-    if (!dragId) setOrder(null);
+    if (!dragId && !busy.current) setOrder(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
@@ -57,31 +73,36 @@ export function useSortable<T>({
     ? [...order.filter((id) => byId.has(id)), ...ids.filter((id) => !order.includes(id))]
     : ids;
   const sorted = current.map((id) => byId.get(id)!);
+  const labelOf = (id: string) => (byId.has(id) ? getLabel(byId.get(id)!) : "");
 
-  async function commit(next: string[]) {
-    if (next.join("\n") === key) {
-      setOrder(null);
+  /** Saves `next` unless it matches `from`, the order the user saw before moving. */
+  async function commit(next: string[], id: string, from: string[]) {
+    if (next.join("\n") === from.join("\n")) {
+      if (!busy.current) setOrder(null);
       return;
     }
     setOrder(next);
+    busy.current = true;
     setSaving(true);
     try {
-      await onReorder(next);
+      await onMove({ id, beforeId: next[next.indexOf(id) + 1] ?? null, ids: next });
     } catch {
-      setOrder(null);
+      // The caller reports the error; show the stored order again.
     } finally {
+      busy.current = false;
+      setOrder(null);
       setSaving(false);
     }
   }
 
-  function move(id: string, delta: number) {
-    if (saving) return;
+  function moveTo(id: string, index: number) {
+    if (busy.current) return;
     const from = current.indexOf(id);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= current.length) return;
-    const next = moveTo(current, id, to);
-    setAnnouncement(`Moved ${getLabel(byId.get(id)!)} to position ${to + 1} of ${current.length}.`);
-    void commit(next);
+    if (from < 0) return;
+    const to = Math.max(0, Math.min(index, current.length - 1));
+    if (to === from) return;
+    setAnnouncement(`Moved ${labelOf(id)} to position ${to + 1} of ${current.length}.`);
+    void commit(placed(current, id, to), id, current);
     // The handle re-renders in its new row; keep focus on it.
     requestAnimationFrame(() => handles.current.get(id)?.focus());
   }
@@ -96,6 +117,17 @@ export function useSortable<T>({
     enabled,
     saving,
     announcement,
+    /** The handle menu's moves, for people who cannot drag. */
+    actions: (id: string): SortAction[] => {
+      const index = current.indexOf(id);
+      const last = current.length - 1;
+      return [
+        { label: "Move to top", disabled: !ready || index <= 0, run: () => moveTo(id, 0) },
+        { label: "Move up", disabled: !ready || index <= 0, run: () => moveTo(id, index - 1) },
+        { label: "Move down", disabled: !ready || index >= last, run: () => moveTo(id, index + 1) },
+        { label: "Move to bottom", disabled: !ready || index >= last, run: () => moveTo(id, last) },
+      ];
+    },
     /** Spread on each row, including rows that are not draggable themselves. */
     rowProps: (id: string): HTMLAttributes<HTMLElement> & { "data-dragging"?: true } => ({
       ...(dragId === id ? { "data-dragging": true as const } : {}),
@@ -107,21 +139,23 @@ export function useSortable<T>({
         const rect = event.currentTarget.getBoundingClientRect();
         const after = event.clientY > rect.top + rect.height / 2;
         const without = current.filter((item) => item !== dragId);
-        const next = moveTo(current, dragId, without.indexOf(id) + (after ? 1 : 0));
+        const next = placed(current, dragId, without.indexOf(id) + (after ? 1 : 0));
         if (next.join("\n") !== current.join("\n")) setOrder(next);
       },
       onDrop: (event: DragEvent<HTMLElement>) => {
         if (!dragId || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
         dropped.current = true;
-        void commit(current);
+        const moved = current.indexOf(dragId);
+        setAnnouncement(`Moved ${labelOf(dragId)} to position ${moved + 1} of ${current.length}.`);
+        void commit(current, dragId, dragStart.current);
       },
     }),
     /**
      * Spread on the drag handle. It is a focusable span, not a button:
      * Firefox never starts a drag from a button.
      */
-    handleProps: (id: string): HTMLAttributes<HTMLElement> & { ref: (node: HTMLElement | null) => void; draggable: boolean } => ({
+    handleProps: (id: string): SortHandleProps => ({
       ref: (node) => {
         if (node) handles.current.set(id, node);
         else handles.current.delete(id);
@@ -130,10 +164,9 @@ export function useSortable<T>({
       tabIndex: enabled ? 0 : -1,
       draggable: ready,
       "aria-disabled": !ready || undefined,
-      "aria-label": `Reorder ${byId.has(id) ? getLabel(byId.get(id)!) : ""}`.trim(),
-      "aria-roledescription": "sortable handle",
+      "aria-label": `Reorder ${labelOf(id)}`.trim(),
       "aria-keyshortcuts": "ArrowUp ArrowDown",
-      title: "Drag to reorder, or use the arrow keys",
+      title: "Drag to reorder, or click for options",
       onDragStart: (event: DragEvent<HTMLElement>) => {
         if (!ready) {
           event.preventDefault();
@@ -141,7 +174,7 @@ export function useSortable<T>({
         }
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData(dragType, id);
-        event.dataTransfer.setData("text/plain", byId.has(id) ? getLabel(byId.get(id)!) : id);
+        event.dataTransfer.setData("text/plain", labelOf(id) || id);
         // Drag the whole row, not just the handle.
         const row = event.currentTarget.closest<HTMLElement>("[data-sortable-row]");
         if (row) {
@@ -149,43 +182,99 @@ export function useSortable<T>({
           event.dataTransfer.setDragImage(row, event.clientX - rect.left, event.clientY - rect.top);
         }
         dropped.current = false;
+        dragStart.current = current;
         setOrder(current);
         setDragId(id);
       },
       onDragEnd: () => {
         setDragId(null);
         // Dropped outside the list, or cancelled with Escape.
-        if (!dropped.current) setOrder(null);
+        if (!dropped.current && !busy.current) setOrder(null);
       },
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
-        move(id, event.key === "ArrowUp" ? -1 : 1);
+        moveTo(id, current.indexOf(id) + (event.key === "ArrowUp" ? -1 : 1));
       },
     }),
   };
 }
 
+type SortHandleProps = HTMLAttributes<HTMLElement> & {
+  ref?: ((node: HTMLElement | null) => void) | undefined;
+  draggable?: boolean | undefined;
+};
+
 /**
  * Six-dot handle, shown on hover of the enclosing `group/row`; pass
- * `handleProps(id)`. Hidden entirely when there is nothing to reorder.
+ * `handleProps(id)` and `actions(id)`. Clicking it, or Enter and Space, opens
+ * a menu of moves. Hidden entirely when there is nothing to reorder.
  */
 export function SortHandle({
   className = "",
+  actions,
   ...props
-}: HTMLAttributes<HTMLElement> & { ref?: ((node: HTMLElement | null) => void) | undefined; draggable?: boolean | undefined }) {
+}: SortHandleProps & { actions: SortAction[] }) {
+  const menuId = useId();
+  const menu = useAnchoredPanel(168);
+  const unavailable = props.tabIndex === -1 || !!props["aria-disabled"];
+  const openMenu = (element: HTMLElement) => {
+    if (!unavailable && !menu.open) menu.show(element);
+  };
   return (
-    <span
-      {...props}
-      className={cn(
-        "inline-grid size-6 place-items-center rounded-sm text-ink-3 outline-none transition-[opacity,color] focus-visible:ring-2 focus-visible:ring-accent",
-        "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
-        props.tabIndex === -1 ? "invisible" : props["aria-disabled"] ? "cursor-progress" : "cursor-grab hover:text-ink-2 active:cursor-grabbing",
-        className,
-      )}
-    >
-      <Icon name="grip" size={14} />
-    </span>
+    <>
+      <span
+        {...props}
+        aria-haspopup="menu"
+        aria-expanded={menu.open}
+        aria-controls={menuId}
+        onClick={(event) => openMenu(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openMenu(event.currentTarget);
+            return;
+          }
+          props.onKeyDown?.(event);
+        }}
+        className={cn(
+          "inline-grid size-6 place-items-center rounded-sm text-ink-3 outline-none transition-[opacity,color] focus-visible:ring-2 focus-visible:ring-accent",
+          "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100",
+          props.tabIndex === -1 ? "invisible" : props["aria-disabled"] ? "cursor-progress" : "cursor-grab hover:text-ink-2 active:cursor-grabbing",
+          className,
+        )}
+      >
+        <Icon name="grip" size={14} />
+      </span>
+      <div
+        {...menu.panelProps}
+        id={menuId}
+        role="menu"
+        aria-label={props["aria-label"]}
+        className={cn(popoverPanelClass, "p-1")}
+        onKeyDown={(event) => {
+          menu.panelProps.onKeyDown(event);
+          rovingFocus(event, "[role=menuitem]:not(:disabled)");
+        }}
+      >
+        {menu.open &&
+          actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              role="menuitem"
+              disabled={action.disabled}
+              className="flex h-8 w-full items-center rounded-md px-2.5 text-left text-sm text-ink hover:not-disabled:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none disabled:text-ink-3"
+              onClick={() => {
+                menu.close();
+                action.run();
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
+      </div>
+    </>
   );
 }
 

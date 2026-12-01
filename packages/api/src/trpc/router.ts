@@ -721,20 +721,25 @@ export const appRouter = t.router({
           color: z
             .string()
             .regex(/^#[0-9a-fA-F]{6}$/)
-            .nullable(),
+            .nullable()
+            .optional(),
           icon: z.string().trim().min(1).max(32).nullable().optional(),
           trigger: z.enum(issueTriggers).optional(),
           isDefault: z.boolean().optional(),
         }),
       )
       .mutation(({ ctx, input }) => ctx.issues.saveOption(ctx.userId, input)),
-    reorderOptions: authenticated
+    styleOption: authenticated
       .input(
-        optionRef.omit({ id: true }).extend({
-          ids: z.array(applicationId).min(1).max(500),
+        optionRef.extend({
+          color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
+          icon: z.string().trim().min(1).max(32).nullable().optional(),
         }),
       )
-      .mutation(({ ctx, input }) => ctx.issues.reorderOptions(ctx.userId, input)),
+      .mutation(({ ctx, input }) => ctx.issues.styleOption(ctx.userId, input)),
+    moveOption: authenticated
+      .input(optionRef.extend({ beforeId: applicationId.nullable() }))
+      .mutation(({ ctx, input }) => ctx.issues.moveOption(ctx.userId, input)),
     deleteOption: authenticated
       .input(optionRef)
       .mutation(({ ctx, input }) => ctx.issues.deleteOption(ctx.userId, input)),

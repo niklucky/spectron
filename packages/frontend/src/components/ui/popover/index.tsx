@@ -1,10 +1,93 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type ToggleEvent } from "react";
 import { cn } from "../cn";
 
+const panelClass = "m-0 overflow-y-auto rounded-xl border-0 bg-surface p-2 text-ink shadow-pop hairline";
+
 /**
- * Anchored panel on the native Popover API: light dismiss, Escape and focus
- * return come from the browser. It closes on scroll and resize instead of
- * drifting from its trigger. `children` receives `close`.
+ * A native `popover="auto"` panel placed under (or above) an anchor. Light
+ * dismiss comes from the browser. It closes on scroll and resize instead of
+ * drifting from its anchor, and Escape returns focus to the anchor.
+ */
+export function useAnchoredPanel(width: number) {
+  const panel = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLElement | null>(null);
+  const escaped = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState<CSSProperties>({});
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: Event) => {
+      if (!(event.target instanceof Node && panel.current?.contains(event.target))) panel.current?.hidePopover();
+    };
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+
+  /** Measures `element` and positions the panel against it. */
+  const place = (element: HTMLElement) => {
+    anchor.current = element;
+    const rect = element.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = rect.top - 12;
+    const flip = below < 260 && above > below;
+    // Every offset is explicit: the popover UA style is `inset: 0`.
+    setPosition({
+      left,
+      right: "auto",
+      width,
+      top: flip ? "auto" : rect.bottom + 6,
+      bottom: flip ? window.innerHeight - rect.top + 6 : "auto",
+      maxHeight: Math.max(160, flip ? above : below),
+    });
+  };
+
+  return {
+    open,
+    place,
+    /** Opens the panel against `element`, for anchors that are not buttons. */
+    show(element: HTMLElement) {
+      place(element);
+      panel.current?.showPopover();
+    },
+    /** Closes the panel and returns focus to its anchor. */
+    close() {
+      panel.current?.hidePopover();
+      anchor.current?.focus();
+    },
+    panelProps: {
+      ref: panel,
+      popover: "auto" as const,
+      style: { ...position, position: "fixed" } as CSSProperties,
+      onKeyDown: (event: { key: string }) => {
+        if (event.key === "Escape") escaped.current = true;
+      },
+      onToggle: (event: ToggleEvent<HTMLDivElement>) => {
+        const shown = event.newState === "open";
+        setOpen(shown);
+        if (shown)
+          requestAnimationFrame(() =>
+            panel.current
+              ?.querySelector<HTMLElement>("[aria-pressed=true], [role=menuitem]:not(:disabled), button:not(:disabled), input")
+              ?.focus(),
+          );
+        else if (escaped.current) anchor.current?.focus();
+        escaped.current = false;
+      },
+    },
+  };
+}
+
+/** Panel styles shared by anchored panels. */
+export const popoverPanelClass = panelClass;
+
+/**
+ * Button that opens an anchored panel. `children` receives `close`.
  */
 export function Popover({
   label,
@@ -30,81 +113,26 @@ export function Popover({
   children: (close: () => void) => ReactNode;
 }) {
   const id = useId();
-  const panel = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState<CSSProperties>({});
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => {
-      if (!(event.target instanceof Node && panel.current?.contains(event.target))) panel.current?.hidePopover();
-    };
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [open]);
-
-  const close = () => {
-    panel.current?.hidePopover();
-    button.current?.focus();
-  };
-
+  const panel = useAnchoredPanel(width);
   return (
     <>
       <button
-        ref={button}
         type="button"
         disabled={disabled}
         popoverTarget={id}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={panel.open}
         aria-label={triggerLabel ?? label}
         title={triggerTitle}
         className={triggerClassName}
-        onClick={() => {
-          if (open) return;
-          const rect = button.current!.getBoundingClientRect();
-          const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-          const below = window.innerHeight - rect.bottom - 12;
-          const above = rect.top - 12;
-          const flip = below < 260 && above > below;
-          // Every offset is explicit: the popover UA style is `inset: 0`.
-          setPosition({
-            left,
-            right: "auto",
-            width,
-            top: flip ? "auto" : rect.bottom + 6,
-            bottom: flip ? window.innerHeight - rect.top + 6 : "auto",
-            maxHeight: Math.max(160, flip ? above : below),
-          });
+        onClick={(event) => {
+          if (!panel.open) panel.place(event.currentTarget);
         }}
       >
         {trigger}
       </button>
-      <div
-        ref={panel}
-        id={id}
-        popover="auto"
-        role="dialog"
-        aria-label={label}
-        style={{ ...position, position: "fixed" }}
-        className={cn("m-0 overflow-y-auto rounded-xl border-0 bg-surface p-2 text-ink shadow-pop hairline", className)}
-        onToggle={(event) => {
-          const shown = event.newState === "open";
-          setOpen(shown);
-          if (shown)
-            requestAnimationFrame(() =>
-              panel.current
-                ?.querySelector<HTMLElement>("[aria-checked=true], [aria-pressed=true], button, input")
-                ?.focus(),
-            );
-        }}
-      >
-        {open && children(close)}
+      <div {...panel.panelProps} id={id} role="dialog" aria-label={label} className={cn(panelClass, className)}>
+        {panel.open && children(panel.close)}
       </div>
     </>
   );

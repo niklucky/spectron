@@ -224,12 +224,28 @@ export type IssueOptionInput = {
   name: string;
   /** Omit to append a new option, or to keep an existing option's place. */
   position?: number | undefined;
-  color: string | null;
+  /** Color and icon left out keep their current values. */
+  color?: string | null | undefined;
   icon?: string | null | undefined;
   trigger?: IssueTrigger | undefined;
   isDefault?: boolean | undefined;
 };
 export type IssueOptionKind = IssueOptionInput["kind"];
+/** An appearance change; a field left out stays as it is. */
+export type IssueOptionStyleInput = {
+  projectId: string;
+  kind: IssueOptionKind;
+  id: string;
+  color?: string | null | undefined;
+  icon?: string | null | undefined;
+};
+/** Moves option `id` before `beforeId`, or to the end when it is null. */
+export type IssueOptionMoveInput = {
+  projectId: string;
+  kind: IssueOptionKind;
+  id: string;
+  beforeId: string | null;
+};
 
 /** Urgency icons: four bars from short to tall, the first N filled. */
 export const priorityIcons = ["bars-0", "bars-1", "bars-2", "bars-3", "bars-4"] as const;
@@ -251,7 +267,9 @@ export const optionColors = [
   { name: "Indigo", value: "#5b63d3" },
 ] as const;
 export const priorityColors = optionColors.slice(0, 6);
-const singleEmoji = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator})[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200d\ufe0f\u20e3]*$/u;
+// One recommended emoji, keycaps, flags and ZWJ sequences included. Built at
+// runtime: the `v` flag is newer than the compile target.
+const singleEmoji = new RegExp("^\\p{RGI_Emoji}$", "v");
 export const isEmojiIcon = (icon: string) => icon.length <= 16 && singleEmoji.test(icon);
 /** Whether `icon` suits an option of this kind; states and tags have none. */
 export function isOptionIcon(kind: IssueOptionKind, icon: string | null | undefined): boolean {

@@ -600,43 +600,76 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
       );
     },
   );
-  await t.test("options reorder, append at the end and keep their icons", async () => {
+  await t.test("options move, append at the end and keep their icons", async () => {
     const service = createIssueService(db);
     const read = () => service.settings(owner.id, p.id);
     const live = (rows: { id: string; deletedAt: string | null }[]) => rows.filter((row) => !row.deletedAt).map((row) => row.id);
     const before = live((await read()).priorities);
-    assert.ok(before.length > 1);
-    const reversed = [...before].reverse();
-    const reorder = (user: typeof owner, ids: string[], kind = "priority") =>
-      call("issues.reorderOptions", user, { projectId: p.id, kind, ids }, true);
-    assert.equal((await reorder(member, reversed)).status, 404);
-    assert.equal((await reorder(owner, [before[0]!, before[0]!])).status, 400);
-    assert.equal((await reorder(owner, [settings.states[0]!.id])).status, 400);
-    await data(await reorder(owner, reversed));
-    assert.deepEqual(live((await read()).priorities), reversed);
-    // Options left out keep their order after the listed ones.
-    await data(await reorder(owner, [before[0]!]));
-    assert.deepEqual(live((await read()).priorities), [before[0]!, ...reversed.filter((id) => id !== before[0])]);
+    assert.ok(before.length > 2);
+    const [a, b, c] = before as [string, string, string];
+    const move = (user: typeof owner, id: string, beforeId: string | null, kind = "priority") =>
+      call("issues.moveOption", user, { projectId: p.id, kind, id, beforeId }, true);
+    assert.equal((await move(member, a, null)).status, 404);
+    assert.equal((await move(owner, a, a)).status, 400);
+    assert.equal((await move(owner, a, settings.states[0]!.id)).status, 400);
+    assert.equal((await move(owner, settings.states[0]!.id, null)).status, 400);
+    await data(await move(owner, a, null));
+    assert.deepEqual(live((await read()).priorities), [b, c, ...before.slice(3), a]);
+    await data(await move(owner, c, b));
+    assert.deepEqual(live((await read()).priorities), [c, b, ...before.slice(3), a]);
+    await data(await move(owner, a, c));
+    assert.deepEqual(live((await read()).priorities), [a, c, b, ...before.slice(3)]);
+    // Live positions run from 0.
+    assert.deepEqual((await read()).priorities.filter((row) => !row.deletedAt).map((row) => row.position), before.map((_, i) => i));
+
     const urgent = await service.saveOption(owner.id, { projectId: p.id, kind: "priority", name: "Urgent", color: "#e5484d", icon: "bars-4" });
     let priorities = (await read()).priorities;
     assert.equal(live(priorities).at(-1), urgent.id);
-    const place = priorities.find((row) => row.id === urgent.id)!.position;
+    assert.equal(urgent.position, before.length);
+    const place = urgent.position;
     await service.saveOption(owner.id, { projectId: p.id, kind: "priority", id: urgent.id, name: "Critical", color: null });
     priorities = (await read()).priorities;
     assert.deepEqual(
       (({ name, position, icon }) => ({ name, position, icon }))(priorities.find((row) => row.id === urgent.id)!),
       { name: "Critical", position: place, icon: "bars-4" },
     );
+    // A deleted last option does not hold its place, and a full range is renumbered.
+    await service.deleteOption(owner.id, { projectId: p.id, kind: "priority", id: urgent.id });
+    const next = await service.saveOption(owner.id, { projectId: p.id, kind: "priority", name: "Next", color: null });
+    assert.equal(next.position, place);
+    await service.saveOption(owner.id, { projectId: p.id, kind: "priority", id: next.id, name: "Next", color: null, position: 2147483647 });
+    const last = await service.saveOption(owner.id, { projectId: p.id, kind: "priority", name: "Last", color: null });
+    priorities = (await read()).priorities;
+    assert.deepEqual(live(priorities).slice(-2), [next.id, last.id]);
+    assert.equal(last.position, before.length + 1);
+
+    // Style changes touch only color and icon.
+    const style = (user: typeof owner, input: Record<string, unknown>) =>
+      call("issues.styleOption", user, { projectId: p.id, kind: "priority", id: last.id, ...input }, true);
+    assert.equal((await style(member, { color: "#3b82f6" })).status, 404);
+    assert.equal((await style(owner, { icon: "bug" })).status, 400);
+    await service.saveOption(owner.id, { projectId: p.id, kind: "priority", id: last.id, name: "Renamed", color: "#8b929c", icon: "bars-1" });
+    await data(await style(owner, { color: "#3b82f6" }));
+    await data(await style(owner, { icon: "bars-3" }));
+    assert.deepEqual(
+      (({ name, color, icon }) => ({ name, color, icon }))((await read()).priorities.find((row) => row.id === last.id)!),
+      { name: "Renamed", color: "#3b82f6", icon: "bars-3" },
+    );
+
     await assert.rejects(service.saveOption(owner.id, { projectId: p.id, kind: "priority", name: "Odd", color: null, icon: "bug" }));
     await assert.rejects(service.saveOption(owner.id, { projectId: p.id, kind: "tag", name: "Odd", color: null, icon: "🐛" }));
     await assert.rejects(service.saveOption(owner.id, { projectId: p.id, kind: "type", name: "Odd", color: null, icon: "not an emoji" }));
+    await assert.rejects(service.saveOption(owner.id, { projectId: p.id, kind: "type", name: "Odd", color: null, icon: "🧪🚀" }));
     const spike = await service.saveOption(owner.id, { projectId: p.id, kind: "type", name: "Spike", color: null, icon: "🧪" });
     const chore = await service.saveOption(owner.id, { projectId: p.id, kind: "type", name: "Chore", color: "#8b929c", icon: "wrench" });
+    const keycap = await service.saveOption(owner.id, { projectId: p.id, kind: "type", name: "First", color: null, icon: "1️⃣" });
     const types = (await read()).issueTypes!;
     assert.equal(types.find((row) => row.id === spike.id)!.icon, "🧪");
     assert.equal(types.find((row) => row.id === chore.id)!.icon, "wrench");
-    await data(await reorder(owner, [chore.id, spike.id], "type"));
-    assert.deepEqual(live((await read()).issueTypes!).slice(0, 2), [chore.id, spike.id]);
+    assert.equal(types.find((row) => row.id === keycap.id)!.icon, "1️⃣");
+    await data(await move(owner, chore.id, spike.id, "type"));
+    const typeOrder = live((await read()).issueTypes!);
+    assert.equal(typeOrder.indexOf(chore.id) + 1, typeOrder.indexOf(spike.id));
   });
   await t.test("tags and issue types are project-scoped, audited and retained after removal", async () => {
     const service = createIssueService(db);

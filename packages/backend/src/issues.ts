@@ -18,6 +18,8 @@ import type {
   IssueFields,
   IssueLink,
   IssueOptionInput,
+  IssueOptionMoveInput,
+  IssueOptionStyleInput,
   IssueSettings,
   IssueSnooze,
   IssueSummary,
@@ -41,6 +43,27 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type OptionalFields = { [K in keyof IssueFields]?: IssueFields[K] | undefined };
 export class IssueInputError extends Error {}
 export class IssueConflictError extends Error {}
+
+const optionTables = { state: issueState, priority: issuePriority, type: issueType, tag } as const;
+const optionTable = (kind: IssueOptionKind) => optionTables[kind];
+const maxPosition = 2147483647;
+
+/**
+ * Position after the last live option of `kind`. Call it under the project
+ * lock. Deleted options do not count; when the integer range runs out, the
+ * live options are renumbered from 0 first.
+ */
+export async function nextOptionPosition(tx: Tx, projectId: string, kind: IssueOptionKind) {
+  const table = optionTable(kind);
+  const live = and(eq(table.projectId, projectId), isNull(table.deletedAt));
+  const [last] = await tx.select({ position: max(table.position) }).from(table).where(live);
+  if (last?.position == null) return 0;
+  if (last.position < maxPosition) return last.position + 1;
+  const rows = await tx.select({ id: table.id }).from(table).where(live).orderBy(asc(table.position), asc(table.name), asc(table.id));
+  for (const [position, row] of rows.entries())
+    await tx.update(table).set({ position }).where(eq(table.id, row.id));
+  return rows.length;
+}
 
 export async function issueTagIds(tx: Tx | Database, issueId: string): Promise<string[]> {
   return (await tx.select({ id: issueTag.tagId }).from(issueTag).where(eq(issueTag.issueId, issueId))).map(t => t.id).sort();
@@ -1051,7 +1074,7 @@ export function createIssueService(db: Database) {
         await issueAccess(tx, userId, input.projectId, true, true);
         if (!input.name.trim() || input.name.length > 80)
           throw new IssueInputError("Enter a name of up to 80 characters.");
-        const table = input.kind === "state" ? issueState : input.kind === "type" ? issueType : input.kind === "tag" ? tag : issuePriority;
+        const table = optionTable(input.kind);
         const [before] = input.id
           ? await tx
               .select()
@@ -1067,19 +1090,12 @@ export function createIssueService(db: Database) {
           throw new IssueInputError("Option not found or deleted.");
         if (!isOptionIcon(input.kind, input.icon))
           throw new IssueInputError(`This icon does not suit a ${input.kind}.`);
-        let position = input.position ?? before?.position;
-        if (position === undefined) {
-          const [last] = await tx
-            .select({ position: max(table.position) })
-            .from(table)
-            .where(eq(table.projectId, input.projectId));
-          position = last?.position == null ? 0 : last.position + 1;
-        }
+        const position = input.position ?? before?.position ?? (await nextOptionPosition(tx, input.projectId, input.kind));
         const common = {
           name: input.name.trim(),
           position,
-          color: input.color,
-          // An icon left out keeps the current one.
+          // A color or icon left out keeps the current one.
+          color: input.color === undefined ? (before?.color ?? null) : input.color,
           icon: input.icon === undefined ? (before?.icon ?? null) : input.icon,
         };
         let result;
@@ -1156,30 +1172,58 @@ export function createIssueService(db: Database) {
         return { id: result!.id, position: result!.position };
       });
     },
-    /** Puts options in the order of `ids`; options left out keep their order after them. */
-    async reorderOptions(
-      userId: string,
-      input: { projectId: string; kind: IssueOptionKind; ids: string[] },
-    ) {
+    /** Changes only an option's color and icon; fields left out stay as they are. */
+    async styleOption(userId: string, input: IssueOptionStyleInput) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, input.projectId, true, true);
-        const table = input.kind === "state" ? issueState : input.kind === "type" ? issueType : input.kind === "tag" ? tag : issuePriority;
-        const rows = await tx
-          .select({ id: table.id, position: table.position, deletedAt: table.deletedAt })
+        const table = optionTable(input.kind);
+        const [before] = await tx
+          .select()
           .from(table)
-          .where(eq(table.projectId, input.projectId))
-          .orderBy(asc(table.position), asc(table.name), asc(table.id))
-          .for("update");
-        const live = rows.filter((row) => !row.deletedAt);
+          .where(and(eq(table.id, input.id), eq(table.projectId, input.projectId)));
+        if (!before || before.deletedAt) throw new IssueInputError("Option not found or deleted.");
+        if (!isOptionIcon(input.kind, input.icon))
+          throw new IssueInputError(`This icon does not suit a ${input.kind}.`);
+        const patch = {
+          ...(input.color !== undefined ? { color: input.color } : {}),
+          ...(input.icon !== undefined ? { icon: input.icon } : {}),
+        };
+        if (!Object.keys(patch).length) return;
+        await tx.update(table).set(patch).where(eq(table.id, before.id));
+        const changed = changes(before, patch);
+        if (Object.keys(changed).length)
+          await tx.insert(projectHistory).values({
+            projectId: input.projectId,
+            actorUserId: userId,
+            entityType: input.kind,
+            entityId: before.id,
+            changes: changed,
+          });
+      });
+    },
+    /**
+     * Moves one option before `beforeId`, or to the end when it is null, and
+     * numbers the live options from 0. Other options keep their order, so a
+     * tab with a stale list cannot undo someone else's moves.
+     */
+    async moveOption(userId: string, input: IssueOptionMoveInput) {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true, true);
+        const table = optionTable(input.kind);
+        const live = await tx
+          .select({ id: table.id, position: table.position })
+          .from(table)
+          .where(and(eq(table.projectId, input.projectId), isNull(table.deletedAt)))
+          .orderBy(asc(table.position), asc(table.name), asc(table.id));
         const known = new Set(live.map((row) => row.id));
-        if (new Set(input.ids).size !== input.ids.length || input.ids.some((id) => !known.has(id)))
+        if (!known.has(input.id) || input.beforeId === input.id || (input.beforeId !== null && !known.has(input.beforeId)))
           throw new IssueInputError("Some options were changed or deleted. Reload and try again.");
-        const listed = new Set(input.ids);
-        const order = [...input.ids, ...live.filter((row) => !listed.has(row.id)).map((row) => row.id)];
+        const order = live.map((row) => row.id).filter((id) => id !== input.id);
+        order.splice(input.beforeId === null ? order.length : order.indexOf(input.beforeId), 0, input.id);
         const before = new Map(live.map((row) => [row.id, row.position]));
         for (const [position, id] of order.entries()) {
           if (before.get(id) === position) continue;
-          await tx.update(table).set({ position, updatedAt: new Date() }).where(eq(table.id, id));
+          await tx.update(table).set({ position }).where(eq(table.id, id));
           await tx.insert(projectHistory).values({
             projectId: input.projectId,
             actorUserId: userId,
@@ -1196,7 +1240,7 @@ export function createIssueService(db: Database) {
     ) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, input.projectId, true, true);
-        const table = input.kind === "state" ? issueState : input.kind === "type" ? issueType : input.kind === "tag" ? tag : issuePriority;
+        const table = optionTable(input.kind);
         const [row] = await tx
           .select()
           .from(table)

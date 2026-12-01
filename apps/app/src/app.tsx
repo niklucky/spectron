@@ -189,8 +189,12 @@ function Workspace({
           await trpc.issues.saveOption.mutate(input);
           await workspace.refresh();
         },
-        reorder: async (kind: "state" | "priority" | "type" | "tag", ids: string[]) => {
-          await trpc.issues.reorderOptions.mutate({ projectId: settingsId!, kind, ids });
+        style: async (input: import("@spectron/shared").IssueOptionStyleInput) => {
+          await trpc.issues.styleOption.mutate(input);
+          await workspace.refresh();
+        },
+        move: async (input: import("@spectron/shared").IssueOptionMoveInput) => {
+          await trpc.issues.moveOption.mutate(input);
           await workspace.refresh();
         },
         remove: async (kind: "state" | "priority" | "type" | "tag", id: string) => {

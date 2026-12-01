@@ -47,7 +47,7 @@ export function PriorityIcon({
 export const isDrawnTypeIcon = (icon: string): icon is IssueTypeIcon =>
   (issueTypeIcons as readonly string[]).includes(icon);
 
-/** An issue type's drawn icon in its color, or its emoji. */
+/** An issue type's drawn icon in its color, or its emoji on a tile of that color. */
 export function TypeIcon({
   icon,
   color,
@@ -65,11 +65,17 @@ export function TypeIcon({
         <Icon name={icon} size={size} strokeWidth={2} />
       </span>
     );
+  // An emoji keeps its own colors; the chosen color tints a tile behind it.
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-grid shrink-0 place-items-center leading-none", className)}
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.9) } as CSSProperties}
+      className={cn("inline-grid shrink-0 place-items-center leading-none", color && "rounded-[4px]", className)}
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * (color ? 0.72 : 0.9)),
+        ...(color ? { background: `color-mix(in srgb, ${color} 28%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 45%, transparent)` } : {}),
+      } as CSSProperties}
     >
       {icon}
     </span>

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   isEmojiIcon,
   issueTypeIcons,
@@ -13,17 +13,18 @@ import { Icon } from "../../ui/icon";
 import { OptionMark, PriorityIcon, TypeIcon } from "../../ui/option";
 import { Popover } from "../../ui/popover";
 import { statusColor } from "../../ui/status";
+import { keepOneTabStop, rovingFocus } from "../../ui/roving";
 
 export type OptionStyle = { color: string | null; icon: string | null };
 
 const emojis = ["🐛", "✨", "✅", "📖", "⚡", "🔧", "🧪", "🚩", "📚", "❓", "🚀", "🎨", "🔥", "💡", "📝", "🔒", "📈", "🧹", "🎯", "📦"];
-const cell = "inline-grid size-6 place-items-center rounded-md transition-colors hover:bg-surface-3 aria-checked:bg-surface-3 aria-checked:ring-1 aria-checked:ring-line-2";
+const cell = "inline-grid size-6 place-items-center rounded-md transition-colors outline-none hover:bg-surface-3 focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-surface-3 aria-pressed:ring-1 aria-pressed:ring-line-2";
 const hex = /^#[0-9a-fA-F]{6}$/;
 
 /**
  * The option's mark as a button: a state's dot, a priority's bars, a type's
  * icon or a tag's color. Opens the choices that suit its kind; each pick
- * calls `onChange` at once.
+ * calls `onChange` at once with only the fields it changed.
  */
 export function OptionStylePicker({
   kind,
@@ -40,13 +41,14 @@ export function OptionStylePicker({
   /** A state's workflow type; draws its default color. */
   trigger?: IssueTrigger | undefined;
   disabled?: boolean | undefined;
-  onChange: (next: OptionStyle) => void;
+  onChange: (patch: Partial<OptionStyle>) => void;
 }) {
   const what = kind === "priority" ? "urgency icon" : kind === "type" ? "icon" : "color";
   const named = name.trim() ? `${name.trim()} ` : "";
   const mark = <OptionMark kind={kind} option={{ ...value, trigger }} size={kind === "state" || kind === "tag" ? 16 : 15} />;
-  const empty = kind === "priority" || kind === "type" ? !value.icon && !value.color : false;
-  const set = (patch: Partial<OptionStyle>) => onChange({ ...value, ...patch });
+  // A state always shows its workflow color; the rest can be blank.
+  const empty = kind !== "state" && !value.icon && !value.color;
+  const set = (patch: Partial<OptionStyle>) => onChange(patch);
   return (
     <Popover
       label={`Choose ${named}${what}`}
@@ -118,23 +120,27 @@ export function OptionStylePicker({
   );
 }
 
+/** Choices that share one Tab stop; the arrow keys move between them. */
 function Group({ label, action, children }: { label: string; action?: ReactNode; children: ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => keepOneTabStop(list.current));
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex h-5 items-center justify-between px-0.5">
         <span className="text-xs font-medium text-ink-2">{label}</span>
         {action}
       </div>
-      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-0.5">
+      <div ref={list} role="group" aria-label={label} className="flex flex-wrap gap-0.5" onKeyDown={(event) => rovingFocus(event)}>
         {children}
       </div>
     </div>
   );
 }
 
+/** Applies at once, so it is a pressed button rather than a radio. */
 function Choice({ label, checked, onPick, children }: { label: string; checked: boolean; onPick: () => void; children: ReactNode }) {
   return (
-    <button type="button" role="radio" aria-checked={checked} aria-label={label} title={label} className={cell} onClick={onPick}>
+    <button type="button" aria-pressed={checked} aria-label={label} title={label} className={cell} onClick={onPick}>
       {children}
     </button>
   );
@@ -148,27 +154,50 @@ function Clear({ onClick, children }: { onClick: () => void; children: ReactNode
   );
 }
 
-const field = "h-7 min-w-0 flex-1 rounded-md bg-surface px-2 text-sm text-ink outline-none hairline placeholder:text-ink-3 focus:border-line-2";
+const fieldClass = "h-7 min-w-0 flex-1 rounded-md bg-surface px-2 text-sm text-ink outline-none hairline placeholder:text-ink-3 focus:border-line-2";
+
+/**
+ * Keeps a text field in step with `value` until the user types, so leaving
+ * an untouched field never reapplies a value a preset has since replaced.
+ */
+function useFieldDraft(value: string) {
+  const [draft, setDraft] = useState(value);
+  const [edited, setEdited] = useState(false);
+  useEffect(() => {
+    setDraft(value);
+    setEdited(false);
+  }, [value]);
+  return {
+    draft,
+    edited,
+    edit: (next: string) => {
+      setDraft(next);
+      setEdited(true);
+    },
+    done: () => setEdited(false),
+  };
+}
 
 /** Any color as hex; applies on Enter or when leaving the field. */
 function HexField({ value, placeholder, onApply }: { value: string | null; placeholder?: string | undefined; onApply: (color: string) => void }) {
-  const [draft, setDraft] = useState(value ?? "");
-  const valid = hex.test(draft);
+  const field = useFieldDraft(value ?? "");
+  const valid = hex.test(field.draft);
   const apply = () => {
-    if (valid && draft.toLowerCase() !== value?.toLowerCase()) onApply(draft.toLowerCase());
+    if (field.edited && valid && field.draft.toLowerCase() !== value?.toLowerCase()) onApply(field.draft.toLowerCase());
+    field.done();
   };
   return (
     <label className="flex items-center gap-2 px-0.5 text-xs text-ink-2">
       <span className="shrink-0 font-medium">Custom</span>
-      <span aria-hidden="true" className="size-4 shrink-0 rounded-full hairline" style={{ background: valid ? draft : (placeholder ?? "transparent") }} />
+      <span aria-hidden="true" className="size-4 shrink-0 rounded-full hairline" style={{ background: valid ? field.draft : (placeholder ?? "transparent") }} />
       <input
-        className={cn(field, "mono", draft && !valid && "text-bad")}
+        className={cn(fieldClass, "mono", field.draft && !valid && "text-bad")}
         aria-label="Custom color, hex"
         placeholder="#5b63d3"
         maxLength={7}
         spellCheck={false}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value.startsWith("#") || !event.target.value ? event.target.value : `#${event.target.value}`)}
+        value={field.draft}
+        onChange={(event) => field.edit(event.target.value.startsWith("#") || !event.target.value ? event.target.value : `#${event.target.value}`)}
         onBlur={apply}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
@@ -183,22 +212,23 @@ function HexField({ value, placeholder, onApply }: { value: string | null; place
 
 /** Any other emoji, typed or pasted. */
 function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string) => void }) {
-  const [draft, setDraft] = useState(value);
-  const trimmed = draft.trim();
+  const field = useFieldDraft(value);
+  const trimmed = field.draft.trim();
   const valid = isEmojiIcon(trimmed);
   const apply = () => {
-    if (valid && trimmed !== value) onApply(trimmed);
+    if (field.edited && valid && trimmed !== value) onApply(trimmed);
+    field.done();
   };
   return (
     <label className="flex items-center gap-2 px-0.5 text-xs text-ink-2">
       <span className="shrink-0 font-medium">Other emoji</span>
       <input
-        className={cn(field, trimmed && !valid && "text-bad")}
+        className={cn(fieldClass, trimmed && !valid && "text-bad")}
         aria-label="Other emoji"
         placeholder="Type or paste one"
         maxLength={16}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        value={field.draft}
+        onChange={(event) => field.edit(event.target.value)}
         onBlur={apply}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
@@ -207,7 +237,7 @@ function EmojiField({ value, onApply }: { value: string; onApply: (emoji: string
           }
         }}
       />
-      {valid && trimmed !== value && <Icon name="check" size={13} className="shrink-0 text-ink-3" />}
+      {field.edited && valid && trimmed !== value && <Icon name="check" size={13} className="shrink-0 text-ink-3" />}
     </label>
   );
 }

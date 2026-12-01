@@ -207,7 +207,8 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.match(await ok(["project", "list"]), /SP\s+owner\s+Spectron/);
   const projectText = await ok(["project", "view", "sp"]);
   assert.match(projectText, /Statuses: Todo \(opened, default\), In progress/);
-  assert.match(projectText, /Tags: agents, backend/);
+  // Tags follow the project order.
+  assert.match(projectText, /Tags: backend, agents/);
   assert.match(projectText, /member <member@example\.test>/);
 
   // Create, with a description from stdin and an attachment.
