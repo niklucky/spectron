@@ -14,6 +14,7 @@ import {
   type GitAdapterFactory,
   type AICredentialCheck,
   createExportService,
+  createSentryService,
   createTrackerService,
   createFieldService,
   createJiraService,
@@ -94,6 +95,7 @@ export function createAPI(
   const fields = createFieldService(db);
   const jira = createJiraService(db, files, integrationSecret);
   const exports = createExportService(db, jira, tracker);
+  const sentry = createSentryService(db, integrationSecret);
   const projects = createProjectService(db);
   const invitations = createInvitationService(db, {
     appURL,
@@ -122,7 +124,7 @@ export function createAPI(
               ? 3 * 1024 * 1024
               // A 128×128 RGBA PNG can exceed the small default once base64-encoded.
               : c.req.path === "/api/auth/update-user" ? 128 * 1024
-              : c.req.path.startsWith("/api/git/webhooks/") ? 1024 * 1024 : 16 * 1024,
+              : c.req.path.startsWith("/api/git/webhooks/") || c.req.path.startsWith("/api/integrations/sentry/") ? 1024 * 1024 : 16 * 1024,
           // Hono's default throws, which the error handler below would turn into a 500.
           onError: (c: Context) =>
             c.req.path.startsWith("/api/v1/")
@@ -160,6 +162,10 @@ export function createAPI(
   if (cliDist) api.route("/cli", createCliRoutes({ appURL, dist: cliDist }));
   api.post("/api/git/webhooks/:connectionId", async c => {
     try { await gitWorkflow.webhook(c.req.param("connectionId"), c.req.raw.headers, await c.req.text()); return c.json({ accepted: true }); }
+    catch { return c.json({ error: "Webhook rejected" }, 403); }
+  });
+  api.post("/api/integrations/sentry/:integrationId", async c => {
+    try { await sentry.webhook(c.req.param("integrationId"), c.req.raw.headers, await c.req.text()); return c.json({ accepted: true }); }
     catch { return c.json({ error: "Webhook rejected" }, 403); }
   });
   api.get("/api/health", (c) => c.json({ status: "ok" }));
@@ -226,6 +232,7 @@ export function createAPI(
           handoffs,
           apiTokens,
           oauthApps,
+          sentry,
         ),
     });
   });

@@ -55,6 +55,7 @@ const providerDescriptions: Record<string, string> = {
   yandex: "Connect a queue, map its values, then import issues or push local changes.",
   github: "Connect an account and choose the repositories this project’s agents may work in.",
   gitlab: "Connect your GitLab instance and choose the repositories this project’s agents may work in.",
+  sentry: "Every new Sentry issue becomes an issue here, and resolving it on either side resolves it on the other.",
 };
 
 export function ProjectSettingsPage({
@@ -63,6 +64,7 @@ export function ProjectSettingsPage({
   onClose,
   onArchive,
   yandexSettings,
+  sentrySettings,
   gitSettings,
   localAppSettings,
   externalBusy = false,
@@ -72,6 +74,7 @@ export function ProjectSettingsPage({
   /** Owner-only. Archives the project; the caller navigates away afterwards. */
   onArchive?: (() => Promise<void>) | undefined;
   yandexSettings?: ReactNode;
+  sentrySettings?: ReactNode;
   gitSettings?: (provider: "github" | "gitlab") => ReactNode;
   localAppSettings?: ReactNode;
   externalBusy?: boolean;
@@ -165,6 +168,8 @@ export function ProjectSettingsPage({
             <JiraSettings actions={actions.jira} owner={owner} onBusyChange={setBusy} />
           ) : provider === "github" || provider === "gitlab" ? (
             gitSettings?.(provider)
+          ) : provider === "sentry" ? (
+            sentrySettings
           ) : (
             yandexSettings
           )

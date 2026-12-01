@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { createHmac, randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { createDatabase, migrateDatabase, schema } from "@spectron/db";
+import { createId } from "@spectron/shared";
+import { createIssueService, createSentryService } from "@spectron/backend";
+
+const secret = "sentry-test-secret-at-least-32-characters";
+const clientSecret = "c0ffee".repeat(10);
+
+type Call = { url: string; method: string; body: unknown };
+async function fixture(t: TestContext) {
+  const url = new URL(process.env.TEST_DATABASE_URL || "postgresql://spectron:spectron@127.0.0.1:5442/spectron");
+  const admin = createDatabase(url.toString()),
+    name = `test_sentry_${randomUUID().replaceAll("-", "")}`;
+  await admin.pool.query(`CREATE DATABASE "${name}"`);
+  url.pathname = `/${name}`;
+  const { db, pool } = createDatabase(url.toString());
+  t.after(async () => {
+    await pool.end();
+    await admin.pool.query(`DROP DATABASE "${name}"`);
+    await admin.pool.end();
+  });
+  await migrateDatabase(db);
+  const owner = createId(), member = createId(), projectId = createId();
+  for (const id of [owner, member])
+    await db.insert(schema.user).values({ id, name: id, email: `${id}@example.test`, emailVerified: true });
+  await db.insert(schema.project).values({ id: projectId, name: "Shop", key: "SHOP" });
+  await db.insert(schema.projectMember).values([
+    { projectId, userId: owner, role: "owner" },
+    { projectId, userId: member, role: "member" },
+  ]);
+  const states = { open: createId(), progress: createId(), done: createId(), cancelled: createId() };
+  await db.insert(schema.issueState).values([
+    { id: states.open, projectId, name: "Open", trigger: "opened", position: 0, isDefault: true },
+    { id: states.progress, projectId, name: "In progress", trigger: "in_progress", position: 1 },
+    { id: states.done, projectId, name: "Done", trigger: "finished", position: 2 },
+    { id: states.cancelled, projectId, name: "Won't do", trigger: "cancelled", position: 3 },
+  ]);
+  const bug = createId();
+  await db.insert(schema.issueType).values([
+    { id: createId(), projectId, name: "Task", position: 0, isDefault: true },
+    { id: bug, projectId, name: "Bug", position: 1 },
+  ]);
+  const calls: Call[] = [];
+  const replies: Array<number> = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const target = String(input);
+    calls.push({ url: target, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (target.endsWith("/projects/")) return Response.json([{ slug: "web" }, { slug: "api" }]);
+    const status = replies.shift() ?? 200;
+    return status === 200 ? Response.json({ status: "ok" }) : new Response("{}", { status });
+  }) as typeof fetch;
+  const sentry = createSentryService(db, secret, fakeFetch);
+  const issues = createIssueService(db);
+  return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies };
+}
+
+function delivery(action: string, issue: Record<string, unknown>, key = clientSecret, requestId: string | null = randomUUID()) {
+  const body = JSON.stringify({ action, installation: { uuid: "x" }, data: { issue }, actor: { type: "application" } });
+  const headers = new Headers({
+    "sentry-hook-resource": "issue",
+    "sentry-hook-signature": createHmac("sha256", key).update(body).digest("hex"),
+    ...(requestId ? { "request-id": requestId } : {}),
+  });
+  return [headers, body] as const;
+}
+const sentryIssue = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  shortId: `WEB-${id}`,
+  title: "TypeError: Cannot read properties of undefined (reading 'total')",
+  culprit: "app/cart.ts in total",
+  level: "error",
+  platform: "javascript",
+  project: { slug: "web", name: "Web" },
+  firstSeen: "2026-12-01T10:00:00.000000Z",
+  count: "42",
+  userCount: 7,
+  metadata: { type: "TypeError", value: "Cannot read properties of undefined (reading 'total')" },
+  web_url: `https://acme.sentry.io/issues/${id}/`,
+  ...extra,
+});
+
+async function connect(f: Awaited<ReturnType<typeof fixture>>, projects: string[] = []) {
+  await f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://sentry.io", organization: "acme", token: "sntrys_token", clientSecret, projects });
+  return (await f.sentry.get(f.owner, f.projectId))!;
+}
+async function linked(f: Awaited<ReturnType<typeof fixture>>, sentryIssueId: string) {
+  const [row] = await f.db.select({ link: schema.sentryIssue, issue: schema.issue }).from(schema.sentryIssue)
+    .innerJoin(schema.issue, eq(schema.issue.id, schema.sentryIssue.issueId))
+    .where(eq(schema.sentryIssue.sentryIssueId, sentryIssueId));
+  return row;
+}
+const integrationId = (path: string) => path.split("/").pop()!;
+
+test("connecting checks the token and limits who can configure it", async (t) => {
+  const f = await fixture(t);
+  await assert.rejects(f.sentry.save(f.member, { projectId: f.projectId, baseUrl: "", organization: "acme", token: "t", clientSecret, projects: [] }), /not editable/);
+  await assert.rejects(f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://evil.example", organization: "acme", token: "t", clientSecret, projects: [] }), /sentry\.io/);
+  await assert.rejects(f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "", organization: "acme", token: "t", clientSecret, projects: ["mobile"] }), /no project mobile/);
+  const connection = await connect(f, ["web"]);
+  assert.equal(connection.connected, true);
+  assert.deepEqual(connection.projects, ["web"]);
+  assert.equal(f.calls[0]!.url, "https://sentry.io/api/0/organizations/acme/projects/");
+  await assert.rejects(f.sentry.get(f.member, f.projectId), /not editable/);
+  // Saving again keeps the stored token and secret.
+  await f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://sentry.io", organization: "acme", projects: [] });
+  assert.deepEqual((await f.sentry.get(f.owner, f.projectId))!.projects, []);
+  await f.sentry.disconnect(f.owner, f.projectId);
+  assert.equal((await f.sentry.get(f.owner, f.projectId))!.connected, false);
+  await assert.rejects(f.sentry.webhook(integrationId(connection.webhookPath), ...delivery("created", sentryIssue("1"))), /not configured/);
+});
+
+test("new Sentry issues become Spectron issues once", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f, ["web"])).webhookPath);
+  await assert.rejects(f.sentry.webhook(id, ...delivery("created", sentryIssue("100"), "wrong-secret")), /signature/);
+  const [headers, body] = delivery("created", sentryIssue("100"));
+  await f.sentry.webhook(id, headers, body);
+  await f.sentry.webhook(id, headers, body); // Sentry retried the same delivery.
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("100"))); // A second delivery about it.
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("101", { project: { slug: "api" } }))); // Filtered out.
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("102"))); // Never seen while open.
+  const issues = await f.db.select().from(schema.issue).where(eq(schema.issue.projectId, f.projectId));
+  assert.equal(issues.length, 1);
+  const issue = issues[0]!;
+  assert.equal(issue.title, "TypeError: Cannot read properties of undefined (reading 'total')");
+  assert.equal(issue.stateId, f.states.open);
+  assert.equal(issue.issueTypeId, f.bug);
+  assert.equal(issue.authorId, null);
+  assert.match(issue.description, /\[Open WEB-100 in Sentry\]\(https:\/\/acme\.sentry\.io\/issues\/100\/\)/);
+  assert.match(issue.description, /\*\*Events:\*\* 42/);
+  const [author] = await f.db.select().from(schema.externalIdentity).where(eq(schema.externalIdentity.id, issue.externalAuthorId!));
+  assert.equal(author!.displayName, "Sentry");
+  const settings = await f.issues.settings(f.owner, f.projectId);
+  assert.equal(settings.externalIdentities!.find(i => i.id === author!.id)!.source, "sentry");
+  const list = await f.issues.list(f.owner, f.projectId);
+  assert.equal(list[0]!.key, "SHOP-1");
+  assert.equal((await f.sentry.get(f.owner, f.projectId))!.linkedIssues, 1);
+});
+
+test("Sentry status changes move the Spectron issue", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f)).webhookPath);
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("200")));
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("200")));
+  assert.equal((await linked(f, "200"))!.issue.stateId, f.states.done);
+  await f.sentry.webhook(id, ...delivery("unresolved", sentryIssue("200")));
+  const reopened = (await linked(f, "200"))!;
+  assert.equal(reopened.issue.stateId, f.states.open);
+  const comments = await f.db.select().from(schema.issueComment).where(eq(schema.issueComment.issueId, reopened.issue.id));
+  assert.equal(comments.length, 1);
+  assert.match(JSON.stringify(comments[0]!.body), /happening again/);
+  await f.sentry.webhook(id, ...delivery("archived", sentryIssue("200")));
+  assert.equal((await linked(f, "200"))!.issue.stateId, f.states.cancelled);
+  // Nothing went back to Sentry: these changes came from it.
+  await f.sentry.tick();
+  assert.equal(f.calls.filter(c => c.method === "PUT").length, 0);
+});
+
+test("Spectron status changes reach Sentry without echoing back", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f)).webhookPath);
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("300")));
+  const { issue } = (await linked(f, "300"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.progress });
+  assert.equal((await linked(f, "300"))!.link.pendingStatus, null); // Still unresolved in Sentry.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  assert.equal((await linked(f, "300"))!.link.pendingStatus, "resolved");
+  // Sentry reports the old status before our change reaches it: Spectron keeps the local change.
+  await f.sentry.webhook(id, ...delivery("unresolved", sentryIssue("300")));
+  assert.equal((await linked(f, "300"))!.issue.stateId, f.states.done);
+  await f.sentry.tick();
+  const put = f.calls.find(c => c.method === "PUT")!;
+  assert.equal(put.url, "https://sentry.io/api/0/organizations/acme/issues/300/");
+  assert.deepEqual(put.body, { status: "resolved" });
+  const after = (await linked(f, "300"))!.link;
+  assert.equal(after.pendingStatus, null);
+  assert.equal(after.remoteStatus, "resolved");
+  // Sentry's webhook for our own change changes nothing.
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("300")));
+  assert.equal((await linked(f, "300"))!.issue.stateId, f.states.done);
+  const history = await f.db.select().from(schema.issueHistory).where(and(eq(schema.issueHistory.issueId, issue.id), eq(schema.issueHistory.action, "updated")));
+  assert.equal(history.length, 2);
+});
+
+test("failed status updates retry, then show in settings", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f)).webhookPath);
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("400")));
+  const { issue } = (await linked(f, "400"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.cancelled });
+  f.replies.push(503);
+  await f.sentry.tick();
+  let link = (await linked(f, "400"))!.link;
+  assert.equal(link.pendingStatus, "ignored");
+  assert.equal(link.attempts, 1);
+  assert.ok(link.nextAttemptAt! > new Date());
+  await f.db.update(schema.sentryIssue).set({ nextAttemptAt: new Date(0) }).where(eq(schema.sentryIssue.sentryIssueId, "400"));
+  f.replies.push(403);
+  await f.sentry.tick();
+  link = (await linked(f, "400"))!.link;
+  assert.equal(link.nextAttemptAt, null);
+  const failed = (await f.sentry.get(f.owner, f.projectId))!.failed;
+  assert.deepEqual(failed.map(x => x.key), ["SHOP-1"]);
+  assert.match(failed[0]!.error, /permission/);
+  // Moving the issue again queues a fresh attempt.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.sentry.tick();
+  assert.equal((await linked(f, "400"))!.link.remoteStatus, "resolved");
+  assert.deepEqual((await f.sentry.get(f.owner, f.projectId))!.failed, []);
+});

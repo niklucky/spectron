@@ -30,3 +30,4 @@ export * from "./api-tokens";
 export * from "./flow";
 export { equalJson } from "./equal-json";
 export * from "./release-notes";
+export * from "./sentry";

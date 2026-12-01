@@ -16,6 +16,7 @@ import type {
   InvitationService,
   ApiTokenService,
   OAuthAppService,
+  SentryService,
 } from "@spectron/backend";
 
 export type Context = {
@@ -38,6 +39,7 @@ export type Context = {
   comments: CommentService;
   worklogs: WorklogService;
   activity: ActivityService;
+  sentry: SentryService;
 };
 export async function createContext(
   auth: Auth,
@@ -60,12 +62,14 @@ export async function createContext(
   handoffs: Context["handoffs"],
   apiTokens: ApiTokenService,
   oauthApps: OAuthAppService,
+  sentry: SentryService,
 ): Promise<Context> {
   const session = await auth.api.getSession({ headers: request.headers });
   return {
     userId: session?.user.id || null,
     apiTokens,
     oauthApps,
+    sentry,
     ai,
     handoffs,
     runs,

@@ -24,6 +24,8 @@ export type IssuePriority = Omit<IssueState, "trigger" | "isDefault">;
 export type IssueType = IssuePriority & { isDefault: boolean };
 export type ExternalIdentitySummary = {
   id: string;
+  /** Where the identity comes from; "sentry" is the Sentry integration itself, never an assignee. */
+  source: "jira" | "tracker" | "sentry";
   externalId: string;
   displayName: string;
   localUserId: string | null;

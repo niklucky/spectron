@@ -2,6 +2,7 @@ import { jiraImportActivity } from "@spectron/shared";
 import { exportActionsFor } from "./lib/export-actions";
 import { GitSettings } from "./git-settings";
 import { ProjectIntegrationSettings } from "./project-integration-settings";
+import { SentrySettings } from "./sentry-settings";
 import type {
   WorklogFields,
   WorklogPage,
@@ -549,14 +550,16 @@ function Workspace({
     ],
   );
   const loadIntegrations = useMemo(() => async () => {
-    const [jira, tracker, git] = await Promise.all([
+    const [jira, tracker, git, sentry] = await Promise.all([
       trpc.jira.get.query({ projectId: settingsId! }),
       trpc.tracker.get.query({ projectId: settingsId! }),
       trpc.git.connections.query({ projectId: settingsId! }),
+      trpc.sentry.get.query({ projectId: settingsId! }),
     ]);
     return [
       ...git.map(c => ({ id: c.id, provider: c.provider, name: c.name, key: c.provider === "github" ? "GitHub" : "GitLab", url: c.baseURL, account: c.actor?.login ?? "Not verified", connectedAt: c.createdAt, lastSyncAt: null, status: c.checkStatus === "passed" ? "Identity verified" : c.checkStatus === "failed" ? "Check failed" : "Not checked" })),
       ...(jira ? [{ provider: "jira", name: "Jira Cloud", key: jira.projectKey, url: jira.baseUrl, account: jira.email, connectedAt: jira.createdAt, lastSyncAt: jira.lastImportedAt, activity: jiraImportActivity(jira), importStopping: jira.importCancelled, importProgress: !jira.importRunId || jira.importProgress?.id === jira.importRunId ? jira.importProgress : null }] : []),
+      ...(sentry?.connected ? [{ provider: "sentry", name: "Sentry", key: sentry.organization, url: `https://${sentry.organization}.sentry.io`, account: sentry.projects.length ? sentry.projects.join(", ") : "All projects", connectedAt: sentry.createdAt, lastSyncAt: sentry.lastDeliveryAt, status: sentry.failed.length ? "Sync errors" : "Connected" }] : []),
       ...(tracker ? [{ provider: "yandex", name: "Yandex Tracker", key: tracker.queue, url: `https://tracker.yandex.ru/${encodeURIComponent(tracker.queue)}`, account: tracker.organizationId, connectedAt: tracker.createdAt, lastSyncAt: null }] : []),
     ];
   }, [settingsId]);
@@ -814,6 +817,13 @@ function Workspace({
               }}
               gitSettings={provider => settingsProject.role === "owner" ? <GitSettings key={`${settingsProject.id}:${provider}`} projectId={settingsProject.id} provider={provider} onBusyChange={setIntegrationBusy} /> : <p className="muted">Only the project owner can manage Git connections.</p>}
               localAppSettings={<LocalAppSettings projectId={settingsProject.id} userId={user.id} repositories={issueActions.runs!.repositories} />}
+              sentrySettings={
+                settingsProject.role === "owner" ? (
+                  <SentrySettings projectId={settingsProject.id} onBusyChange={setIntegrationBusy} />
+                ) : (
+                  <p className="muted">Only the project owner can manage Sentry.</p>
+                )
+              }
               yandexSettings={
                 settingsProject.role === "owner" ? (
                   <ProjectIntegrationSettings

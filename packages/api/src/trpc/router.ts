@@ -321,6 +321,17 @@ export const appRouter = t.router({
     retry: authenticated.input(exportScope.extend({ id: applicationId })).mutation(({ ctx, input }) => ctx.exports.retry(ctx.userId, input.projectId, input.provider, input.id)),
     reconcile: authenticated.input(exportScope.extend({ id: applicationId, remoteId: z.string().trim().min(1).max(200) })).mutation(({ ctx, input }) => ctx.exports.reconcile(ctx.userId, input.projectId, input.provider, input.id, input.remoteId)),
   }),
+  sentry: t.router({
+    get: authenticated.input(issueScope).query(({ ctx, input }) => ctx.sentry.get(ctx.userId, input.projectId)),
+    save: authenticated.input(issueScope.extend({
+      baseUrl: z.string().trim().max(200),
+      organization: z.string().trim().min(1).max(64),
+      token: z.string().trim().min(1).max(4096).optional(),
+      clientSecret: z.string().trim().min(1).max(4096).optional(),
+      projects: z.array(z.string().trim().min(1).max(64)).max(100),
+    })).mutation(({ ctx, input }) => ctx.sentry.save(ctx.userId, input)),
+    disconnect: authenticated.input(issueScope).mutation(({ ctx, input }) => ctx.sentry.disconnect(ctx.userId, input.projectId)),
+  }),
   tracker: t.router({
     pushIssue: authenticated
       .input(issueScope.extend({ id: applicationId }))

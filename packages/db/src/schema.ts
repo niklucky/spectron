@@ -556,6 +556,8 @@ export const externalIdentity = pgTable(
       .references(() => jiraIntegration.id, { onDelete: "restrict" }),
     trackerIntegrationId: text("tracker_integration_id")
       .references(() => projectIntegration.id, { onDelete: "restrict" }),
+    sentryIntegrationId: text("sentry_integration_id")
+      .references(() => sentryIntegration.id, { onDelete: "restrict" }),
     externalId: text("external_id").notNull(),
     displayName: text("display_name").notNull(),
     avatarUrl: text("avatar_url"),
@@ -570,7 +572,8 @@ export const externalIdentity = pgTable(
       t.externalId,
     ),
     uniqueIndex("external_identities_tracker_unique").on(t.trackerIntegrationId, t.externalId),
-    check("external_identities_one_source", sql`num_nonnulls(${t.integrationId}, ${t.trackerIntegrationId}) = 1`),
+    uniqueIndex("external_identities_sentry_unique").on(t.sentryIntegrationId, t.externalId),
+    check("external_identities_one_source", sql`num_nonnulls(${t.integrationId}, ${t.trackerIntegrationId}, ${t.sentryIntegrationId}) = 1`),
   ],
 );
 
@@ -1316,3 +1319,48 @@ export const gitWebhookDelivery = pgTable("git_webhook_deliveries", {
   connectionId: text("connection_id").notNull().references(() => gitConnection.id, { onDelete: "cascade" }),
   deliveryId: text("delivery_id").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [uniqueIndex("git_webhook_delivery_unique").on(t.connectionId, t.deliveryId)]);
+
+/**
+ * A project's Sentry connection. The row outlives a disconnect (token and secret
+ * cleared) because the "Sentry" author identity and issue links point at it;
+ * reconnecting picks the links up again.
+ */
+export const sentryIntegration = pgTable("sentry_integrations", {
+  id: text("id").$defaultFn(createId).primaryKey(),
+  projectId: text("project_id").notNull().unique().references(() => project.id, { onDelete: "restrict" }),
+  /** The owner who connected Sentry; issue history records changes from Sentry as theirs. */
+  actorId: text("actor_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  baseUrl: text("base_url").notNull(),
+  organization: text("organization").notNull(),
+  encryptedToken: text("encrypted_token"),
+  encryptedSecret: text("encrypted_secret"),
+  /** Sentry project slugs whose issues come in; empty means every project. */
+  sentryProjects: text("sentry_projects").array().default(sql`'{}'::text[]`).notNull(),
+  lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
+  ...dates(),
+}, t => [check("sentry_integrations_connected", sql`(${t.encryptedToken} IS NULL) = (${t.encryptedSecret} IS NULL)`)]);
+/**
+ * One Sentry issue (a group of events) per Spectron issue. `pendingStatus` is a
+ * status change made in Spectron that still has to reach Sentry; while it is set,
+ * Sentry's webhooks update `remoteStatus` but leave the Spectron issue alone.
+ */
+export const sentryIssue = pgTable("sentry_issues", {
+  integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "restrict" }),
+  sentryIssueId: text("sentry_issue_id").notNull(),
+  shortId: text("short_id"),
+  issueId: text("issue_id").notNull().unique().references(() => issue.id, { onDelete: "restrict" }),
+  remoteStatus: text("remote_status").$type<import("@spectron/shared").SentryStatus>().notNull(),
+  pendingStatus: text("pending_status").$type<import("@spectron/shared").SentryStatus>(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  error: text("error"),
+  ...dates(),
+}, t => [
+  primaryKey({ columns: [t.integrationId, t.sentryIssueId] }),
+  index("sentry_issues_pending").on(t.nextAttemptAt).where(sql`${t.pendingStatus} IS NOT NULL`),
+]);
+export const sentryDelivery = pgTable("sentry_deliveries", {
+  integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "cascade" }),
+  requestId: text("request_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [primaryKey({ columns: [t.integrationId, t.requestId] })]);

@@ -316,6 +316,13 @@
       "when": 1796121134903,
       "tag": "0044_issue_type_default",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796163461854,
+      "tag": "0045_sentry_integration",
+      "breakpoints": true
     }
   ]
 }

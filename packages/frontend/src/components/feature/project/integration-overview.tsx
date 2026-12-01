@@ -26,6 +26,7 @@ export const integrationProviders = [
   { id: "yandex", name: "Yandex Tracker", description: "Connect a queue and sync your team’s work." },
   { id: "gitlab", name: "GitLab", description: "Repositories from your own GitLab instance, for agents." },
   { id: "github", name: "GitHub", description: "Repositories your project’s agents can work in." },
+  { id: "sentry", name: "Sentry", description: "New errors arrive as issues; resolving syncs both ways." },
 ] as const;
 export const integrationName = (provider: string) =>
   integrationProviders.find((p) => p.id === provider)?.name ?? provider;
@@ -39,7 +40,7 @@ function host(url: string) {
 }
 function lastSync(connection: IntegrationSummary) {
   if (connection.provider === "github" || connection.provider === "gitlab") return null;
-  if (connection.provider === "yandex") return null;
+  if (connection.provider === "yandex" || connection.provider === "sentry") return null;
   return connection.lastSyncAt ? `Last sync ${formatDateTime(connection.lastSyncAt)}` : "Never synced";
 }
 
@@ -92,7 +93,7 @@ export function IntegrationOverview({ owner, load, onSelect }: {
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-base font-medium text-ink">{connection.name}</span>
-                        <Pill tone="ok">{connection.status ?? "Connected"}</Pill>
+                        <Pill tone={/failed|errors/i.test(connection.status ?? "") ? "warn" : "ok"}>{connection.status ?? "Connected"}</Pill>
                       </span>
                       <span className="truncate text-sm text-ink-2">{meta}</span>
                     </span>
@@ -151,6 +152,13 @@ export function IntegrationLogo({ provider, size = "md", className = "" }: { pro
       <span className={box} aria-hidden="true">
         <img className={cn(img, "dark:hidden")} src="/assets/integrations/github-black.svg" alt="" />
         <img className={cn(img, "hidden dark:block")} src="/assets/integrations/github-white.svg" alt="" />
+      </span>
+    );
+  if (provider === "sentry")
+    return (
+      <span className={box} aria-hidden="true">
+        <img className={cn(img, "scale-75 dark:hidden")} src="/assets/integrations/sentry.svg" alt="" />
+        <img className={cn(img, "hidden scale-75 dark:block")} src="/assets/integrations/sentry-white.svg" alt="" />
       </span>
     );
   if (provider === "gitlab")
