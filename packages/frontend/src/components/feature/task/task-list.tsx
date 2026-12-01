@@ -6,6 +6,7 @@ import { Icon } from "../../ui/icon";
 import { IconButton } from "../../ui/button";
 import { ListGroup } from "../../ui/list";
 import { cn } from "../../ui/cn";
+import { Spinner } from "../../ui/status";
 import { TaskItem, taskActivityTime } from "./task-item";
 import type { Project, TaskListItem } from "./types";
 import { CustomSnoozeDialog, type SnoozeActions } from "./snooze";
@@ -108,12 +109,12 @@ function ListProgress({ shown, total, root, onMore }: ListProgressProps) {
   }, [root, shown, remaining]);
   if (total <= taskListPageSize) return null;
   return (
-    <p ref={sentinel} className="px-4 pt-3 pb-1 text-center text-sm text-ink-3 tabular-nums" role="status">
+    <p ref={sentinel} className="flex items-center justify-center gap-2 px-4 pt-3 pb-1 text-sm text-ink-3 tabular-nums" role="status">
       {remaining > 0 ? (
         <>
-          Loaded {formatCount.format(shown)} of {formatCount.format(total)}
-          <span aria-hidden> · </span>
-          Loading {formatCount.format(Math.min(taskListPageSize, remaining))} more…
+          <span aria-hidden className="flex"><Spinner size={12} /></span>
+          {formatCount.format(shown)} of {formatCount.format(total)}. Loading{" "}
+          {formatCount.format(Math.min(taskListPageSize, remaining))} more…
         </>
       ) : (
         <>All {formatCount.format(total)} loaded</>
