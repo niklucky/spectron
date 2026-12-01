@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { IssueSettings, IssueSummary } from "@spectron/shared";
 import { Popover } from "../../ui/popover";
 import { Icon } from "../../ui/icon";
@@ -7,6 +7,8 @@ import { cn } from "../../ui/cn";
 
 const RECENT = 5;
 const RESULTS = 8;
+/** Row key of "Remove parent"; issue ids are never empty. */
+const REMOVE = "";
 
 /** The issue and its descendants: making any of them the parent would form a cycle. */
 export function descendantsOf(id: string, issues: IssueSummary[]) {
@@ -84,6 +86,17 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, onChange,
 }) {
   const parent = issue.parentId ? issues.find(i => i.id === issue.parentId) : undefined;
   const parentState = parent && settings.states.find(s => s.id === parent.stateId);
+  // Lives here, not in the panel, so closing and reopening mid-save can't start a second save.
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const save = async (parentId: string | null) => {
+    if (savingRef.current) return false;
+    if (parentId === issue.parentId) return true;
+    savingRef.current = true;
+    setSaving(true);
+    try { return await onChange(parentId); }
+    finally { savingRef.current = false; setSaving(false); }
+  };
   return (
     <span className="group/parent flex min-w-0 items-center gap-0.5">
       <Popover
@@ -106,7 +119,9 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, onChange,
             issue={issue}
             issues={issues}
             settings={settings}
-            onPick={async parentId => { if (parentId === issue.parentId || await onChange(parentId)) close(); }}
+            saving={saving}
+            onPick={save}
+            onDone={close}
           />
         )}
       </Popover>
@@ -125,32 +140,41 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, onChange,
   );
 }
 
-function ParentSearch({ issue, issues, settings, onPick }: {
+function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
   issue: IssueSummary;
   issues: IssueSummary[];
   settings: IssueSettings;
-  onPick: (parentId: string | null) => Promise<void>;
+  saving: boolean;
+  /** Resolves true once the parent is saved (or unchanged). */
+  onPick: (parentId: string | null) => Promise<boolean>;
+  onDone: () => void;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
-  // -1: nothing chosen yet, so the first match is active. "Remove parent" is
-  // never active by default: Enter on a search with no matches does nothing.
-  const [active, setActive] = useState(-1);
-  const [saving, setSaving] = useState(false);
+  // The active row by key, so live updates to the list can't move it onto
+  // another row. null, or a key no longer listed: the first match is active.
+  // "Remove parent" is never active by default: Enter on a search with no
+  // matches does nothing.
+  const [active, setActive] = useState<string | null>(null);
+  // Only the panel that started a save closes when it succeeds; a panel
+  // reopened in the meantime stays open.
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const matches = useMemo(() => parentMatches(issue, issues, query), [issue, issues, query]);
   // "Remove parent" is the last row while the issue has one.
-  const rows = matches.length + (issue.parentId ? 1 : 0);
-  const current = active < 0 ? (matches.length ? 0 : -1) : Math.min(active, rows - 1);
+  const keys = [...matches.map(m => m.issue.id), ...(issue.parentId ? [REMOVE] : [])];
+  const activeIndex = active === null ? -1 : keys.indexOf(active);
+  const current = activeIndex >= 0 ? activeIndex : matches.length ? 0 : -1;
   useEffect(() => {
     if (current >= 0) document.getElementById(`${id}-${current}`)?.scrollIntoView({ block: "nearest" });
   }, [id, current]);
   const searching = !!query.trim();
-  const pick = async (parentId: string | null) => {
+  const choose = async (index: number) => {
     if (saving) return;
-    setSaving(true);
-    try { await onPick(parentId); } finally { setSaving(false); }
+    const key = keys[index];
+    if (key === undefined) return;
+    if (await onPick(key === REMOVE ? null : key) && mounted.current) onDone();
   };
-  const choose = (index: number) => void pick(index < matches.length ? matches[index]!.issue.id : null);
   const option = "flex cursor-pointer gap-2.5 rounded-lg px-2.5 text-sm aria-selected:bg-surface-2 aria-disabled:cursor-default aria-disabled:opacity-60";
   return (
     <div className="flex flex-col">
@@ -166,17 +190,18 @@ function ParentSearch({ issue, issues, settings, onPick }: {
           placeholder="Search by key, title or description…"
           value={query}
           className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
-          onChange={event => { setQuery(event.target.value); setActive(-1); }}
+          onChange={event => { setQuery(event.target.value); setActive(null); }}
           onKeyDown={event => {
             // Arrows and Enter belong to the IME while it composes.
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               const down = event.key === "ArrowDown";
-              if (rows) setActive(current < 0 ? (down ? 0 : rows - 1) : (current + (down ? 1 : rows - 1)) % rows);
+              const rows = keys.length;
+              if (rows) setActive(keys[current < 0 ? (down ? 0 : rows - 1) : (current + (down ? 1 : rows - 1)) % rows]!);
             } else if (event.key === "Enter" && current >= 0) {
               event.preventDefault();
-              choose(current);
+              void choose(current);
             }
           }}
         />
@@ -197,8 +222,10 @@ function ParentSearch({ issue, issues, settings, onPick }: {
               aria-disabled={saving}
               title={state?.name}
               className={cn(option, snippet ? "flex-col justify-center gap-0.5 py-1.5" : "h-9 items-center")}
-              onMouseMove={() => { if (index !== current) setActive(index); }}
-              onClick={() => choose(index)}
+              onMouseMove={() => { if (index !== current) setActive(candidate.id); }}
+              // Keep focus in the search box, so the keyboard still works if the save fails.
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => void choose(index)}
             >
               <span className="flex w-full min-w-0 items-center gap-2.5">
                 <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={7} className="shrink-0" />
@@ -225,7 +252,8 @@ function ParentSearch({ issue, issues, settings, onPick }: {
               aria-disabled={saving}
               // Hover only highlights: Enter removes the parent only after the arrow keys reach this row.
               className={cn(option, "h-9 items-center text-ink-2 hover:bg-surface-2")}
-              onClick={() => choose(matches.length)}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => void choose(matches.length)}
             >
               <span className="grid w-[7px] place-items-center"><Icon name="close" size={12} className="shrink-0 text-ink-3" /></span>
               Remove parent
