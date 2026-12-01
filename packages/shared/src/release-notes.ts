@@ -100,7 +100,16 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
     throw new Error(`${file}: date "${date}" is not like 2026-12-01.`);
   if (!title) throw new Error(`${file}: title is missing.`);
 
-  const body = match[2]!;
+  const { summary, items } = parseNoteBody(file, match[2]!, version);
+  if (!items.length) throw new Error(`${file}: has no "## " items.`);
+  return { version, date, title, summary, items };
+}
+
+/**
+ * The items of a note: everything after the front matter, or all of
+ * releases/next.md. Images must live in releases/<folder>/.
+ */
+function parseNoteBody(file: string, body: string, folder: string) {
   const sections = body.split(/^## +/m);
   const summary = sections.shift()!.trim();
   const items = sections.map((section) => {
@@ -110,7 +119,6 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
       body: newline < 0 ? "" : section.slice(newline + 1).trim(),
     };
   });
-  if (!items.length) throw new Error(`${file}: has no "## " items.`);
   for (const item of items) {
     if (!item.title) throw new Error(`${file}: an item has an empty "## " title.`);
     if (!item.body) throw new Error(`${file}: item "${item.title}" has no text.`);
@@ -119,25 +127,38 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
   // check and the GitHub rewrite below; notes use inline ![alt](path) only.
   const definition = /^ {0,3}\[[^\]]+\]:/m.exec(body);
   if (definition)
-    throw new Error(`${file}: "${definition[0].trim()}" is a reference definition; write images and links inline, like ![alt](${version}/shot.png).`);
+    throw new Error(`${file}: "${definition[0].trim()}" is a reference definition; write images and links inline, like ![alt](${folder}/shot.png).`);
   // An image this parser does not read (nested brackets in the alt text, say)
   // would still render, unchecked and unrewritten: refuse it.
   const unread = /!\[[^\n]{0,40}/.exec(body.replace(IMAGE, ""));
   if (unread)
-    throw new Error(`${file}: cannot read the image at "${unread[0]}"; write it as ![alt](${version}/shot.png).`);
+    throw new Error(`${file}: cannot read the image at "${unread[0]}"; write it as ![alt](${folder}/shot.png).`);
   // Raw HTML: the app drops it (react-markdown) while GitHub shows it, and an
   // <img> there escapes the checks above. Code is left out of the check.
   const html = /<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?\/?>/i.exec(body.replace(/```[\s\S]*?```|`[^`\n]*`/g, ""));
   if (html)
-    throw new Error(`${file}: "${html[0].slice(0, 40)}" is HTML, which the app does not show; use Markdown, like ![alt](${version}/shot.png).`);
+    throw new Error(`${file}: "${html[0].slice(0, 40)}" is HTML, which the app does not show; use Markdown, like ![alt](${folder}/shot.png).`);
   // Exactly what the app bundles (apps/app/src/lib/release-notes.ts): one
   // folder deep, lower-case, a web image type.
   for (const image of releaseNoteImages([summary, ...items.map((item) => item.body)].join("\n")))
-    if (!new RegExp(`^${version.replaceAll(".", "\\.")}/[a-z0-9][a-z0-9._-]*\\.(png|jpe?g|webp|gif)$`).test(image))
+    if (!new RegExp(`^${folder.replaceAll(".", "\\.")}/[a-z0-9][a-z0-9._-]*\\.(png|jpe?g|webp|gif)$`).test(image))
       throw new Error(
-        `${file}: image "${image}" must be releases/${version}/<lower-case name>.png (or .jpg, .jpeg, .webp, .gif).`,
+        `${file}: image "${image}" must be releases/${folder}/<lower-case name>.png (or .jpg, .jpeg, .webp, .gif).`,
       );
-  return { version, date, title, summary, items };
+  return { summary, items };
+}
+
+/**
+ * releases/next.md: the notes for whatever ships next, written as work lands.
+ * The same body as a release (an optional intro, `## ` items, images in
+ * releases/next/) without front matter, and it may be empty. Shipping turns it
+ * into releases/X.Y.Z.md; the app and GitHub never read it directly.
+ */
+export function parseNextNotes(file: string, text: string) {
+  const source = text.replace(/\r\n?/g, "\n");
+  if (source.startsWith("---\n"))
+    throw new Error(`${file}: has front matter; next.md gets its version, date and title when it ships.`);
+  return parseNoteBody(file, source, "next");
 }
 
 // CommonMark inline image: alt text (escapes and one level of [brackets]

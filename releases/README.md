@@ -40,11 +40,25 @@ One or two sentences on what people can do now.
 - `pnpm test:releases` checks every file: front matter, the file name, at
   least one item, and that each image exists in the version's folder.
 
+## next.md: notes as work lands
+
+`next.md` collects the notes for whatever ships next. Every change people can
+see or use adds or updates an item there in the same pull request (see
+AGENTS.md). It is the same body as a release file without the front matter:
+an optional intro, `## ` items, screenshots in `releases/next/`
+(`![Picker](next/picker.png)`). It may be empty. The app and GitHub never show
+it; `pnpm test:releases` checks it like the others.
+
 ## Shipping a release
 
-1. Add `releases/X.Y.Z.md` (and its images) in a pull request, with the date
-   you plan to tag.
-2. Merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+The `release-spectron` skill (`.claude/skills/release-spectron/SKILL.md`) does
+all of this; by hand:
+
+1. Turn `next.md` into `releases/X.Y.Z.md`: add the front matter (today's
+   date, a title), move `releases/next/*` to `releases/X.Y.Z/` and fix the
+   image paths, then empty `next.md`. Merge that in a pull request.
+2. `git tag vX.Y.Z <merge commit> && git push origin vX.Y.Z`. Only tags deploy:
+   the release workflow refuses any other ref.
 3. The release workflow deploys, then creates the GitHub release from the
    file. A tag without a file (a quick patch) gets GitHub's generated notes,
    and the app shows nothing new for it.

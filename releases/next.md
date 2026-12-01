@@ -1,9 +1,3 @@
----
-version: 0.8.0
-date: 2026-12-02
-title: Release notes, faster lists and a parent picker
----
-
 ## What’s new, in the app
 
 After an update Spectron opens this window with what changed. The version you are running sits at the bottom of the sidebar: click it for every release. When a newer version is deployed while Spectron is open, the same spot offers to reload.
@@ -12,7 +6,7 @@ After an update Spectron opens this window with what changed. The version you ar
 
 The Parent field in an issue opens a search. Type a key, a word from the title or the description, and pick with Enter. With nothing typed it lists the issues you worked on last.
 
-![The parent picker with recent issues](0.8.0/parent-picker.png)
+![The parent picker with recent issues](next/parent-picker.png)
 
 ## Long issue lists open fast
 
