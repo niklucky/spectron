@@ -48,7 +48,7 @@ test("a note splits into items at level-two headings", () => {
   assert.deepEqual(releaseNoteImages(parsed.items[0]!.body), ["1.2.0/shot.png"]);
   assert.match(releaseNoteMarkdown(parsed, (path) => `https://x/${path}`), /!\[Shot\]\(https:\/\/x\/1\.2\.0\/shot\.png\)/);
   // Every CommonMark title form is still an image to check and rewrite.
-  for (const title of [`"Picker"`, `'Picker'`, `(Picker)`]) {
+  for (const title of [`"Picker"`, `'Picker'`, `(Picker)`, `"The \\"Parent\\" field"`, `'It\\'s here'`, `(a \\) b)`]) {
     const markdown = `![Shot](1.2.0/picker.png ${title})`;
     assert.deepEqual(releaseNoteImages(markdown), ["1.2.0/picker.png"]);
     assert.equal(

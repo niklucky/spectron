@@ -562,6 +562,16 @@ const demoReleases: ReleaseNote[] = [
 const sidebarProjects = [
   { role: "owner" as const, id: "p1", name: "Spectron", key: "SPC", initial: "S", logo: null, url: null },
   { role: "member" as const, id: "p2", name: "Website", key: "WEB", initial: "W", logo: null, url: null },
+  // Enough to overflow the 440px demo: the list scrolls, the footer stays put.
+  ...["Mobile app", "Billing", "Design system", "Docs", "Infra", "Growth"].map((name, index) => ({
+    role: "member" as const,
+    id: `p${index + 3}`,
+    name,
+    key: name.slice(0, 3).toUpperCase(),
+    initial: name.slice(0, 1),
+    logo: null,
+    url: null,
+  })),
 ];
 
 function DemoSidebar({ collapsed, update, onOpenNotes }: { collapsed: boolean; update?: string; onOpenNotes: () => void }) {
