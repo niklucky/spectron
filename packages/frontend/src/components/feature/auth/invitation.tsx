@@ -86,7 +86,7 @@ export function InvitationScreen({
             )}
             <h1
               id="invitation-title"
-              className="mt-6 text-center text-xl font-semibold tracking-[-0.015em]"
+              className="mt-6 max-w-full text-center text-xl font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]"
             >
               {title}
             </h1>

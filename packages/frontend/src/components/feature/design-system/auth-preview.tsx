@@ -17,7 +17,7 @@ const wait = (ms: number) =>
  * states can be checked while logged in. Add `?invalid` for the stale reset
  * link state, or `?password` to start login on the password step.
  * `#design/auth/invite` shows the invitation landing; add `?logo`,
- * `?accepted`, `?loading` or `?invalid`.
+ * `?accepted`, `?long`, `?loading` or `?invalid`.
  */
 export function AuthPreview({ hash }: { hash: string }) {
   const [path, query = ""] = hash.replace(/^#design\/auth\/?/, "").split("?");
@@ -34,7 +34,7 @@ export function AuthPreview({ hash }: { hash: string }) {
           params.has("loading") || params.has("invalid")
             ? null
             : {
-                projectName: "Atlas",
+                projectName: params.has("long") ? "NorthAmericaInfrastructureObservabilityPlatform" : "Atlas",
                 logo: params.has("logo") ? sampleLogo : null,
                 status: params.has("accepted") ? "accepted" : "pending",
               }
