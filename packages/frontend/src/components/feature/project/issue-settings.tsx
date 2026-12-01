@@ -117,8 +117,11 @@ export function ProjectIssueSettings({
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
-  // The edited option's values when the form opened; unchanged ones are not sent.
-  const draftOrigin = useRef<Pick<IssueOptionInput, "color" | "icon" | "isDefault">>({});
+  type DraftField = "color" | "icon" | "isDefault";
+  // Fields the edit form changed; only these are sent, even when the final
+  // value matches the one the form opened with.
+  const draftTouched = useRef(new Set<DraftField>());
+  const touch = (...fields: DraftField[]) => fields.forEach((field) => draftTouched.current.add(field));
   // Every write goes through the project queue (`queueWrite`). Until
   // this tab's last pick is saved, its picks are laid over every reload.
   const pendingStyles = useRef(new Map<string, Partial<OptionStyle>>());
@@ -359,7 +362,7 @@ export function ProjectIssueSettings({
                             ...(hasIcon(kind) ? { icon: row.icon ?? null } : {}),
                             ...(row.trigger !== undefined ? { isDefault: row.isDefault } : {}),
                           };
-                          draftOrigin.current = editable;
+                          draftTouched.current = new Set();
                           setDraft({ projectId, kind, id: row.id, name: row.name, trigger: row.trigger, ...editable });
                         }}
                       />
@@ -384,12 +387,12 @@ export function ProjectIssueSettings({
           className="rounded-lg bg-surface-2 p-4 hairline"
           onSubmit={(event) => {
             event.preventDefault();
-            // An edit sends only what changed, so it cannot undo someone
-            // else's recolor or default made while the form was open.
+            // An edit sends only the fields the form changed, so it cannot
+            // undo someone else's recolor or default made while it was open.
             const input = { ...draft };
             if (draft.id)
               for (const field of ["color", "icon", "isDefault"] as const)
-                if (draft[field] === draftOrigin.current[field]) delete input[field];
+                if (!draftTouched.current.has(field)) delete input[field];
             // Queued behind pending picks so the newest choice is the one kept.
             void run(() => queued(() => actions.save(input)));
           }}
@@ -404,7 +407,11 @@ export function ProjectIssueSettings({
                   name={draft.name}
                   trigger={draft.trigger}
                   value={{ color: draft.color ?? null, icon: draft.icon ?? null }}
-                  onChange={(style) => setDraft({ ...draft, ...(style.color !== undefined ? { color: style.color } : {}), ...(hasIcon(kind) && style.icon !== undefined ? { icon: style.icon } : {}) })}
+                  onChange={(style) => {
+                    if (style.color !== undefined) touch("color");
+                    if (hasIcon(kind) && style.icon !== undefined) touch("icon");
+                    setDraft({ ...draft, ...(style.color !== undefined ? { color: style.color } : {}), ...(hasIcon(kind) && style.icon !== undefined ? { icon: style.icon } : {}) });
+                  }}
                 />
                 <Input
                   id={nameId}
@@ -450,9 +457,10 @@ export function ProjectIssueSettings({
                             (s) => s.id === draft.id && s.isDefault,
                           ))
                       }
-                      onChange={(e) =>
-                        setDraft({ ...draft, isDefault: e.target.checked })
-                      }
+                      onChange={(e) => {
+                        touch("isDefault");
+                        setDraft({ ...draft, isDefault: e.target.checked });
+                      }}
                     />{" "}
                     Default for new issues
                   </span>
