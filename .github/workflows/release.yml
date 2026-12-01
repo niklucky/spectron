@@ -14,7 +14,7 @@ on:
   push:
     tags: ['v*']
   # Re-running a deploy that failed after the images were pushed, without
-  # moving the tag.
+  # moving the tag. Start it from the tag, not a branch: other refs fail.
   workflow_dispatch:
 
 permissions:
@@ -34,8 +34,8 @@ jobs:
     uses: ./.github/workflows/checks.yml
 
   # The release version, from the tag (v1.2.3 -> 1.2.3): built into the CLI and
-  # its manifest, and part of the image tag the deploy pins. A manual run
-  # without a tag gets a dev version.
+  # its manifest, and part of the image tag the deploy pins. Production only
+  # ever runs a tag: a manual run must pick one in the ref picker.
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -44,7 +44,11 @@ jobs:
       - name: Set version
         id: version
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}"; else version="0.0.0-${GITHUB_SHA::7}"; fi
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::Run this workflow from a vX.Y.Z tag (pick it under \"Use workflow from\"), not $GITHUB_REF_NAME."
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
           # Checked before anything is built or pushed (build.mjs checks the same).
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "::error::$GITHUB_REF_NAME is not a release tag like v1.2.3."
