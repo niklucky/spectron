@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { IssueSettings, IssueSummary } from "@spectron/shared";
 import { Popover } from "../../ui/popover";
 import { Icon } from "../../ui/icon";
@@ -133,12 +133,17 @@ function ParentSearch({ issue, issues, settings, onPick }: {
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // -1: nothing chosen yet, so the first match is active. "Remove parent" is
+  // never active by default: Enter on a search with no matches does nothing.
+  const [active, setActive] = useState(-1);
   const [saving, setSaving] = useState(false);
   const matches = useMemo(() => parentMatches(issue, issues, query), [issue, issues, query]);
   // "Remove parent" is the last row while the issue has one.
   const rows = matches.length + (issue.parentId ? 1 : 0);
-  const current = Math.min(active, Math.max(0, rows - 1));
+  const current = active < 0 ? (matches.length ? 0 : -1) : Math.min(active, rows - 1);
+  useEffect(() => {
+    if (current >= 0) document.getElementById(`${id}-${current}`)?.scrollIntoView({ block: "nearest" });
+  }, [id, current]);
   const searching = !!query.trim();
   const pick = async (parentId: string | null) => {
     if (saving) return;
@@ -157,16 +162,19 @@ function ParentSearch({ issue, issues, settings, onPick }: {
           aria-expanded="true"
           aria-controls={id}
           aria-autocomplete="list"
-          aria-activedescendant={rows ? `${id}-${current}` : undefined}
+          aria-activedescendant={current >= 0 ? `${id}-${current}` : undefined}
           placeholder="Search by key, title or description…"
           value={query}
           className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
-          onChange={event => { setQuery(event.target.value); setActive(0); }}
+          onChange={event => { setQuery(event.target.value); setActive(-1); }}
           onKeyDown={event => {
+            // Arrows and Enter belong to the IME while it composes.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              if (rows) setActive((current + (event.key === "ArrowDown" ? 1 : rows - 1)) % rows);
-            } else if (event.key === "Enter" && rows) {
+              const down = event.key === "ArrowDown";
+              if (rows) setActive(current < 0 ? (down ? 0 : rows - 1) : (current + (down ? 1 : rows - 1)) % rows);
+            } else if (event.key === "Enter" && current >= 0) {
               event.preventDefault();
               choose(current);
             }
