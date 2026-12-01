@@ -96,9 +96,9 @@ git push origin vX.Y.Z
 
 Check each of these, then report them:
 
-- `curl -fsS https://spectron.dev/version.json` returns `{"version":"X.Y.Z"}`.
+- `curl -fsS https://app.spectron.dev/version.json` returns `{"version":"X.Y.Z"}`.
   Open tabs offer to reload within about five minutes.
-- `curl -fsS https://spectron.dev/api/health` is ok.
+- `curl -fsS https://app.spectron.dev/api/health` returns `{"status":"ok"}`.
 - `gh release view vX.Y.Z` shows a published release, not a draft. A stable
   version is not marked prerelease, and the notes match the file.
 - Every screenshot URL in the release body answers 200 (`curl -sI`).
