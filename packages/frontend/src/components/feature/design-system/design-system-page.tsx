@@ -510,8 +510,9 @@ function ParentPickerDemo() {
       <dt className="text-ink-3">Parent</dt>
       <dd className="min-w-0">
         <ParentIssuePicker issue={issue} issues={issues} settings={demoSettings} onOpen={parent => setOpened(`The arrow opens ${parent.key} in the app.`)} onChange={async parentId => {
+          // SPC-118 fails, to show how the picker reports a rejected save.
+          if (parentId === "d118") throw new Error("Could not save: SPC-118 was moved to another project.");
           setIssues(list => list.map(i => i.id === issue.id ? { ...i, parentId } : i));
-          return true;
         }} />
       </dd>
       <dt className="text-ink-3">Assignee</dt>

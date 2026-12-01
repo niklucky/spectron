@@ -74,14 +74,17 @@ function snippetOf(description: string, words: string[]) {
 /**
  * The Parent property: shows the parent and opens a search over this
  * project's issues to change it. Saving happens on pick; the panel stays open
- * with its query until the save succeeds.
+ * with its query, and shows the error, until the save succeeds.
  */
-export function ParentIssuePicker({ issue, issues, settings, disabled, onChange, onOpen }: {
+export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onChange, onOpen }: {
   issue: IssueSummary;
   issues: IssueSummary[];
   settings: IssueSettings;
   disabled?: boolean | undefined;
-  onChange: (parentId: string | null) => Promise<boolean>;
+  /** The owner is saving this issue; picks wait. It outlives this picker, e.g. across drawer remounts. */
+  busy?: boolean | undefined;
+  /** Saves the parent; rejects with the reason it failed. */
+  onChange: (parentId: string | null) => Promise<void>;
   onOpen: (parent: IssueSummary) => void;
 }) {
   const parent = issue.parentId ? issues.find(i => i.id === issue.parentId) : undefined;
@@ -90,11 +93,11 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, onChange,
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const save = async (parentId: string | null) => {
-    if (savingRef.current) return false;
+    if (savingRef.current || busy) return false;
     if (parentId === issue.parentId) return true;
     savingRef.current = true;
     setSaving(true);
-    try { return await onChange(parentId); }
+    try { await onChange(parentId); return true; }
     finally { savingRef.current = false; setSaving(false); }
   };
   return (
@@ -119,7 +122,7 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, onChange,
             issue={issue}
             issues={issues}
             settings={settings}
-            saving={saving}
+            saving={saving || !!busy}
             onPick={save}
             onDone={close}
           />
@@ -145,12 +148,14 @@ function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
   issues: IssueSummary[];
   settings: IssueSettings;
   saving: boolean;
-  /** Resolves true once the parent is saved (or unchanged). */
+  /** Resolves true once the parent is saved (or unchanged), false if a save is already running. */
   onPick: (parentId: string | null) => Promise<boolean>;
-  onDone: () => void;
+  onDone: (restoreFocus: boolean) => void;
 }) {
   const id = useId();
+  const root = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
   // The active row by key, so live updates to the list can't move it onto
   // another row. null, or a key no longer listed: the first match is active.
   // "Remove parent" is never active by default: Enter on a search with no
@@ -173,11 +178,17 @@ function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
     if (saving) return;
     const key = keys[index];
     if (key === undefined) return;
-    if (await onPick(key === REMOVE ? null : key) && mounted.current) onDone();
+    setError("");
+    try {
+      // Focus may have left with Tab while saving; only then leave it where it is.
+      if (await onPick(key === REMOVE ? null : key) && mounted.current) onDone(!!root.current?.contains(document.activeElement));
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : "Could not update parent.");
+    }
   };
   const option = "flex cursor-pointer gap-2.5 rounded-lg px-2.5 text-sm aria-selected:bg-surface-2 aria-disabled:cursor-default aria-disabled:opacity-60";
   return (
-    <div className="flex flex-col">
+    <div ref={root} className="flex flex-col">
       <div className="flex h-11 items-center gap-2.5 px-3.5 hairline-b">
         <Icon name="search" size={15} className="shrink-0 text-ink-3" />
         <input
@@ -206,6 +217,7 @@ function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
           }}
         />
       </div>
+      {error && <p role="alert" className="px-3.5 py-2 text-xs text-bad hairline-b">{error}</p>}
       <div id={id} role="listbox" aria-label={searching ? "Matching issues" : "Recent issues"} aria-busy={saving} className="flex flex-col p-1.5">
         {!searching && !!matches.length && <div className="label-caps px-2.5 pt-1 pb-1.5">Recent</div>}
         {matches.map(({ issue: candidate, snippet }, index) => {

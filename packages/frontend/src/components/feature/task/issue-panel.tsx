@@ -281,10 +281,8 @@ export function IssuePanel({
     setError("");
     try {
       await actions.save(issue, fields);
-      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : failure);
-      return false;
     } finally {
       setBusy(false);
     }
@@ -503,7 +501,11 @@ export function IssuePanel({
                   <dt className={dt}>Parent</dt>
                   <dd className="min-w-0">
                     {issue.deletedAt ? <span className="text-ink-2">{parent ? `${parent.key} ${parent.title}` : "None"}</span> : (
-                      <ParentIssuePicker issue={issue} issues={issues} settings={settings} onOpen={p => onSelect(p.id, p.projectId)} onChange={parentId => saveField({ parentId }, "Could not update parent.")} />
+                      <ParentIssuePicker issue={issue} issues={issues} settings={settings} busy={busy} onOpen={p => onSelect(p.id, p.projectId)} onChange={async parentId => {
+                        // Errors show inside the picker, next to the choice that failed.
+                        setBusy(true);
+                        try { await actions.save(issue, { parentId }); } finally { setBusy(false); }
+                      }} />
                     )}
                   </dd>
                   <dt className={dt}>Assignee</dt>
