@@ -217,6 +217,7 @@ export function SortHandle({
 }: SortHandleProps & { actions: SortAction[] }) {
   const menuId = useId();
   const menu = useAnchoredPanel(168);
+  const handleRef = useRef<HTMLElement | null>(null);
   const unavailable = props.tabIndex === -1 || !!props["aria-disabled"];
   const openMenu = (element: HTMLElement) => {
     if (!unavailable && !menu.open) menu.show(element);
@@ -225,6 +226,10 @@ export function SortHandle({
     <>
       <span
         {...props}
+        ref={(node) => {
+          handleRef.current = node;
+          props.ref?.(node);
+        }}
         aria-haspopup="menu"
         aria-expanded={menu.open}
         aria-controls={menuId}
@@ -254,6 +259,14 @@ export function SortHandle({
         className={cn(popoverPanelClass, "p-1")}
         onKeyDown={(event) => {
           menu.panelProps.onKeyDown(event);
+          if (event.key === "Tab") {
+            // Tab leaves a menu: close it and carry on from the handle.
+            event.preventDefault();
+            const handle = handleRef.current;
+            menu.close();
+            if (handle) focusNextTabbable(handle, event.shiftKey ? -1 : 1);
+            return;
+          }
           rovingFocus(event, "[role=menuitem]:not(:disabled)");
         }}
       >
@@ -263,6 +276,7 @@ export function SortHandle({
               key={action.label}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               disabled={action.disabled}
               className="flex h-8 w-full items-center rounded-md px-2.5 text-left text-sm text-ink hover:not-disabled:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none disabled:text-ink-3"
               onClick={() => {
@@ -276,6 +290,17 @@ export function SortHandle({
       </div>
     </>
   );
+}
+
+const tabbableSelector = "a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]";
+
+/** Focuses the tabbable element after (or before) `from` in document order. */
+function focusNextTabbable(from: HTMLElement, step: 1 | -1) {
+  const all = [...document.querySelectorAll<HTMLElement>(tabbableSelector)].filter(
+    (element) => element.tabIndex >= 0 && element.getClientRects().length > 0 && !element.closest("[popover]:not(:popover-open)"),
+  );
+  const index = all.indexOf(from);
+  if (index >= 0) all[index + step]?.focus();
 }
 
 /** Polite live region for keyboard moves. */

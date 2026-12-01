@@ -70,17 +70,26 @@ export function useAnchoredPanel(width: number) {
       onToggle: (event: ToggleEvent<HTMLDivElement>) => {
         const shown = event.newState === "open";
         setOpen(shown);
-        if (shown)
-          requestAnimationFrame(() =>
-            panel.current
-              ?.querySelector<HTMLElement>("[aria-pressed=true], [role=menuitem]:not(:disabled), button:not(:disabled), input")
-              ?.focus(),
-          );
+        if (shown) requestAnimationFrame(() => firstFocus(panel.current)?.focus());
         else if (escaped.current) anchor.current?.focus();
         escaped.current = false;
       },
     },
   };
+}
+
+/**
+ * Where focus starts in a panel: the first group's Tab stop (its pressed
+ * choice), else the first enabled menu item, else the first tabbable control.
+ */
+function firstFocus(panel: HTMLElement | null) {
+  if (!panel) return null;
+  const tabbable = (element: HTMLElement) => element.tabIndex >= 0;
+  const groupStop = panel.querySelector<HTMLElement>("[role=group] button:not(:disabled)[tabindex='0']");
+  if (groupStop) return groupStop;
+  const item = panel.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)");
+  if (item) return item;
+  return [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")].find(tabbable) ?? null;
 }
 
 /** Panel styles shared by anchored panels. */

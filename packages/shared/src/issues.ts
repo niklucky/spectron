@@ -267,9 +267,16 @@ export const optionColors = [
   { name: "Indigo", value: "#5b63d3" },
 ] as const;
 export const priorityColors = optionColors.slice(0, 6);
-// One recommended emoji, keycaps, flags and ZWJ sequences included. Built at
-// runtime: the `v` flag is newer than the compile target.
-const singleEmoji = new RegExp("^\\p{RGI_Emoji}$", "v");
+// One recommended emoji, keycaps, flags and ZWJ sequences included. The `v`
+// flag is newer than some supported browsers (Safari 16, Chrome 111), so it is
+// built at runtime with a looser fallback; the server always has the exact one.
+const singleEmoji = (() => {
+  try {
+    return new RegExp("^\\p{RGI_Emoji}$", "v");
+  } catch {
+    return /^(?:[#*0-9]\ufe0f?\u20e3|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?(?:\u200d\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?)*)$/u;
+  }
+})();
 export const isEmojiIcon = (icon: string) => icon.length <= 16 && singleEmoji.test(icon);
 /** Whether `icon` suits an option of this kind; states and tags have none. */
 export function isOptionIcon(kind: IssueOptionKind, icon: string | null | undefined): boolean {

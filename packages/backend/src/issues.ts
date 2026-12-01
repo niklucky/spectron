@@ -47,6 +47,13 @@ export class IssueConflictError extends Error {}
 const optionTables = { state: issueState, priority: issuePriority, type: issueType, tag } as const;
 const optionTable = (kind: IssueOptionKind) => optionTables[kind];
 const maxPosition = 2147483647;
+type OptionTable = (typeof optionTables)[IssueOptionKind];
+/**
+ * The one order for options everywhere: position, then name, then id. Moves
+ * and renumbering use it too, so they never reshuffle tied rows (such as
+ * imports that share a position) that the user did not touch.
+ */
+export const optionOrder = (table: OptionTable) => [asc(table.position), asc(table.name), asc(table.id)] as const;
 
 /**
  * Position after the last live option of `kind`. Call it under the project
@@ -59,7 +66,7 @@ export async function nextOptionPosition(tx: Tx, projectId: string, kind: IssueO
   const [last] = await tx.select({ position: max(table.position) }).from(table).where(live);
   if (last?.position == null) return 0;
   if (last.position < maxPosition) return last.position + 1;
-  const rows = await tx.select({ id: table.id }).from(table).where(live).orderBy(asc(table.position), asc(table.name), asc(table.id));
+  const rows = await tx.select({ id: table.id }).from(table).where(live).orderBy(...optionOrder(table));
   for (const [position, row] of rows.entries())
     await tx.update(table).set({ position }).where(eq(table.id, row.id));
   return rows.length;
@@ -719,12 +726,12 @@ export function createIssueService(db: Database) {
           .select()
           .from(issueState)
           .where(eq(issueState.projectId, projectId))
-          .orderBy(asc(issueState.position), asc(issueState.id));
+          .orderBy(...optionOrder(issueState));
         const priorities = await tx
           .select()
           .from(issuePriority)
           .where(eq(issuePriority.projectId, projectId))
-          .orderBy(asc(issuePriority.position), asc(issuePriority.id));
+          .orderBy(...optionOrder(issuePriority));
         const fields = await tx
           .select()
           .from(schema.projectField)
@@ -742,8 +749,8 @@ export function createIssueService(db: Database) {
         const [tracker] = await tx.select({ id: schema.projectIntegration.id })
           .from(schema.projectIntegration).where(eq(schema.projectIntegration.projectId, projectId));
         return {
-          issueTypes: (await tx.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(asc(issueType.position))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
-          tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(asc(tag.position), asc(tag.name))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
+          issueTypes: (await tx.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(...optionOrder(issueType))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
+          tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(...optionOrder(tag))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
           jiraConnected: !!integration,
           trackerConnected: !!tracker,
           jiraBaseUrl: integration?.baseUrl ?? null,
@@ -1214,7 +1221,7 @@ export function createIssueService(db: Database) {
           .select({ id: table.id, position: table.position })
           .from(table)
           .where(and(eq(table.projectId, input.projectId), isNull(table.deletedAt)))
-          .orderBy(asc(table.position), asc(table.name), asc(table.id));
+          .orderBy(...optionOrder(table));
         const known = new Set(live.map((row) => row.id));
         if (!known.has(input.id) || input.beforeId === input.id || (input.beforeId !== null && !known.has(input.beforeId)))
           throw new IssueInputError("Some options were changed or deleted. Reload and try again.");

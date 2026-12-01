@@ -71,14 +71,16 @@ export function ProjectIssueSettings({
     priorities: [],
   });
   const [loaded, setLoaded] = useState(false);
+  // A failed save stays on screen after the reload that follows it.
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState<IssueOptionInput | null>(null);
   // The edited option's values when the form opened; unchanged ones are not sent.
   const draftOrigin = useRef<Pick<IssueOptionInput, "color" | "icon" | "isDefault">>({});
-  // Appearance picks save one at a time, in the order they were made. Until
-  // the last one is saved, they are laid over every reload.
+  // Appearance picks and form saves write one at a time, in the order they
+  // were made. Until the last pick is saved, picks are laid over every reload.
   const styleQueue = useRef(Promise.resolve());
   const pendingStyles = useRef(new Map<string, Partial<OptionStyle>>());
   const stylesSaving = useRef(0);
@@ -112,13 +114,13 @@ export function ProjectIssueSettings({
     load()
       .then((shown) => {
         if (active && shown) {
-          setError("");
+          setLoadError("");
           setLoaded(true);
         }
       })
       .catch((cause) => {
         if (active)
-          setError(
+          setLoadError(
             cause instanceof Error ? cause.message : "Could not load settings.",
           );
       });
@@ -164,6 +166,13 @@ export function ProjectIssueSettings({
     }
   }
 
+  /** Runs `write` after every earlier pick or form save has finished. */
+  function queued(write: () => Promise<void>) {
+    const done = styleQueue.current.then(write);
+    styleQueue.current = done.catch(() => undefined);
+    return done;
+  }
+
   function saveStyle(row: Row, style: Partial<OptionStyle>) {
     const patch: Partial<OptionStyle> = {
       ...(style.color !== undefined ? { color: style.color } : {}),
@@ -175,8 +184,7 @@ export function ProjectIssueSettings({
     setSettings((current) => withList(current, listOf(current).map((item) => (item.id === row.id ? { ...item, ...patch } : item))));
     setError("");
     stylesSaving.current += 1;
-    styleQueue.current = styleQueue.current
-      .then(() => actions.style({ projectId, kind, id: row.id, ...patch }))
+    void queued(() => actions.style({ projectId, kind, id: row.id, ...patch }))
       .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not save settings."))
       .finally(() => {
         stylesSaving.current -= 1;
@@ -207,7 +215,7 @@ export function ProjectIssueSettings({
         </Button>
       )}
     >
-      {!loaded && !error ? (
+      {!loaded && !error && !loadError ? (
         <p className="text-sm text-ink-2" role="status">Loading…</p>
       ) : (
         <Table label={titles[kind]}>
@@ -293,7 +301,8 @@ export function ProjectIssueSettings({
             if (draft.id)
               for (const field of ["color", "icon", "isDefault"] as const)
                 if (draft[field] === draftOrigin.current[field]) delete input[field];
-            void run(() => actions.save(input));
+            // Queued behind pending picks so the newest choice is the one kept.
+            void run(() => queued(() => actions.save(input)));
           }}
         >
           <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
@@ -372,13 +381,16 @@ export function ProjectIssueSettings({
           </fieldset>
         </form>
       )}
-      {error && (
+      {(error || loadError) && (
         <p className="flex items-center gap-2 rounded-lg bg-bad-soft px-3 py-2 text-sm text-bad" role="alert">
-          {error}{" "}
+          {error || loadError}{" "}
           <Button
             variant="ghost"
             disabled={busy}
-            onClick={() => setReload((n) => n + 1)}
+            onClick={() => {
+              setError("");
+              setReload((n) => n + 1);
+            }}
           >
             Reload
           </Button>

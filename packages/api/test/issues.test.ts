@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { createDatabase, migrateDatabase } from "@spectron/db";
+import { createDatabase, migrateDatabase, schema } from "@spectron/db";
 import { createAuth, createIssueService } from "@spectron/backend";
 import {
   applicationIdPattern,
@@ -642,6 +642,18 @@ test("Persistent issues, workflow configuration and audit integrity", async (t) 
     priorities = (await read()).priorities;
     assert.deepEqual(live(priorities).slice(-2), [next.id, last.id]);
     assert.equal(last.position, before.length + 1);
+
+    // Rows tied on position (old imports) keep the order settings show
+    // when other options move.
+    const tied = await db.insert(schema.issuePriority).values([
+      { projectId: p.id, name: "Zulu", position: before.length + 1 },
+      { projectId: p.id, name: "Alpha", position: before.length + 1 },
+    ]).returning();
+    const pair = (ids: string[]) => ids.filter((id) => tied.some((row) => row.id === id));
+    const shown = live((await read()).priorities);
+    await data(await move(owner, shown[1]!, shown[0]!));
+    assert.deepEqual(pair(live((await read()).priorities)), pair(shown));
+    for (const row of tied) await service.deleteOption(owner.id, { projectId: p.id, kind: "priority", id: row.id });
 
     // Style changes touch only color and icon.
     const style = (user: typeof owner, input: Record<string, unknown>) =>
