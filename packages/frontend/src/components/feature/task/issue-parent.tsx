@@ -223,8 +223,8 @@ function ParentSearch({ issue, issues, settings, onPick }: {
               role="option"
               aria-selected={current === matches.length}
               aria-disabled={saving}
-              className={cn(option, "h-9 items-center text-ink-2")}
-              onMouseMove={() => { if (current !== matches.length) setActive(matches.length); }}
+              // Hover only highlights: Enter removes the parent only after the arrow keys reach this row.
+              className={cn(option, "h-9 items-center text-ink-2 hover:bg-surface-2")}
               onClick={() => choose(matches.length)}
             >
               <span className="grid w-[7px] place-items-center"><Icon name="close" size={12} className="shrink-0 text-ink-3" /></span>

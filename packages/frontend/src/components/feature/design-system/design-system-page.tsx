@@ -501,13 +501,15 @@ const demoIssues = [
 function ParentPickerDemo() {
   const [issues, setIssues] = useState(demoIssues);
   const issue = issues.find(i => i.id === "d151")!;
+  const [opened, setOpened] = useState("");
   return (
+    <div className="flex flex-col gap-2">
     <dl className="grid w-[360px] grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 rounded-xl p-4 text-sm hairline">
       <dt className="text-ink-3">Status</dt>
       <dd className="flex items-center gap-1.5 text-ink"><StatusDot trigger="opened" size={7} /> Backlog</dd>
       <dt className="text-ink-3">Parent</dt>
       <dd className="min-w-0">
-        <ParentIssuePicker issue={issue} issues={issues} settings={demoSettings} onOpen={() => {}} onChange={async parentId => {
+        <ParentIssuePicker issue={issue} issues={issues} settings={demoSettings} onOpen={parent => setOpened(`The arrow opens ${parent.key} in the app.`)} onChange={async parentId => {
           setIssues(list => list.map(i => i.id === issue.id ? { ...i, parentId } : i));
           return true;
         }} />
@@ -515,5 +517,7 @@ function ParentPickerDemo() {
       <dt className="text-ink-3">Assignee</dt>
       <dd className="text-ink-2">Unassigned</dd>
     </dl>
+    <p role="status" className="min-h-4 text-xs text-ink-3">{opened}</p>
+    </div>
   );
 }

@@ -503,7 +503,7 @@ export function IssuePanel({
                   <dt className={dt}>Parent</dt>
                   <dd className="min-w-0">
                     {issue.deletedAt ? <span className="text-ink-2">{parent ? `${parent.key} ${parent.title}` : "None"}</span> : (
-                      <ParentIssuePicker issue={issue} issues={issues} settings={settings} disabled={busy} onOpen={p => onSelect(p.id, p.projectId)} onChange={parentId => saveField({ parentId }, "Could not update parent.")} />
+                      <ParentIssuePicker issue={issue} issues={issues} settings={settings} onOpen={p => onSelect(p.id, p.projectId)} onChange={parentId => saveField({ parentId }, "Could not update parent.")} />
                     )}
                   </dd>
                   <dt className={dt}>Assignee</dt>
