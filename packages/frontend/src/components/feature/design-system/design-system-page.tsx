@@ -218,7 +218,7 @@ export function DesignSystemPage() {
 
         <Section id="color" title="Color" lead="Semantic tokens only. Components never reference raw hex values, so the warm and slate palettes and both themes come from the same markup.">
           <Row label="Grounds"><Swatch name="Background" token="--sp-bg" /><Swatch name="Surface" token="--sp-surface" /><Swatch name="Surface 2" token="--sp-surface-2" /><Swatch name="Surface 3" token="--sp-surface-3" /><Swatch name="Code" token="--sp-code" /></Row>
-          <Row label="Ink"><Swatch name="Ink" token="--sp-ink" /><Swatch name="Ink 2" token="--sp-ink-2" /><Swatch name="Ink 3" token="--sp-ink-3" /><Swatch name="Line" token="--sp-line" /><Swatch name="Line 2" token="--sp-line-2" /></Row>
+          <Row label="Ink"><Swatch name="Ink" token="--sp-ink" /><Swatch name="Ink 2" token="--sp-ink-2" /><Swatch name="Ink 3" token="--sp-ink-3" /><Swatch name="Ink faint" token="--sp-ink-faint" /><Swatch name="Line" token="--sp-line" /><Swatch name="Line 2" token="--sp-line-2" /></Row>
           <Row label="Accent"><Swatch name="Accent" token="--sp-accent" /><Swatch name="Accent ink" token="--sp-accent-ink" /><Swatch name="Accent soft" token="--sp-accent-soft" /><Swatch name="Accent soft 2" token="--sp-accent-soft-2" /><Swatch name="Own message" token="--sp-own" /></Row>
           <Row label="Semantic"><Swatch name="OK" token="--sp-ok" /><Swatch name="Warn" token="--sp-warn" /><Swatch name="Bad" token="--sp-bad" /><Swatch name="Merged" token="--sp-merged" /></Row>
           <Row label="Soft"><Swatch name="OK soft" token="--sp-ok-soft" /><Swatch name="Warn soft" token="--sp-warn-soft" /><Swatch name="Bad soft" token="--sp-bad-soft" /><Swatch name="Merged soft" token="--sp-merged-soft" /></Row>

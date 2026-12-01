@@ -17,7 +17,8 @@ export function statusColor(trigger: IssueTrigger | string): string {
     case "blocked":
       return "var(--sp-bad)";
     case "cancelled":
-      return "var(--sp-ink-3)";
+      // Lighter than ink-3 so it stays distinct from blocked (bad) in grayscale.
+      return "var(--sp-ink-faint)";
     default:
       return "var(--sp-ink-3)";
   }

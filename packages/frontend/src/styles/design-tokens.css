@@ -5,6 +5,11 @@
  * theme hook stamps on <html>:
  *   data-theme="light" | "dark"
  *   data-palette="warm" | "slate"
+ * Text tokens (ink, ink-2, ink-3, bad on bad-soft) keep at least 4.5:1
+ * contrast on bg, surface, surface-2 and surface-3 in every palette (WCAG AA).
+ * ink-faint is for non-text marks such as the cancelled status dot, never
+ * text: 3:1 on bg and every surface, and lighter than ink-3 so it stays
+ * distinct from bad in grayscale.
  * Tailwind utilities read these through @theme inline in tailwind.css, so
  * `bg-surface`, `text-ink-2`, `border-line-soft` etc. follow the active theme.
  */
@@ -16,7 +21,8 @@
   --sp-surface-3: #efede7;
   --sp-ink: #1b1a17;
   --sp-ink-2: #5f5d57;
-  --sp-ink-3: #95928a;
+  --sp-ink-3: #6d6b65;
+  --sp-ink-faint: #8b8881;
   --sp-line: #e8e5de;
   --sp-line-2: #d8d4cb;
   --sp-accent: #0f766e;
@@ -28,7 +34,7 @@
   --sp-ok-soft: #e3f2e9;
   --sp-warn: #b27a1e;
   --sp-warn-soft: #faf0dc;
-  --sp-bad: #c2413a;
+  --sp-bad: #bb3f39;
   --sp-bad-soft: #fbe7e5;
   --sp-merged: #8250df;
   --sp-merged-soft: #efe7fb;
@@ -56,7 +62,8 @@
   --sp-surface-3: #282826;
   --sp-ink: #eceae3;
   --sp-ink-2: #a9a69d;
-  --sp-ink-3: #72706a;
+  --sp-ink-3: #908e88;
+  --sp-ink-faint: #73716b;
   --sp-line: #2a2a28;
   --sp-line-2: #3a3936;
   --sp-accent: #3fb5a8;
@@ -85,7 +92,8 @@
   --sp-surface-3: #e9ebee;
   --sp-ink: #1a1d22;
   --sp-ink-2: #55595f;
-  --sp-ink-3: #8d9198;
+  --sp-ink-3: #666a70;
+  --sp-ink-faint: #83878e;
   --sp-line: #e3e5e8;
   --sp-line-2: #cdd0d5;
   --sp-accent: #3b5ba9;
@@ -104,7 +112,8 @@
   --sp-surface-3: #292b30;
   --sp-ink: #e6e7ea;
   --sp-ink-2: #a2a6ad;
-  --sp-ink-3: #6e7278;
+  --sp-ink-3: #8e9297;
+  --sp-ink-faint: #70747a;
   --sp-line: #26282c;
   --sp-line-2: #35383e;
   --sp-accent: #84a4da;
