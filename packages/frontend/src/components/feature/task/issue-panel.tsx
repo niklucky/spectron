@@ -9,6 +9,7 @@ import { useFlowRevision } from "./flow-updates";
 import { IssueChat } from "./issue-chat";
 import type { IssueActivityPage } from "@spectron/shared";
 import { useEffect, useRef, useState } from "react";
+import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import type {
   IssueFields,
   IssueHistoryEntry,
@@ -695,7 +696,7 @@ function IssueEditor({
   ];
   const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>({});
   const baseline = useRef(issue);
-  const [fields, setFields] = useState<IssueFields>(() => ({
+  const [initialFields] = useState<IssueFields>(() => ({
     estimateTime: issue.estimateTime ?? null,
     startAt: issue.startAt ?? null,
     finishAt: issue.finishAt ?? null,
@@ -709,6 +710,8 @@ function IssueEditor({
     parentId: issue.parentId,
     assigneeId: issue.assigneeId,
   }));
+  const [fields, setFields] = useState<IssueFields>(initialFields);
+  useUnsavedChanges(fields !== initialFields || Object.keys(jsonDrafts).length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = <K extends keyof IssueFields>(key: K, value: IssueFields[K]) =>

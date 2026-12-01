@@ -120,6 +120,11 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
   const definition = /^ {0,3}\[[^\]]+\]:/m.exec(body);
   if (definition)
     throw new Error(`${file}: "${definition[0].trim()}" is a reference definition; write images and links inline, like ![alt](${version}/shot.png).`);
+  // An image this parser does not read (nested brackets in the alt text, say)
+  // would still render, unchecked and unrewritten: refuse it.
+  const unread = /!\[[^\n]{0,40}/.exec(body.replace(IMAGE, ""));
+  if (unread)
+    throw new Error(`${file}: cannot read the image at "${unread[0]}"; write it as ![alt](${version}/shot.png).`);
   // Exactly what the app bundles (apps/app/src/lib/release-notes.ts): one
   // folder deep, lower-case, a web image type.
   for (const image of releaseNoteImages([summary, ...items.map((item) => item.body)].join("\n")))
@@ -130,22 +135,25 @@ export function parseReleaseNote(file: string, text: string): ReleaseNote {
   return { version, date, title, summary, items };
 }
 
-// CommonMark inline image: a destination, then an optional "title", 'title' or (title).
-const IMAGE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^)\\]|\\.)*\)))?\s*\)/g;
+// CommonMark inline image: alt text (escapes and one level of [brackets]
+// allowed), a destination, then an optional "title", 'title' or (title).
+// Groups: everything before the destination, the destination, the rest.
+const IMAGE =
+  /(!\[(?:[^[\]\\]|\\.|\[[^[\]]*\])*\]\(\s*<?)([^)\s>]+)(>?(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^)\\]|\\.)*\)))?\s*\))/g;
 
 /** Relative image paths in Markdown; absolute URLs are not release images. */
 export function releaseNoteImages(markdown: string) {
   return [...markdown.matchAll(IMAGE)]
-    .map((match) => match[1]!.replace(/^\.\//, ""))
+    .map((match) => match[2]!.replace(/^\.\//, ""))
     .filter((path) => !/^[a-z][a-z0-9+.-]*:|^\//i.test(path));
 }
 
-/** Rewrites relative image paths with `resolve`, leaving the rest untouched. */
+/** Rewrites relative image destinations with `resolve`; alt text and titles stay as written. */
 export function resolveReleaseNoteImages(markdown: string, resolve: (path: string) => string) {
-  return markdown.replace(IMAGE, (whole, path: string) => {
+  return markdown.replace(IMAGE, (whole, before: string, path: string, after: string) => {
     const relative = path.replace(/^\.\//, "");
     if (/^[a-z][a-z0-9+.-]*:|^\//i.test(relative)) return whole;
-    return whole.replace(path, resolve(relative));
+    return `${before}${resolve(relative)}${after}`;
   });
 }
 

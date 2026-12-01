@@ -56,6 +56,15 @@ test("a note splits into items at level-two headings", () => {
       `## A\n\n![Shot](https://x/1.2.0/picker.png ${title})\n`,
     );
   }
+  // Brackets in the alt text, and alt text that repeats the path.
+  assert.deepEqual(releaseNoteImages("![Parent picker [beta]](1.2.0/shot.png)"), ["1.2.0/shot.png"]);
+  assert.equal(
+    releaseNoteMarkdown(
+      { ...parsed, summary: "", items: [{ title: "A", body: "![Shot: 1.2.0/shot.png](1.2.0/shot.png)" }] },
+      (path) => `https://x/${path}`,
+    ),
+    "## A\n\n![Shot: 1.2.0/shot.png](https://x/1.2.0/shot.png)\n",
+  );
 });
 
 test("malformed notes are refused with the file name", () => {
@@ -71,6 +80,8 @@ test("malformed notes are refused with the file name", () => {
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/Picker.PNG)`), /lower-case name/);
   assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](1.2.0/x.svg)`), /lower-case name/);
   assert.equal(parseReleaseNote("1.2.0.md", `${head}## A\n\n![x](./1.2.0/shot-2.webp)`).items.length, 1);
+  // An image the parser cannot read would render unchecked.
+  assert.throws(() => parseReleaseNote("1.2.0.md", `${head}## A\n\n![a [b [c]]](1.2.0/x.png)`), /cannot read the image/);
   // Reference-style images would bypass the check and the GitHub rewrite.
   assert.throws(
     () => parseReleaseNote("1.2.0.md", `${head}## A\n\n![Picker][shot]\n\n[shot]: 1.2.0/screens/picker.png`),

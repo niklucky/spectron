@@ -269,8 +269,10 @@ jobs:
         run: |
           status=0
           node scripts/release-notes.mts "$VERSION" "$GITHUB_REPOSITORY" > notes.md || status=$?
-          prerelease=""
-          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          # Always explicit: editing a hand-made draft keeps any flag not passed,
+          # so a stable tag must clear a prerelease box ticked on its draft.
+          prerelease="--prerelease=false"
+          case "$VERSION" in *-*) prerelease="--prerelease=true" ;; esac
           # A release someone drafted by hand for this tag is published too
           # (--draft=false), so a green run always leaves a public release.
           exists=false

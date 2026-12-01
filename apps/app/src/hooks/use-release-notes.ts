@@ -43,6 +43,20 @@ export function useReleaseNotes(user: { id: string; createdAt?: Date | string | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.id]);
 
+  // Dismissed in another tab: close this tab's on-load dialog too. History
+  // opened by hand stays open.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== seenKey(user.id) || !event.newValue || !isReleaseVersion(event.newValue)) return;
+      const seen = event.newValue;
+      setDialog((open) =>
+        open?.mode === "new" && open.notes.every((note) => compareVersions(note.version, seen) <= 0) ? null : open,
+      );
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [user.id]);
+
   const close = useCallback(() => {
     writeSeen(user.id);
     setDialog(null);

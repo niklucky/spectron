@@ -127,8 +127,42 @@ export function VersionSlot({
   onReload: () => void;
 }) {
   const label = local ? "dev" : `v${version}`;
+  const title = update ? `Spectron ${update} is available. Reload to update.` : "";
+  return (
+    <>
+      {/* Mounted from the start, in both layouts, so screen readers announce
+          the text when a new build appears rather than missing a new region. */}
+      <span role="status" className="sr-only">
+        {title}
+      </span>
+      <VersionSlotBody
+        label={label}
+        update={update}
+        title={title}
+        collapsed={collapsed}
+        onOpenNotes={onOpenNotes}
+        onReload={onReload}
+      />
+    </>
+  );
+}
+
+function VersionSlotBody({
+  label,
+  update,
+  title,
+  collapsed,
+  onOpenNotes,
+  onReload,
+}: {
+  label: string;
+  update: string | null | undefined;
+  title: string;
+  collapsed: boolean;
+  onOpenNotes: () => void;
+  onReload: () => void;
+}) {
   if (update) {
-    const title = `Spectron ${update} is available. Reload to update.`;
     if (collapsed)
       return (
         <div className="relative grid place-items-center py-1">
@@ -137,7 +171,7 @@ export function VersionSlot({
         </div>
       );
     return (
-      <div role="status" className="mb-1 flex items-center gap-2.5 rounded-lg bg-surface px-2.5 py-2 hairline">
+      <div className="mb-1 flex items-center gap-2.5 rounded-lg bg-surface px-2.5 py-2 hairline">
         <span className="min-w-0 flex-1 leading-tight">
           <span className="flex items-center gap-1.5 text-compact font-medium text-ink">
             <span className="size-1.5 shrink-0 rounded-full bg-accent" />
