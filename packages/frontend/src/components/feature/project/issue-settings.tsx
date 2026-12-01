@@ -45,9 +45,10 @@ const hasIcon = (kind: IssueOptionKind) => kind === "priority" || kind === "type
 type Row = IssuePriority & Partial<Pick<IssueState, "trigger" | "isDefault">>;
 
 /**
- * Pending option writes per project. It outlives the settings tab, which
- * remounts when switching between States, Priorities, Types and Tags, so a
- * pick made after switching back still saves after the earlier ones.
+ * Pending option writes per project: picks, form saves and moves. It
+ * outlives the settings tab, which remounts when switching between States,
+ * Priorities, Types and Tags, so a write made after switching back still
+ * lands after the earlier ones, and the new tab reloads once they have.
  */
 const writeQueues = new Map<string, Promise<void>>();
 
@@ -123,6 +124,11 @@ export function ProjectIssueSettings({
           setLoadError("");
           setLoaded(true);
         }
+        // Writes queued before this tab mounted (another tab, or this one
+        // before a tab switch) show up once they are saved.
+        writeQueues.get(projectId)?.then(() => {
+          if (active) setReload((n) => n + 1);
+        });
       })
       .catch((cause) => {
         if (active)
@@ -133,7 +139,7 @@ export function ProjectIssueSettings({
     return () => {
       active = false;
     };
-  }, [actions, reload]);
+  }, [actions, projectId, reload]);
   const rows = listOf(settings);
   const visibleRows = rows.filter((row) => !row.deletedAt);
   const sortable = useSortable({
@@ -145,7 +151,8 @@ export function ProjectIssueSettings({
     onMove: async ({ id, beforeId }) => {
       setError("");
       try {
-        await actions.move({ projectId, kind, id, beforeId });
+        // Queued with every other write, so moves land in the order made.
+        await queued(() => actions.move({ projectId, kind, id, beforeId }));
         await load();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save the new order.");
