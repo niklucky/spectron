@@ -74,7 +74,8 @@ function snippetOf(description: string, words: string[]) {
 /**
  * The Parent property: shows the parent and opens a search over this
  * project's issues to change it. Saving happens on pick; the panel stays open
- * with its query, and shows the error, until the save succeeds.
+ * with its query, and shows the error, until the save succeeds. An error that
+ * arrives after the panel was dismissed shows under the property instead.
  */
 export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onChange, onOpen }: {
   issue: IssueSummary;
@@ -92,16 +93,22 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
   // Lives here, not in the panel, so closing and reopening mid-save can't start a second save.
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  // Also kept here, so a failure is still reported if the panel closed while saving.
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
   const save = async (parentId: string | null) => {
     if (savingRef.current || busy) return false;
     if (parentId === issue.parentId) return true;
     savingRef.current = true;
     setSaving(true);
+    setError("");
     try { await onChange(parentId); return true; }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update parent."); return false; }
     finally { savingRef.current = false; setSaving(false); }
   };
   return (
-    <span className="group/parent flex min-w-0 items-center gap-0.5">
+    <span className="flex min-w-0 flex-col items-start gap-0.5">
+    <span className="group/parent flex min-w-0 max-w-full items-center gap-0.5">
       <Popover
         label="Set parent issue"
         triggerLabel={parent ? `Parent: ${parent.key} ${parent.title}. Change parent` : "Add parent issue"}
@@ -123,6 +130,8 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
             issues={issues}
             settings={settings}
             saving={saving || !!busy}
+            error={error}
+            onMount={setOpen}
             onPick={save}
             onDone={close}
           />
@@ -140,22 +149,26 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
         </button>
       )}
     </span>
+    {error && !open && <span role="alert" className="text-xs text-bad">{error}</span>}
+    </span>
   );
 }
 
-function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
+function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick, onDone }: {
   issue: IssueSummary;
   issues: IssueSummary[];
   settings: IssueSettings;
   saving: boolean;
-  /** Resolves true once the parent is saved (or unchanged), false if a save is already running. */
+  error: string;
+  /** Called with true on mount and false on unmount, so the picker knows the panel is open. */
+  onMount: (mounted: boolean) => void;
+  /** Resolves true once the parent is saved (or unchanged); false if it failed or a save is already running. */
   onPick: (parentId: string | null) => Promise<boolean>;
   onDone: (restoreFocus: boolean) => void;
 }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
   // The active row by key, so live updates to the list can't move it onto
   // another row. null, or a key no longer listed: the first match is active.
   // "Remove parent" is never active by default: Enter on a search with no
@@ -164,7 +177,11 @@ function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
   // Only the panel that started a save closes when it succeeds; a panel
   // reopened in the meantime stays open.
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    onMount(true);
+    return () => { mounted.current = false; onMount(false); };
+  }, [onMount]);
   const matches = useMemo(() => parentMatches(issue, issues, query), [issue, issues, query]);
   // "Remove parent" is the last row while the issue has one.
   const keys = [...matches.map(m => m.issue.id), ...(issue.parentId ? [REMOVE] : [])];
@@ -178,13 +195,8 @@ function ParentSearch({ issue, issues, settings, saving, onPick, onDone }: {
     if (saving) return;
     const key = keys[index];
     if (key === undefined) return;
-    setError("");
-    try {
-      // Focus may have left with Tab while saving; only then leave it where it is.
-      if (await onPick(key === REMOVE ? null : key) && mounted.current) onDone(!!root.current?.contains(document.activeElement));
-    } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : "Could not update parent.");
-    }
+    // Focus may have left with Tab while saving; only then leave it where it is.
+    if (await onPick(key === REMOVE ? null : key) && mounted.current) onDone(!!root.current?.contains(document.activeElement));
   };
   const option = "flex cursor-pointer gap-2.5 rounded-lg px-2.5 text-sm aria-selected:bg-surface-2 aria-disabled:cursor-default aria-disabled:opacity-60";
   return (
