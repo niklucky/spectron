@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
 import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
@@ -100,12 +100,14 @@ function ListProgress({ shown, total, root, onMore }: ListProgressProps) {
     const node = sentinel.current;
     if (!node || remaining <= 0) return;
     // A fresh observer per page: it reports at once, so a screen taller than a page keeps filling.
+    let active = true;
     const observer = new IntersectionObserver(
-      (entries) => { if (entries.some((entry) => entry.isIntersecting)) more.current(); },
+      (entries) => { if (active && entries.some((entry) => entry.isIntersecting)) more.current(); },
       { root, rootMargin: "0px 0px 400px 0px" },
     );
     observer.observe(node);
-    return () => observer.disconnect();
+    // Entries queued before disconnect must not page a list that has since changed.
+    return () => { active = false; observer.disconnect(); };
   }, [root, shown, remaining]);
   if (total <= taskListPageSize) return null;
   return (
@@ -196,21 +198,21 @@ export function TaskList({
   // Start over from the first page whenever the list is narrowed or swapped.
   // Flow spans projects: opening an issue moves `project` without changing the list.
   const listKey = JSON.stringify([isFlow, isFlow ? "" : project, query, filter]);
-  const [paging, setPaging] = useState({ key: listKey, limit: taskListPageSize });
-  // A deep link to an issue further down opens with its row in the list.
+  const [paging, setPaging] = useState({ key: listKey, limit: taskListPageSize, revealedId: "" });
+  const sameList = paging.key === listKey;
+  // An issue opened by a link further down shows its row once, when it first
+  // appears in the list. One that stays open while the list changes doesn't undo the reset.
   const selectedIndex = activeTasks.findIndex((item) => item.id === selectedId);
-  const revealed = Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize;
-  const limit = Math.max(paging.key === listKey ? paging.limit : taskListPageSize, revealed);
+  const reveal = selectedIndex >= 0 && selectedId !== paging.revealedId;
+  const revealed = reveal ? Math.ceil((selectedIndex + 1) / taskListPageSize) * taskListPageSize : 0;
+  const limit = Math.max(sameList ? paging.limit : taskListPageSize, revealed);
+  const revealedId = selectedIndex >= 0 ? selectedId : paging.revealedId;
   // Store resets and revealed pages, so the window only grows until the list changes.
-  if (paging.key !== listKey || paging.limit !== limit) setPaging({ key: listKey, limit });
+  if (!sameList || paging.limit !== limit || paging.revealedId !== revealedId)
+    setPaging({ key: listKey, limit, revealedId });
   const shownTasks = activeTasks.slice(0, limit);
-  const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize });
+  const showMore = () => setPaging({ key: listKey, limit: limit + taskListPageSize, revealedId });
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  // A new list starts at its top. Layout effects run before the footer's observer
-  // looks, so an old offset can't pull in the next page unasked.
-  useLayoutEffect(() => {
-    if (scroller) scroller.scrollTop = 0;
-  }, [scroller, listKey]);
   let lastGroup = "";
   return (
     <section
@@ -261,7 +263,8 @@ export function TaskList({
         />
         <span className="ml-auto text-sm text-ink-3 tabular-nums">{activeTasks.length}</span>
       </div>
-      <div ref={setScroller} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4 [&>*]:shrink-0">
+      {/* A new list gets a new scroller: it starts at the top, even while hidden on mobile. */}
+      <div key={listKey} ref={setScroller} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4 [&>*]:shrink-0">
         {loading && (
           <p className="px-4 py-10 text-center text-base text-ink-2" role="status">
             Loading issues…
