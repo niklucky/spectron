@@ -165,7 +165,7 @@ export function IssueBoard({
         ) : (
           <div
             className={cn(
-              "min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-10 overflow-auto px-3 max-[700px]:snap-mandatory",
+              "min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory",
               // Keep the board's scrollbar beside the open issue on wider pages.
               !!peek && "@min-[681px]/page:mr-[680px]",
             )}
@@ -174,7 +174,7 @@ export function IssueBoard({
               if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
             }}
           >
-            <div className="flex min-h-full gap-3 py-3">
+            <div className="flex min-h-full w-max min-w-full gap-3 p-3">
               {columns.map(({ state, items }) => (
                 <BoardColumn
                   key={state.id}
