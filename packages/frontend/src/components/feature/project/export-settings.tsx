@@ -70,7 +70,13 @@ export function ExportSettings({ provider, actions, onBusyChange, disabled = fal
       actions={draft && (
         <>
           <Button variant="ghost" size="sm" disabled={locked} onClick={() => setDraft(null)}>Discard</Button>
-          <Button variant="primary" size="sm" disabled={locked} onClick={() => void run(async () => { await actions.save(draft); setDraft(null); setFeedback("Export settings saved."); })}>Save</Button>
+          <Button variant="primary" size="sm" disabled={locked} onClick={() => void run(async () => {
+            await actions.save(draft);
+            // Show what is saved before the draft goes, so the form does not flash the old values.
+            setStatus(await actions.get());
+            setDraft(null);
+            setFeedback("Export settings saved.");
+          })}>Save</Button>
         </>
       )}
     >

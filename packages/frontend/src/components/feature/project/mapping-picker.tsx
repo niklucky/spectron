@@ -64,7 +64,8 @@ export function MappingPicker({
   const index = Math.min(active, choices.length - 1);
 
   function choose(choice: MappingChoice) {
-    onChange(choice.id);
+    // Picking what is already chosen changes nothing.
+    if (choice.id !== value) onChange(choice.id);
     popup.current?.hidePopover();
     trigger.current?.focus();
   }

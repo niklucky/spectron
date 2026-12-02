@@ -309,8 +309,9 @@ export function JiraSettings({
     const change = kind === "fields" && value === "ignore" ? null : value;
     const saved: Record<string, string | null> = savedMappings[kind] ?? {};
     const rows: Record<string, string | null> = { ...draft[kind] };
-    // Back to what is saved: nothing left to save for this row.
-    if (change === "" ? !Object.hasOwn(saved, id) : saved[id] === change) delete rows[id];
+    // Back to what is saved: nothing left to save for this row. A field saved
+    // as ignored shows as not mapped, so clearing it is no change either.
+    if (change === "" ? saved[id] == null : saved[id] === change) delete rows[id];
     else rows[id] = change;
     setDraft({ ...draft, [kind]: rows });
   };

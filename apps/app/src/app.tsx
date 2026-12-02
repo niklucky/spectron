@@ -195,30 +195,42 @@ function Workspace({
         get: () => trpc.tracker.get.query({ projectId: settingsId! }),
         test: (config: import("@spectron/shared").TrackerConfigInput) =>
           trpc.tracker.test.mutate({ projectId: settingsId!, ...config }),
-        save: (
+        save: async (
           config: import("@spectron/shared").TrackerConfigInput,
           mappings: import("@spectron/shared").TrackerMappings,
-        ) => trpc.tracker.save.mutate({ projectId: settingsId!, ...config, mappings }),
+        ) => {
+          await trpc.tracker.save.mutate({ projectId: settingsId!, ...config, mappings });
+          // Issues offer "Push to Tracker" once the project is connected.
+          await workspace.refresh();
+        },
         setEnabled: (enabled: boolean) => trpc.tracker.setEnabled.mutate({ projectId: settingsId!, enabled }),
         metadata: () => trpc.tracker.metadata.mutate({ projectId: settingsId! }),
         run: (direction: "import" | "push", overwriteConflicts: boolean) =>
           trpc.tracker.run.mutate({ projectId: settingsId!, direction, overwriteConflicts }),
         settings: () => trpc.issues.settings.query({ projectId: settingsId! }),
         members: () => trpc.projects.members.query({ id: settingsId! }),
-        createField: (input: { name: string; type: "text" | "date" | "number" | "user" }) =>
-          trpc.fields.save.mutate({ projectId: settingsId!, ...input }),
-        createOption: (input: {
+        // A field, state or priority created from a mapping row is a project
+        // option like any other: the board and issues must see it at once.
+        createField: async (input: { name: string; type: "text" | "date" | "number" | "user" }) => {
+          const created = await trpc.fields.save.mutate({ projectId: settingsId!, ...input });
+          await workspace.refresh();
+          return created;
+        },
+        createOption: async (input: {
           kind: "state" | "priority";
           name: string;
           trigger?: import("@spectron/shared").IssueTrigger | undefined;
-        }) =>
-          trpc.issues.saveOption.mutate({
+        }) => {
+          const created = await trpc.issues.saveOption.mutate({
             projectId: settingsId!,
             kind: input.kind,
             name: input.name,
             color: null,
             ...(input.kind === "state" ? { trigger: input.trigger ?? "opened", isDefault: false } : {}),
-          }),
+          });
+          await workspace.refresh();
+          return created;
+        },
         refresh: workspace.refresh,
       },
       issueSettings: {

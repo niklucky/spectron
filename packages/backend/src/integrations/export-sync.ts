@@ -53,6 +53,22 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       eq(s.integrationRecord.localHash, removedLinkHash),
     ));
   }
+  /**
+   * Cancels everything queued for an integration that is switched off, a job a
+   * worker has claimed included: one being sent may still arrive, but is never
+   * retried or recovered. The integration row is locked while this looks, so it
+   * cannot be switched on half-way and lose jobs queued after that.
+   */
+  async function cancelWhileOff(projectId: string, provider: ExportProvider) {
+    const c = await setting(projectId, provider);
+    if (!c) return;
+    const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
+    await db.transaction(async tx => {
+      const [integration] = await tx.select({ enabled: table.enabled }).from(table).where(eq(table.projectId, projectId)).for("share");
+      if (!integration || integration.enabled) return;
+      await cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"]))));
+    });
+  }
   async function trackerRun(c: Setting, job: Job, target: Parameters<TrackerService["run"]>[4]) {
     const result = await tracker.run(c.actorId, c.projectId, "push", false, target);
     if (result.errors.length) throw new IssueConflictError(result.errors.join("; "));
@@ -119,8 +135,12 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const settings = await db.select().from(s.exportSetting);
       for (const candidate of settings) {
         if (stopped || candidate.config.mode === "off" || (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date())) continue;
-        // Switched off: its queue was cancelled, and nothing left over is recovered or sent.
-        if (!(await enabled(candidate.projectId, candidate.provider))) continue;
+        // Switched off: nothing is recovered or sent, and a change whose save
+        // was under way when the switch was flipped is cancelled here.
+        if (!(await enabled(candidate.projectId, candidate.provider))) {
+          await cancelWhileOff(candidate.projectId, candidate.provider);
+          continue;
+        }
         const guard = await db.$client.connect();
         const key = `export:${candidate.id}`;
         let held = false;
@@ -201,16 +221,19 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
      * as turning export off does; the export settings themselves are kept.
      */
     async setEnabled(actor: string, projectId: string, provider: ExportProvider, enabled: boolean) {
+      await access(actor, projectId, true);
+      // Turning it on starts from an empty queue: a change that slipped in
+      // while it was off must not be sent now.
+      if (enabled) await cancelWhileOff(projectId, provider);
       const result = provider === "jira" ? await jira.setEnabled(actor, projectId, enabled) : await tracker.setEnabled(actor, projectId, enabled);
-      const c = enabled ? undefined : await setting(projectId, provider);
-      // A job a worker has claimed goes too: one that is being sent may still arrive, but is never retried or recovered.
-      if (c) await db.transaction(async tx => cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"])))));
+      if (!enabled) await cancelWhileOff(projectId, provider);
       return result;
     },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {
       await access(actor, projectId, true);
       const c = await setting(projectId, provider);
       if (!c || c.config.mode === "off") throw new IssueInputError("Enable export before retrying.");
+      if (!(await enabled(projectId, provider))) throw new IssueInputError("Turn the integration on before retrying.");
       const [job] = await db.select().from(s.exportJob).where(and(eq(s.exportJob.id, id), eq(s.exportJob.settingId, c.id)));
       if (!job || job.status !== "failed" || !c.config.actions.includes(job.action)) throw new IssueInputError("This export cannot be retried with the current settings.");
       await db.update(s.exportJob).set({ status: "pending", attempts: 0, availableAt: new Date(), updatedAt: new Date() }).where(and(eq(s.exportJob.id, id), eq(s.exportJob.status, "failed")));

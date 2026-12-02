@@ -192,8 +192,18 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     await assert.rejects(tracker.run("owner", p.id, "push"), /turned off/);
     await assert.rejects(tracker.run("owner", p.id, "import"), /turned off/);
   }
+  await assert.rejects(worker.retry("owner", p.id, provider, cancelled!.id), /Turn the integration on/);
+  // A change whose save was under way when the switch was flipped lands in the
+  // queue afterwards. The worker cancels it while off; so does turning it on.
+  const [exportSetting] = await db.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, p.id), eq(s.exportSetting.provider, provider)));
+  const slipIn = async () => (await db.insert(s.exportJob).values({ settingId: exportSetting!.id, issueId: madeWhileOff.id, entityId: madeWhileOff.id, action: "issue.create" }).returning())[0]!;
+  const jobStatus = async (id: string) => (await db.select().from(s.exportJob).where(eq(s.exportJob.id, id)))[0]!.status;
+  const duringOff = await slipIn(); await worker.tick();
+  assert.equal(await jobStatus(duringOff.id), "cancelled");
+  const beforeOn = await slipIn();
   // The export settings survive the switch: turning it back on resumes them.
   await worker.setEnabled("owner", p.id, provider, true);
+  assert.equal(await jobStatus(beforeOn.id), "cancelled"); await worker.tick(); assert.equal(issueCreates, created);
   assert.equal((await status()).config.mode, "on_save");
   assert.equal(await connected(), true);
   const resumed = await newIssue("Made after it is back on"); await worker.tick();

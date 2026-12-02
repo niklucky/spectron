@@ -8,6 +8,8 @@ export function Switch({
   checked,
   onChange,
   label,
+  id,
+  describedBy,
   disabled = false,
   className = "",
 }: {
@@ -15,6 +17,10 @@ export function Switch({
   onChange: (checked: boolean) => void;
   /** Accessible name: what is on or off. */
   label: string;
+  /** For a visible `<label htmlFor>`: clicking it flips the switch. */
+  id?: string | undefined;
+  /** The element that explains what on and off mean. */
+  describedBy?: string | undefined;
   disabled?: boolean | undefined;
   className?: string | undefined;
 }) {
@@ -24,6 +30,8 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
+      id={id}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(

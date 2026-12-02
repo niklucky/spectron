@@ -237,14 +237,19 @@ export function YandexSettings({
   // is left out: values the project no longer has, and links to people who left
   // it. Entries for values Tracker no longer lists stay and show as rows of
   // their own, since an issue can still sit in a status that left the workflow.
-  const base = useMemo(() => {
+  // `stale` counts those entries: the server refuses to sync until a mapping
+  // without them is saved, so the page says so and offers Save by itself.
+  const { base, stale } = useMemo(() => {
     const saved = connection?.mappings ?? emptyMappings();
-    if (!metadata) return saved;
+    if (!metadata) return { base: saved, stale: 0 };
+    let stale = 0;
     const kept = (kind: Kind) =>
       Object.fromEntries(
-        Object.entries(saved[kind]).filter(
-          ([id, value]) => id && id !== "undefined" && id !== "null" && (value === null || local[kind].some((option) => option.id === value)),
-        ),
+        Object.entries(saved[kind]).filter(([id, value]) => {
+          const valid = !!id && id !== "undefined" && id !== "null" && (value === null || local[kind].some((option) => option.id === value));
+          if (!valid) stale++;
+          return valid;
+        }),
       );
     // An older mapping can be keyed by a status or priority key, which imports
     // accept as well as the ID. Such an entry belongs to its row, not beside it.
@@ -257,12 +262,13 @@ export function YandexSettings({
       }
       return rows;
     };
-    return {
+    const base = {
       statuses: byId(kept("statuses"), metadata.statuses),
       priorities: byId(kept("priorities"), metadata.priorities),
       fields: kept("fields"),
       users: kept("users"),
     };
+    return { base, stale };
   }, [connection, metadata, local]);
   const mappings = draft ?? base;
   // Unmapped rows with exactly one project value of the same name and type.
@@ -372,9 +378,9 @@ export function YandexSettings({
     }, "connection");
   }
   function saveMapping() {
-    if (!connection || !draft) return;
+    if (!connection) return;
     void run(async () => {
-      await actions.save({ ...savedConfig(connection), token: undefined }, draft);
+      await actions.save({ ...savedConfig(connection), token: undefined }, mappings);
       const latest = await actions.get();
       setConnection(latest);
       discard();
@@ -436,6 +442,9 @@ export function YandexSettings({
   }
   function map(kind: Kind, id: string, value: string | null) {
     const next = { ...mappings, [kind]: { ...mappings[kind], [id]: value } };
+    // Clearing a row that has nothing saved leaves it as it was, without an
+    // entry: an explicit "ignore" would be a change to save.
+    if (value === null && !Object.hasOwn(base[kind], id)) delete next[kind][id];
     // Back to what is saved: nothing left to save.
     setDraft(sameMappings(next, base) ? null : next);
     setSuggested((previous) => {
@@ -459,7 +468,8 @@ export function YandexSettings({
   const fieldInfo = new Map(metadata ? customFields(metadata).map((field) => [String(field.id), field]) : []);
   const statusInfo = new Map(metadata?.statuses.map((status) => [String(status.id), status]));
   const unmappedStatuses = metadata ? metadata.statuses.filter((status) => !mappings.statuses[String(status.id)]).length : 0;
-  const dirty = !!draft;
+  // Entries that had to be left out are a change to save, too.
+  const dirty = !!draft || stale > 0;
   const fixed = !!connection?.synced;
   const off = !!connection && !connection.enabled;
   const syncBlocked = dirty || editingConnection || off;
@@ -587,12 +597,8 @@ export function YandexSettings({
                 <Button variant="ghost" size="sm" disabled={locked || metadataLoading} onClick={() => setMetadataRevision((value) => value + 1)}>
                   Refresh Tracker options
                 </Button>
-                {dirty && (
-                  <>
-                    <Button variant="ghost" size="sm" disabled={locked} onClick={discard}>Discard</Button>
-                    <Button variant="primary" size="sm" disabled={locked} onClick={saveMapping}>Save</Button>
-                  </>
-                )}
+                {draft && <Button variant="ghost" size="sm" disabled={locked} onClick={discard}>Discard</Button>}
+                {dirty && <Button variant="primary" size="sm" disabled={locked} onClick={saveMapping}>Save</Button>}
               </>
             }
           >
@@ -605,6 +611,13 @@ export function YandexSettings({
             {metadataError && (
               <p role="status" className="text-sm text-warn">
                 Could not load Tracker options: {metadataError} Check the connection, then refresh. The saved mapping is shown below.
+              </p>
+            )}
+            {stale > 0 && (
+              <p role="status" className="flex items-start gap-2 text-sm text-warn">
+                <Icon name="warning" size={14} className="mt-0.5 shrink-0" />
+                {plural(stale, "saved row points", "saved rows point")} to a state, priority, field or member this project no longer has, and {stale === 1 ? "is" : "are"} cleared
+                here. Save to keep it that way: sync fails until you do.
               </p>
             )}
             {metadata && unmappedStatuses > 0 && (
@@ -821,7 +834,7 @@ export function YandexSettings({
             {off ? (
               <Note>Yandex Tracker is off. Turn it on at the top of the page to sync.</Note>
             ) : (
-              syncBlocked && <Note>Save or discard your changes above before you sync.</Note>
+              syncBlocked && <Note>Save{draft ? " or discard" : ""} your changes above before you sync.</Note>
             )}
             {result && (
               <div className="flex flex-col gap-2">

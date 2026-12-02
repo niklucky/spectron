@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { Switch } from "../../ui/switch";
 
 /**
@@ -27,14 +27,15 @@ export function IntegrationEnabled({
   /** The outcome of the last flip. */
   children?: ReactNode;
 }) {
+  const id = useId();
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-4 rounded-xl px-3 py-3 hairline">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-sm font-medium text-ink">Enabled</span>
-          <span className="text-sm text-ink-2">{enabled ? on : off}</span>
+          <label htmlFor={id} className="self-start text-sm font-medium text-ink">Enabled</label>
+          <span id={`${id}-about`} className="text-sm text-ink-2">{enabled ? on : off}</span>
         </div>
-        <Switch label={label} checked={enabled} disabled={disabled} onChange={onChange} />
+        <Switch id={id} describedBy={`${id}-about`} label={label} checked={enabled} disabled={disabled} onChange={onChange} />
       </div>
       {children}
     </div>
