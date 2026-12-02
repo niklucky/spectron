@@ -164,65 +164,69 @@ export function IssueBoard({
           </p>
         ) : (
           <div
-            className="flex min-h-0 min-w-0 flex-1 snap-x scroll-px-3 gap-3 overflow-x-auto overflow-y-hidden p-3 max-[700px]:snap-mandatory"
+            className={cn(
+              "min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory",
+              // Keep the board's scrollbar beside the open issue on wider pages.
+              !!peek && "@min-[681px]/page:mr-[680px]",
+            )}
             onClick={(event) => {
               // A click on the board itself, not on a card or control, puts the open issue away.
               if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
             }}
           >
-            {columns.map(({ state, items }) => (
-              <BoardColumn
-                key={state.id}
-                state={state}
-                items={items}
-                settings={settings}
-                limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
-                step={doneLimit}
-                selectedId={selectedId}
-                dragId={drag?.id ?? null}
-                target={over === state.id && drag?.from !== state.id}
-                pending={moves}
-                onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
-                onOpen={onOpen}
-                onNewIssue={() => onNewIssue(state.id)}
-                onDragStart={(item, event) => {
-                  event.dataTransfer.setData(dragType, item.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  setDrag({ id: item.id, from: moves[item.id] ?? item.stateId });
-                }}
-                onDragEnd={() => {
-                  setDrag(null);
-                  setOver(null);
-                }}
-                onDragOver={(event) => {
-                  if (!drag || state.deletedAt || !event.dataTransfer.types.includes(dragType)) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  if (over !== state.id) setOver(state.id);
-                }}
-                onDragLeave={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver((current) => (current === state.id ? null : current));
-                }}
-                onDrop={(event) => {
-                  const id = event.dataTransfer.getData(dragType);
-                  setDrag(null);
-                  setOver(null);
-                  if (!id || state.deletedAt) return;
-                  event.preventDefault();
-                  move(id, state.id);
-                }}
-              />
-            ))}
-            {!columns.length && (
-              <p className="m-auto text-base text-ink-2">
-                {query ? `Nothing matches “${query}”.` : "No states match these filters."}{" "}
-                <button type="button" className="underline" onClick={query ? () => onQueryChange("") : onClearFilters}>
-                  {query ? "Clear search" : "Clear filters"}
-                </button>
-              </p>
-            )}
-            {/* Keeps the last column clear of the open issue when scrolled to the end. */}
-            {peek && <div aria-hidden="true" className="w-[min(680px,100%)] shrink-0 max-[700px]:hidden" />}
+            <div className="flex min-h-full w-max min-w-full gap-3 p-3">
+              {columns.map(({ state, items }) => (
+                <BoardColumn
+                  key={state.id}
+                  state={state}
+                  items={items}
+                  settings={settings}
+                  limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
+                  step={doneLimit}
+                  selectedId={selectedId}
+                  dragId={drag?.id ?? null}
+                  target={over === state.id && drag?.from !== state.id}
+                  pending={moves}
+                  onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
+                  onOpen={onOpen}
+                  onNewIssue={() => onNewIssue(state.id)}
+                  onDragStart={(item, event) => {
+                    event.dataTransfer.setData(dragType, item.id);
+                    event.dataTransfer.effectAllowed = "move";
+                    setDrag({ id: item.id, from: moves[item.id] ?? item.stateId });
+                  }}
+                  onDragEnd={() => {
+                    setDrag(null);
+                    setOver(null);
+                  }}
+                  onDragOver={(event) => {
+                    if (!drag || state.deletedAt || !event.dataTransfer.types.includes(dragType)) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    if (over !== state.id) setOver(state.id);
+                  }}
+                  onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver((current) => (current === state.id ? null : current));
+                  }}
+                  onDrop={(event) => {
+                    const id = event.dataTransfer.getData(dragType);
+                    setDrag(null);
+                    setOver(null);
+                    if (!id || state.deletedAt) return;
+                    event.preventDefault();
+                    move(id, state.id);
+                  }}
+                />
+              ))}
+              {!columns.length && (
+                <p className="m-auto text-base text-ink-2">
+                  {query ? `Nothing matches “${query}”.` : "No states match these filters."}{" "}
+                  <button type="button" className="underline" onClick={query ? () => onQueryChange("") : onClearFilters}>
+                    {query ? "Clear search" : "Clear filters"}
+                  </button>
+                </p>
+              )}
+            </div>
           </div>
         )}
         {!loading && !error && filtered && !shown && columns.length > 0 && (
@@ -287,11 +291,12 @@ function BoardColumn({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className={cn(
-        "group/column flex h-full w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-[box-shadow,background-color]",
-        target ? "bg-accent-soft shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
+        "group/column relative isolate flex w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-colors",
+        "after:pointer-events-none after:absolute after:inset-0 after:z-20 after:rounded-[inherit] after:transition-shadow",
+        target ? "bg-accent-soft after:shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
       )}
     >
-      <header className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
+      <header className="sticky top-0 z-10 flex h-10 shrink-0 items-center gap-2 rounded-t-xl bg-inherit pr-1.5 pl-3">
         <StatusDot trigger={state.trigger} color={state.color} />
         <h3 className="min-w-0 truncate text-sm font-medium text-ink">
           {state.name}
@@ -308,7 +313,7 @@ function BoardColumn({
           />
         )}
       </header>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2 [&>*]:shrink-0">
+      <div className="flex flex-col gap-2 px-2 pb-2">
         {visible.map((item) => (
           <BoardCard
             key={item.id}
