@@ -390,7 +390,8 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal(await readFile(join(work, "copy.txt"), "utf8"), "alpha");
   assert.deepEqual((await readdir(work)).filter((f) => f.endsWith(".part")), []);
   assert.equal((await cli(["file", "download", "https://elsewhere.test/api/v1/projects/SP/files/x"])).code, 1);
-  // One id in 64 starts with a dash; it is still an argument, wherever it stands and whatever follows the dash.
+  // One id in 64 starts with a dash; where a command takes an id, it is still
+  // an argument, wherever it stands and whatever follows the dash.
   const asked: string[] = [];
   const recorded: Fetch = async (url) => (asked.push(new URL(url).pathname), new Response("x"));
   for (const id of ["-_3456789012345678901", "-o3456789012345678901", "--3456789012345678901"]) {
@@ -402,6 +403,13 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal((await cli(["file", "download", "SP", "-_short"], { fetch: recorded })).code, 2);
   assert.equal((await cli(["file", "download", "SP", alpha.id, "-ocopy.txt", "--force"])).code, 0);
   assert.deepEqual(asked, []);
+  // A command that takes no id keeps a glued short value of the same shape.
+  assert.equal((await json<Issue>(["issue", "edit", "SP-2", "-tABCDEFGHIJKLMNOPQRS"])).title, "ABCDEFGHIJKLMNOPQRS");
+  // A member id as an argument.
+  const assigned: unknown[] = [];
+  const assigning: Fetch = async (_url, init) => (assigned.push(JSON.parse(String(init.body))), Response.json({ key: "SP-2", assignee: null }));
+  assert.equal((await cli(["issue", "assign", "SP-2", "-a3456789012345678901"], { fetch: assigning })).code, 0);
+  assert.deepEqual(assigned, [{ assignee: "-a3456789012345678901" }]);
   const uploaded = await json<{ files: StoredFile[] }>(["file", "upload", "SP", "b.txt"]);
   assert.equal(uploaded.files[0]!.filename, "b.txt");
 

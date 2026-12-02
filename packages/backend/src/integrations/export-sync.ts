@@ -127,6 +127,8 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       if (job.action === "worklog.delete" && !(await entityLinked(c, job.issueId))) return;
     }
     if (!(await entityLinked(c, job.issueId))) {
+      // Linking a remote worklog sends nothing new: it never exports its issue.
+      if (reconcileId) throw new IssueInputError("The worklog's issue is not linked, so there is no remote worklog to link.");
       if (!c.config.actions.includes("issue.create")) throw new IssueInputError("The issue is not linked. Enable issue creation or export the issue manually first.");
       if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId, false, since);
       else await trackerRun(c, { issueId: job.issueId }, since);
@@ -224,9 +226,11 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       if (!c) return { config: { ...defaultExportConfig, actions: [...providerExportActions(provider)] }, nextRunAt: null, counts, entries: [] };
       const grouped = await db.select({ status: s.exportJob.status, count: sql<number>`count(*)::int` }).from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).groupBy(s.exportJob.status);
       for (const row of grouped) counts[row.status] = row.count;
-      const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${s.exportJob.status} = 'failed' then 0 when ${s.exportJob.status} in ('pending','running') then 1 else 2 end`, desc(s.exportJob.createdAt)).limit(50);
       // A worklog create with a lost answer is linked from its log entry, also
       // from one that was cancelled since (export or the integration turned off).
+      // Those entries come first, so the 50 newest of the rest cannot hide them.
+      const unlinked = sql`${s.exportJob.action} = 'worklog.create' and ${s.exportJob.status} in ('failed','cancelled') and exists (select 1 from ${s.exportWorklog} where ${s.exportWorklog.projectId} = ${projectId} and ${s.exportWorklog.provider} = ${provider} and ${s.exportWorklog.localId} = ${s.exportJob.entityId} and ${s.exportWorklog.pendingCreate})`;
+      const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${unlinked} then 0 when ${s.exportJob.status} = 'failed' then 1 when ${s.exportJob.status} in ('pending','running') then 2 else 3 end`, desc(s.exportJob.createdAt)).limit(50);
       const stopped = entries.filter(row => row.action === "worklog.create" && ["failed", "cancelled"].includes(row.status));
       const uncertain = new Set(stopped.length ? (await db.select({ id: s.exportWorklog.localId }).from(s.exportWorklog).where(and(
         eq(s.exportWorklog.projectId, projectId), eq(s.exportWorklog.provider, provider), eq(s.exportWorklog.pendingCreate, true),
@@ -275,6 +279,10 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       // Cancelled entries too: the off switch and export Off cancel a failed
       // job, and its worklog may still wait to be linked.
       if (!job || !["failed", "cancelled"].includes(job.status) || !job.action.startsWith("worklog.")) throw new IssueInputError("Choose a failed worklog export.");
+      // A cancelled entry may never have been sent. Only a create that was
+      // sent and not confirmed has a remote worklog to link.
+      const [unconfirmed] = await db.select({ id: s.exportWorklog.id }).from(s.exportWorklog).where(and(eq(s.exportWorklog.projectId, projectId), eq(s.exportWorklog.provider, provider), eq(s.exportWorklog.localId, job.entityId), eq(s.exportWorklog.pendingCreate, true)));
+      if (!unconfirmed) throw new IssueInputError("No uncertain worklog create to reconcile.");
       await dispatch({ ...c, actorId: actor }, job, remoteId);
     },
     tick,

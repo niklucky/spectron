@@ -77,6 +77,8 @@ type Command = {
   args?: string;
   /** Most positional arguments accepted; defaults to the count in `args` (unlimited with `...`). */
   maxArgs?: number;
+  /** An argument may be an application id (a file, a member), which can start with a dash. */
+  ids?: boolean;
   summary: string;
   group: string;
   options?: Record<string, OptionSpec>;
@@ -533,6 +535,7 @@ const commands: Command[] = [
   {
     name: "issue assign",
     args: "<issue> <person>",
+    ids: true,
     group: "Issues",
     summary: "Assign an issue: me, an email, a member id, or none",
     async run(ctx) {
@@ -683,6 +686,7 @@ const commands: Command[] = [
     name: "file download",
     args: "<file-url | project file-id>",
     maxArgs: 2,
+    ids: true,
     group: "Files",
     summary: "Download a file",
     options: {
@@ -850,12 +854,13 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  * Glue such a value to its option unless it is itself a known flag.
  *
  * It also reads an id that starts with a dash (`file download SP -_x…`) as
- * options. Such an id is held back in `ids` and a placeholder takes its place
- * among the arguments; `run` puts it back. NUL cannot occur in a real
- * argument, so the placeholder never collides with one. A glued short option
- * of exactly that shape (`-t` plus 19 letters) is taken for an id too.
+ * options. With `withIds`, for a command that takes an id as an argument,
+ * such an id is held back in `ids` and a placeholder takes its place among
+ * the arguments; `run` puts it back. NUL cannot occur in a real argument, so
+ * the placeholder never collides with one. In those commands a glued short
+ * option of exactly that shape (`-o` plus 19 letters) is taken for an id too.
  */
-function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
+function prepareArgs(args: string[], specs: Record<string, OptionSpec>, withIds = false) {
   const flags = new Set(
     Object.entries(specs).flatMap(([name, spec]) => [`--${name}`, ...(spec.short ? [`-${spec.short}`] : [])]),
   );
@@ -881,7 +886,7 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else if (dashId.test(arg) && !flags.has(arg)) out.push(`\0${ids.push(arg) - 1}`);
+    } else if (withIds && dashId.test(arg) && !flags.has(arg)) out.push(`\0${ids.push(arg) - 1}`);
     else out.push(arg);
   }
   return { args: out, ids };
@@ -964,7 +969,7 @@ export async function run(argv: string[], io: IO): Promise<number> {
   }
   const rest = words.slice(command.name.split(" ").length);
   const specs = { ...command.options, ...globalOptions };
-  const prepared = prepareArgs(rest, specs);
+  const prepared = prepareArgs(rest, specs, command.ids);
   let parsed;
   try {
     parsed = parseArgs({

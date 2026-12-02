@@ -264,6 +264,24 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
   const lost = (await status()).entries.find(e => e.entityId === lostLog.id)!;
   assert.equal(lost.status, "cancelled"); assert.equal(lost.reconcile, true);
+  // Fifty newer entries do not push it out of the log.
+  const [settings] = await db.select().from(s.exportSetting).where(eq(s.exportSetting.projectId, p.id));
+  const newer = await db.insert(s.exportJob).values(Array.from({ length: 50 }, () => ({ settingId: settings!.id, issueId: issue.id, entityId: issue.id, action: "issue.update" as const, status: "succeeded" as const, createdAt: new Date(Date.now() + 60_000) }))).returning({ id: s.exportJob.id });
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)?.reconcile, true);
+  await db.delete(s.exportJob).where(inArray(s.exportJob.id, newer.map(row => row.id)));
+  // A cancelled worklog that was never sent has nothing to link, and linking exports no issue.
+  const unsentIssue = await newIssue("Cancelled before it was sent");
+  const unsentLog = await worklogs.save("member", { projectId: p.id, issueId: unsentIssue.id, workerUserId: "member", startedAt: "2026-09-09T10:00:00.000Z", durationSeconds: 60, description: "Never sent" });
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const neverSent = (await status()).entries.find(e => e.entityId === unsentLog.id)!;
+  assert.equal(neverSent.status, "cancelled"); assert.equal(neverSent.reconcile, undefined);
+  const createdBefore = issueCreates;
+  await assert.rejects(worker.reconcile("owner", p.id, provider, neverSent.id, "1"), /No uncertain worklog create/);
+  // Also when a marker exists but the issue has no link (a stale entry): the issue is not created.
+  await db.insert(s.exportWorklog).values({ projectId: p.id, provider, localId: unsentLog.id, pendingCreate: true });
+  await assert.rejects(worker.reconcile("owner", p.id, provider, neverSent.id, "1"), /issue is not linked/);
+  await db.delete(s.exportWorklog).where(eq(s.exportWorklog.localId, unsentLog.id));
+  assert.equal(issueCreates, createdBefore);
   await worker.reconcile("owner", p.id, provider, lost.id, String(logs.get(remotes[0].id)!.at(-1).id));
   assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.reconcile, undefined);
   // Export settings do not grant a removed owner continuing background access.
