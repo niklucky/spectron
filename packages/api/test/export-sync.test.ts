@@ -200,6 +200,11 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   const jobStatus = async (id: string) => (await db.select().from(s.exportJob).where(eq(s.exportJob.id, id)))[0]!.status;
   const duringOff = await slipIn(); await worker.tick();
   assert.equal(await jobStatus(duringOff.id), "cancelled");
+  // Also for a schedule whose next run is still ahead.
+  await db.update(s.exportSetting).set({ config: { ...config, mode: "scheduled" }, nextRunAt: new Date(Date.now() + 3_600_000) }).where(eq(s.exportSetting.id, exportSetting!.id));
+  const beforeRun = await slipIn(); await worker.tick();
+  assert.equal(await jobStatus(beforeRun.id), "cancelled");
+  await db.update(s.exportSetting).set({ config: exportSetting!.config, nextRunAt: exportSetting!.nextRunAt }).where(eq(s.exportSetting.id, exportSetting!.id));
   const beforeOn = await slipIn();
   // The export settings survive the switch: turning it back on resumes them.
   await worker.setEnabled("owner", p.id, provider, true);

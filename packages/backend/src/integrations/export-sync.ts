@@ -148,13 +148,15 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     try {
       const settings = await db.select().from(s.exportSetting);
       for (const candidate of settings) {
-        if (stopped || candidate.config.mode === "off" || (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date())) continue;
+        if (stopped || candidate.config.mode === "off") continue;
         // Switched off: nothing is recovered or sent, and a change whose save
-        // was under way when the switch was flipped is cancelled here.
+        // was under way when the switch was flipped is cancelled here, also
+        // for a schedule whose next run is still ahead.
         if (!(await enabled(candidate.projectId, candidate.provider))) {
           await cancelWhileOff(candidate.projectId, candidate.provider);
           continue;
         }
+        if (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date()) continue;
         const guard = await db.$client.connect();
         const key = `export:${candidate.id}`;
         let held = false;

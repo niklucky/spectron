@@ -368,7 +368,9 @@ export function YandexSettings({
   function saveConnection() {
     void run(async () => {
       const first = !connection;
-      await actions.save(credentials(), first || targetChanged ? emptyMappings() : connection.mappings);
+      // `base`, not the mapping as saved: a row that points to a deleted
+      // project value would make the server refuse the new credentials too.
+      await actions.save(credentials(), first || targetChanged ? emptyMappings() : base);
       const latest = await actions.get();
       setConnection(latest);
       if (latest) setConfig(savedConfig(latest));
