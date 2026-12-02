@@ -128,6 +128,8 @@ export function TrackerSettingsDemo() {
       run: async (direction, overwrite) => {
         await wait(1800);
         if (connection) connection = { ...connection, synced: true, linkedIssues: Math.max(connection.linkedIssues, 214) };
+        // Turned off while it ran, as the server does it.
+        if (!connection?.enabled) return { processed: 57, errors: ["Stopped: Yandex Tracker was turned off. 57 processed issues are saved."] };
         return {
           processed: direction === "import" ? 212 : 9,
           errors: overwrite

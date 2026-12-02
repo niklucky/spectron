@@ -48,7 +48,7 @@ export type YandexActions = {
 
 const kinds = ["statuses", "priorities", "users", "fields"] as const;
 type Kind = (typeof kinds)[number];
-type Scope = "status" | "connection" | "mapping" | "sync";
+type Scope = "connection" | "mapping" | "sync";
 const createChoice = "tracker:create";
 const groups: Record<Kind, { title: string; one: string; clear: string; search: string; create?: string; note: string }> = {
   statuses: {
@@ -109,6 +109,24 @@ const savedConfig = (c: TrackerConnection): TrackerConfigInput => ({
   token: "",
 });
 const remoteName = (remote: { id: string; display?: string; name?: string }) => String(remote.display || remote.name || remote.id);
+/**
+ * An older mapping can be keyed by a status or priority key, which imports
+ * accept as well as the ID. Such an entry belongs to its row, not beside it.
+ */
+function byId(mappings: TrackerMappings, metadata: TrackerMetadata | null): TrackerMappings {
+  if (!metadata) return mappings;
+  const moved = (saved: Record<string, string | null>, remote: { id: string; key?: string }[]) => {
+    const rows = { ...saved };
+    for (const item of remote) {
+      const id = String(item.id);
+      if (!item.key || item.key === id || !Object.hasOwn(rows, item.key) || Object.hasOwn(rows, id)) continue;
+      rows[id] = rows[item.key]!;
+      delete rows[item.key];
+    }
+    return rows;
+  };
+  return { ...mappings, statuses: moved(mappings.statuses, metadata.statuses), priorities: moved(mappings.priorities, metadata.priorities) };
+}
 const customFields = (metadata: TrackerMetadata) => metadata.fields.filter((field) => !trackerReservedFields.includes(String(field.id)));
 const plural = (count: number, one: string, many = one + "s") => `${count.toLocaleString()} ${count === 1 ? one : many}`;
 const message = (cause: unknown, fallback: string) => (cause instanceof Error && cause.message ? cause.message : fallback);
@@ -149,6 +167,9 @@ export function YandexSettings({
   const [creating, setCreating] = useState<Creating | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  // The Enabled switch works on its own: turning it off is how a running sync is stopped.
+  const [toggling, setToggling] = useState(false);
+  const [switched, setSwitched] = useState<{ error?: string; feedback?: string }>({});
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   // Which section the last operation belonged to, so its outcome shows beside
@@ -163,7 +184,7 @@ export function YandexSettings({
   // A connection with nothing mapped yet gets its name matches filled in once.
   const fillEmptyMapping = useRef(true);
   const opened = useRef(false);
-  const locked = busy || exportBusy;
+  const locked = busy || exportBusy || toggling;
 
   useEffect(() => {
     onBusyChange(locked);
@@ -241,7 +262,6 @@ export function YandexSettings({
   // without them is saved, so the page says so and offers Save by itself.
   const { base, stale } = useMemo(() => {
     const saved = connection?.mappings ?? emptyMappings();
-    if (!metadata) return { base: saved, stale: 0 };
     let stale = 0;
     const kept = (kind: Kind) =>
       Object.fromEntries(
@@ -251,26 +271,14 @@ export function YandexSettings({
           return valid;
         }),
       );
-    // An older mapping can be keyed by a status or priority key, which imports
-    // accept as well as the ID. Such an entry belongs to its row, not beside it.
-    const byId = (rows: Record<string, string | null>, remote: { id: string; key?: string }[]) => {
-      for (const item of remote) {
-        const id = String(item.id);
-        if (!item.key || item.key === id || !Object.hasOwn(rows, item.key) || Object.hasOwn(rows, id)) continue;
-        rows[id] = rows[item.key]!;
-        delete rows[item.key];
-      }
-      return rows;
-    };
-    const base = {
-      statuses: byId(kept("statuses"), metadata.statuses),
-      priorities: byId(kept("priorities"), metadata.priorities),
-      fields: kept("fields"),
-      users: kept("users"),
-    };
+    // Stale entries are found without Tracker's options, so they can be saved
+    // away while Tracker does not answer.
+    const base = byId({ statuses: kept("statuses"), priorities: kept("priorities"), fields: kept("fields"), users: kept("users") }, metadata);
     return { base, stale };
   }, [connection, metadata, local]);
-  const mappings = draft ?? base;
+  // The draft was made from the options loaded then; a refresh can bring a
+  // status back, and its row must hold the same entry as in `base`.
+  const mappings = useMemo(() => (draft ? byId(draft, metadata) : base), [draft, base, metadata]);
   // Unmapped rows with exactly one project value of the same name and type.
   const matches = useMemo(() => {
     const found: [Kind, string, string][] = [];
@@ -317,6 +325,7 @@ export function YandexSettings({
     setScope(where);
     setError("");
     setFeedback("");
+    setSwitched({});
     try {
       await action();
     } catch (cause) {
@@ -387,16 +396,29 @@ export function YandexSettings({
       setFeedback("Mapping saved.");
     }, "mapping");
   }
-  function toggle(enabled: boolean) {
-    void run(async () => {
+  async function toggle(enabled: boolean) {
+    // Not through run(): a sync holds its lock for as long as it takes.
+    if (toggling || (locked && !running)) return;
+    const stopping = !enabled && !!running;
+    setToggling(true);
+    setSwitched({});
+    try {
       await actions.setEnabled(enabled);
       const latest = await actions.get();
       setConnection(latest);
       setConfirming(null);
       // Issues offer "Push to Tracker" only while it is on.
       await actions.refresh().catch(() => {});
-      setFeedback(enabled ? "Yandex Tracker is on." : "Yandex Tracker is off. Queued exports were cancelled.");
-    }, "status");
+      setSwitched({
+        feedback: enabled
+          ? "Yandex Tracker is on."
+          : `Yandex Tracker is off. Queued exports were cancelled.${stopping ? " The sync stops after the issue it is on." : ""}`,
+      });
+    } catch (cause) {
+      setSwitched({ error: message(cause, "Could not change the switch.") });
+    } finally {
+      setToggling(false);
+    }
   }
   function sync(direction: Direction) {
     setConfirming(null);
@@ -480,12 +502,12 @@ export function YandexSettings({
         <IntegrationEnabled
           label="Yandex Tracker enabled"
           enabled={!off}
-          disabled={locked}
-          onChange={toggle}
+          disabled={toggling || (locked && !running)}
+          onChange={(enabled) => void toggle(enabled)}
           on={`Imports, pushes and exports run for ${connection.queue}. Turning it off stops them and cancels queued exports.`}
           off={`Off. Nothing is imported, pushed or exported. The connection, mapping and links to ${connection.queue} are kept.`}
         >
-          {scope === "status" && <Feedback error={error} feedback={feedback} />}
+          <Feedback {...switched} />
         </IntegrationEnabled>
       )}
       <SettingsSection

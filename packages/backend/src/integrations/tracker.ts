@@ -171,9 +171,12 @@ export function createTrackerService(
   }
   // Every import and push goes through here, the export worker's included.
   // Reading Tracker's options for the mapping stays possible while it is off.
-  async function runnable(tx: Tx, actor: string, projectId: string) {
+  // `since` is the `stops` count the caller saw when it decided to sync: the
+  // export worker passes it, so a job cancelled by the off switch is not sent
+  // when the integration is back on by the time the job gets here.
+  async function runnable(tx: Tx, actor: string, projectId: string, since?: number) {
     const saved = await config(tx, actor, projectId);
-    if (!saved.enabled) throw new IssueInputError(turnedOff);
+    if (!saved.enabled || (since !== undefined && saved.stops !== since)) throw new IssueInputError(turnedOff);
     await validateMappings(tx, projectId, saved.mappings);
     return saved;
   }
@@ -715,9 +718,14 @@ export function createTrackerService(
      * The owner's off switch. Off refuses imports and pushes until it is back
      * on; nothing else changes.
      */
-    async setEnabled(actor: string, projectId: string, enabled: boolean) {
+    async setEnabled(actor: string, projectId: string, enabled: boolean, clearQueue?: (tx: Tx) => Promise<void>) {
       return db.transaction(async (tx) => {
         const c = await config(tx, actor, projectId);
+        // The row stays locked to the end, so two flips cannot cross and the
+        // export queue is emptied together with the flip.
+        const [was] = await tx.select({ enabled: integration.enabled }).from(integration).where(eq(integration.id, c.id)).for("update");
+        // Going off, or coming back on: nothing queued before this moment is sent.
+        if (!(was?.enabled && enabled)) await clearQueue?.(tx);
         await tx
           .update(integration)
           .set({
@@ -779,10 +787,10 @@ export function createTrackerService(
       projectId: string,
       direction: "import" | "push",
       overwriteConflicts = false,
-      target?: { issueId: string; commentId?: string; worklogId?: string; remove?: boolean; reconcileId?: string },
+      target?: { issueId: string; commentId?: string; worklogId?: string; remove?: boolean; reconcileId?: string; since?: number },
     ) {
       // Reject unauthorized callers before occupying a sync slot.
-      await db.transaction((tx) => runnable(tx, actor, projectId));
+      await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
       // Re-read under the lock below in case access or mappings changed during acquisition.
       // Session advisory locks do not hold an idle transaction during HTTP requests.
       // Two database-wide slots bound Tracker concurrency across API replicas.
@@ -815,7 +823,7 @@ export function createTrackerService(
           throw new IssueConflictError(
             "Integration is busy. Try again after the current operation finishes.",
           );
-        const c = await db.transaction((tx) => runnable(tx, actor, projectId));
+        const c = await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
         const client = factory(c);
         let processed = 0;
         const errors: string[] = [];

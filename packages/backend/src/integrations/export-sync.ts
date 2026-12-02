@@ -18,10 +18,16 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
   async function setting(projectId: string, provider: ExportProvider) {
     return (await db.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, projectId), eq(s.exportSetting.provider, provider))))[0];
   }
-  /** Whether the integration's off switch is on. */
-  async function enabled(projectId: string, provider: ExportProvider) {
+  /**
+   * The off switch as it is now: `stops` counts the times it was turned off, so
+   * a later look can tell an off and on in between from nothing having happened.
+   */
+  async function switchState(projectId: string, provider: ExportProvider) {
     const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
-    return !!(await db.select({ id: table.id }).from(table).where(and(eq(table.projectId, projectId), eq(table.enabled, true))))[0];
+    return (await db.select({ enabled: table.enabled, stops: table.stops }).from(table).where(eq(table.projectId, projectId)))[0];
+  }
+  async function enabled(projectId: string, provider: ExportProvider) {
+    return !!(await switchState(projectId, provider))?.enabled;
   }
   async function connected(projectId: string, provider: ExportProvider) {
     const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
@@ -54,26 +60,34 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     ));
   }
   /**
-   * Cancels everything queued for an integration that is switched off, a job a
-   * worker has claimed included: one being sent may still arrive, but is never
-   * retried or recovered. The integration row is locked while this looks, so it
-   * cannot be switched on half-way and lose jobs queued after that.
+   * Cancels everything queued for an integration, a job a worker has claimed
+   * included: one being sent may still arrive, but is never retried or
+   * recovered. Runs in the transaction that flips the off switch.
+   */
+  async function clearQueue(tx: Tx, projectId: string, provider: ExportProvider) {
+    const [c] = await tx.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, projectId), eq(s.exportSetting.provider, provider)));
+    if (!c) return;
+    await cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"]))));
+  }
+  /**
+   * Cancels a change whose save was under way when the integration was switched
+   * off and got into the queue after that. The integration row is locked while
+   * this looks, so it cannot be switched on half-way and lose jobs queued then.
    */
   async function cancelWhileOff(projectId: string, provider: ExportProvider) {
-    const c = await setting(projectId, provider);
-    if (!c) return;
     const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
     await db.transaction(async tx => {
       const [integration] = await tx.select({ enabled: table.enabled }).from(table).where(eq(table.projectId, projectId)).for("share");
-      if (!integration || integration.enabled) return;
-      await cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"]))));
+      if (integration && !integration.enabled) await clearQueue(tx, projectId, provider);
     });
   }
-  async function trackerRun(c: Setting, job: Job, target: Parameters<TrackerService["run"]>[4]) {
-    const result = await tracker.run(c.actorId, c.projectId, "push", false, target);
+  async function trackerRun(c: Setting, target: NonNullable<Parameters<TrackerService["run"]>[4]>, since?: number) {
+    const result = await tracker.run(c.actorId, c.projectId, "push", false, { ...target, ...(since === undefined ? {} : { since }) });
     if (result.errors.length) throw new IssueConflictError(result.errors.join("; "));
   }
-  async function dispatch(c: Setting, job: Job, reconcileId?: string) {
+  // `since`: the worker's look at the off switch before it claimed the job. The
+  // provider refuses the job if the integration has been off after that.
+  async function dispatch(c: Setting, job: Job, reconcileId?: string, since?: number) {
     await access(c.actorId, c.projectId, true);
     // A link is sent only when both issues are already in Jira; it never exports an issue.
     if (job.action.startsWith("link.")) {
@@ -92,8 +106,8 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
           if (earlier) throw new ExportWait("A linked issue is still being sent to Jira. The link follows it.");
         }
       }
-      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId);
-      else await jira.deleteLink(c.actorId, c.projectId, job.entityId);
+      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId, since);
+      else await jira.deleteLink(c.actorId, c.projectId, job.entityId, since);
       return;
     }
     const [parent] = await db.select().from(s.issue).where(and(eq(s.issue.id, job.issueId), eq(s.issue.projectId, c.projectId)));
@@ -111,19 +125,19 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     }
     if (!(await entityLinked(c, job.issueId))) {
       if (!c.config.actions.includes("issue.create")) throw new IssueInputError("The issue is not linked. Enable issue creation or export the issue manually first.");
-      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId);
-      else await trackerRun(c, job, { issueId: job.issueId });
+      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId, false, since);
+      else await trackerRun(c, { issueId: job.issueId }, since);
     }
     if (job.action.startsWith("issue.")) {
-      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId);
-      else await trackerRun(c, job, { issueId: job.issueId });
+      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId, false, since);
+      else await trackerRun(c, { issueId: job.issueId }, since);
     } else if (job.action.startsWith("comment.")) {
-      if (c.provider === "jira") await jira.pushComment(c.actorId, c.projectId, job.entityId);
-      else await trackerRun(c, job, { issueId: job.issueId, commentId: job.entityId });
+      if (c.provider === "jira") await jira.pushComment(c.actorId, c.projectId, job.entityId, false, since);
+      else await trackerRun(c, { issueId: job.issueId, commentId: job.entityId }, since);
     } else if (c.provider === "jira") {
-      await jira.pushWorklog(c.actorId, c.projectId, job.entityId, job.action === "worklog.delete", reconcileId);
+      await jira.pushWorklog(c.actorId, c.projectId, job.entityId, job.action === "worklog.delete", reconcileId, since);
     } else {
-      await trackerRun(c, job, { issueId: job.issueId, worklogId: job.entityId, remove: job.action === "worklog.delete", ...(reconcileId ? { reconcileId } : {}) });
+      await trackerRun(c, { issueId: job.issueId, worklogId: job.entityId, remove: job.action === "worklog.delete", ...(reconcileId ? { reconcileId } : {}) }, since);
     }
   }
   let running = false;
@@ -161,12 +175,17 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
               await db.transaction(tx => cancel(tx, c, [job]));
               continue;
             }
+            // Looked at before the claim and handed to the provider with the
+            // job: once the switch goes off, this job is cancelled and stays
+            // unsent, also when the integration is on again a moment later.
+            const now = await switchState(c.projectId, c.provider);
+            if (!now?.enabled) break;
             const [claimed] = await db.update(s.exportJob).set({ status: "running", attempts: job.attempts + 1, error: null, updatedAt: new Date() }).where(and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "pending"))).returning();
             if (!claimed) continue;
             // The off switch cancels a claimed job too; its outcome then stays "cancelled".
             const claim = and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "running"));
             try {
-              await dispatch(c, job);
+              await dispatch(c, job, undefined, now.stops);
               await db.update(s.exportJob).set({ status: "succeeded", updatedAt: new Date() }).where(claim);
             } catch (error) {
               // Refused because the integration was switched off after the claim: cancelled, not failed.
@@ -217,17 +236,15 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       });
     },
     /**
-     * The integration's off switch. Turning it off also cancels what is queued,
-     * as turning export off does; the export settings themselves are kept.
+     * The integration's off switch. Turning it off cancels what is queued, as
+     * turning export off does, and turning it on starts from an empty queue: a
+     * change that slipped in while it was off is not sent now. Both happen in
+     * the transaction that flips the switch. The export settings are kept.
      */
     async setEnabled(actor: string, projectId: string, provider: ExportProvider, enabled: boolean) {
       await access(actor, projectId, true);
-      // Turning it on starts from an empty queue: a change that slipped in
-      // while it was off must not be sent now.
-      if (enabled) await cancelWhileOff(projectId, provider);
-      const result = provider === "jira" ? await jira.setEnabled(actor, projectId, enabled) : await tracker.setEnabled(actor, projectId, enabled);
-      if (!enabled) await cancelWhileOff(projectId, provider);
-      return result;
+      const clear = (tx: Tx) => clearQueue(tx, projectId, provider);
+      return provider === "jira" ? jira.setEnabled(actor, projectId, enabled, clear) : tracker.setEnabled(actor, projectId, enabled, clear);
     },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {
       await access(actor, projectId, true);

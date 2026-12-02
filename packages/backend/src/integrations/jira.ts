@@ -254,13 +254,17 @@ export function createJiraService(
     if (current && !current.enabled) throw new IssueInputError(turnedOff);
   }
   // Every import and push, the scheduler's and the export worker's included.
+  // `since` is the `stops` count the caller saw when it decided to sync: the
+  // export worker passes it, so a job cancelled by the off switch is not sent
+  // when the connection is back on by the time the job gets here.
   async function locked<T>(
     userId: string,
     projectId: string,
     fn: (c: Connection, api: JiraClient) => Promise<T>,
     runId?: string,
+    since?: number,
   ) {
-    return held(userId, projectId, fn, runId, true);
+    return held(userId, projectId, fn, runId, true, since);
   }
   // One Jira operation per project at a time. Setting up a connection that is
   // switched off (its mapping, a reconciliation) calls this directly.
@@ -270,24 +274,36 @@ export function createJiraService(
     fn: (c: Connection, api: JiraClient) => Promise<T>,
     runId?: string,
     sync = false,
+    since?: number,
   ) {
     const c = await connection(userId, projectId, true);
-    if (sync && !c.enabled) throw new IssueInputError(turnedOff);
+    const stops = since ?? c.stops;
+    if (sync && !(c.enabled && c.stops === stops)) throw new IssueInputError(turnedOff);
     const controller = new AbortController();
+    let off = false;
+    // Runs before every request to Jira: a sync sends nothing more once its
+    // import is stopped or the connection is turned off.
     const check = async () => {
-      if (!runId) return;
+      if (!runId && !sync) return;
       const [state] = await db
         .select({
           runId: s.jiraIntegration.importRunId,
           cancelled: s.jiraIntegration.importCancelled,
+          enabled: s.jiraIntegration.enabled,
+          stops: s.jiraIntegration.stops,
         })
         .from(s.jiraIntegration)
         .where(eq(s.jiraIntegration.id, c.id));
-      if (!state || state.runId !== runId || state.cancelled) {
+      if (runId && (!state || state.runId !== runId || state.cancelled)) {
         controller.abort();
         throw new IssueInputError(
           "Import stopped. Completed records are saved; you can start again.",
         );
+      }
+      if (sync && !(state?.enabled && state.stops === stops)) {
+        off = true;
+        controller.abort();
+        throw new IssueInputError(turnedOff);
       }
     };
     await check();
@@ -299,8 +315,9 @@ export function createJiraService(
         and(
           eq(s.jiraIntegration.id, c.id),
           // The switch may have been flipped since the read above: a sync
-          // takes the lease only while the connection is still on.
-          sync ? eq(s.jiraIntegration.enabled, true) : undefined,
+          // takes the lease only while the connection is still on, and has
+          // not been off since the caller looked.
+          sync ? and(eq(s.jiraIntegration.enabled, true), eq(s.jiraIntegration.stops, stops)) : undefined,
           or(
             isNull(s.jiraIntegration.leaseUntil),
             lt(s.jiraIntegration.leaseUntil, new Date()),
@@ -309,7 +326,8 @@ export function createJiraService(
       )
       .returning();
     if (!claimed) {
-      if (sync && !(await connection(userId, projectId, true)).enabled) throw new IssueInputError(turnedOff);
+      const now = await connection(userId, projectId, true);
+      if (sync && !(now.enabled && now.stops === stops)) throw new IssueInputError(turnedOff);
       throw new IssueConflictError(
         "Another Jira operation is running. Try again when it finishes.",
       );
@@ -334,7 +352,7 @@ export function createJiraService(
       : null;
     cancellationPoll?.unref();
     try {
-      const api = runId
+      const api = runId || sync
         ? new JiraClient(
             claimed.baseUrl,
             claimed.email,
@@ -345,6 +363,7 @@ export function createJiraService(
       await api.checkpoint();
       return await fn(claimed, api);
     } catch (error) {
+      if (off) throw new IssueInputError(turnedOff);
       if (controller.signal.aborted)
         throw new IssueInputError(
           "Import stopped. Completed records are saved; you can start again.",
@@ -1449,11 +1468,17 @@ export function createJiraService(
      * scheduled ones from starting; imports and pushes are refused until it is
      * back on. The schedule and everything else stay as they are.
      */
-    async setEnabled(userId: string, projectId: string, enabled: boolean) {
+    async setEnabled(userId: string, projectId: string, enabled: boolean, clearQueue?: (tx: Tx) => Promise<void>) {
       const t = s.jiraIntegration;
       return db.transaction(async tx => {
         await issueAccess(tx, userId, projectId, true, true);
-        const [c] = await tx.update(t).set({ enabled }).where(eq(t.projectId, projectId)).returning();
+        // The row stays locked to the end, so two flips cannot cross and the
+        // export queue is emptied together with the flip.
+        const [was] = await tx.select({ id: t.id, enabled: t.enabled }).from(t).where(eq(t.projectId, projectId)).for("update");
+        if (!was) throw new IssueInputError("Connect Jira first.");
+        // Going off, or coming back on: nothing queued before this moment is sent.
+        if (!(was.enabled && enabled)) await clearQueue?.(tx);
+        const [c] = await tx.update(t).set({ enabled, ...(!enabled && { stops: sql`${t.stops} + 1` }) }).where(eq(t.id, was.id)).returning();
         if (!c) throw new IssueInputError("Connect Jira first.");
         if (!enabled && c.importRunId) {
           const scope = and(eq(t.id, c.id), eq(t.importRunId, c.importRunId));
@@ -1668,6 +1693,7 @@ export function createJiraService(
       projectId: string,
       id: string,
       overwriteRemote = false,
+      since?: number,
     ) {
       return locked(userId, projectId, async (c, api) => {
         const [row] = await db
@@ -1878,9 +1904,9 @@ export function createJiraService(
           remoteIssue(remote, c.mappings),
         );
         return { key: remote.key };
-      });
+      }, undefined, since);
     },
-    async pushWorklog(userId: string, projectId: string, id: string, remove: boolean, reconcileId?: string) {
+    async pushWorklog(userId: string, projectId: string, id: string, remove: boolean, reconcileId?: string, since?: number) {
       return locked(userId, projectId, async (c, api) => {
         const [row] = await db.select().from(s.issueWorklog).where(and(eq(s.issueWorklog.id, id), eq(s.issueWorklog.projectId, projectId)));
         if (!row) throw new IssueInputError("Worklog not found.");
@@ -1897,13 +1923,14 @@ export function createJiraService(
             await remember(db, c, "worklog", row.id, remote.id, { workerUserId: row.workerUserId ?? row.externalWorkerId, startedAt: row.startedAt.toISOString(), durationSeconds: row.durationSeconds, description: row.description }, remote);
           },
         });
-      });
+      }, undefined, since);
     },
     async pushComment(
       userId: string,
       projectId: string,
       id: string,
       overwriteRemote = false,
+      since?: number,
     ) {
       return locked(userId, projectId, async (c, api) => {
         const [row] = await db
@@ -1998,7 +2025,7 @@ export function createJiraService(
           .where(eq(s.issueComment.id, id));
         await remember(db, c, "comment", id, remote.id, row.body, remote.body);
         return { sent: true };
-      });
+      }, undefined, since);
     },
     /**
      * Sends a Spectron link to Jira as "Relates" when both issues are in Jira, or
@@ -2007,7 +2034,7 @@ export function createJiraService(
      * back from the issue; a retry after a lost response finds and adopts it
      * instead of creating a duplicate.
      */
-    async pushLink(userId: string, projectId: string, id: string) {
+    async pushLink(userId: string, projectId: string, id: string, since?: number) {
       return locked(userId, projectId, async (c, api) => {
         const rec = await record(db, c.id, "link", "localId", id);
         // Unlinked while an earlier attempt was sending it: finish taking it back.
@@ -2078,14 +2105,14 @@ export function createJiraService(
         });
         if (outcome === "orphaned") await dropRemovedLink(api, (await record(db, c.id, "link", "localId", id))!);
         return { sent: outcome === "sent" };
-      });
+      }, undefined, since);
     },
     /** Deletes the Jira link of a Spectron link that was sent to Jira and then removed here. */
-    async deleteLink(userId: string, projectId: string, id: string) {
+    async deleteLink(userId: string, projectId: string, id: string, since?: number) {
       return locked(userId, projectId, async (c, api) => {
         const rec = await record(db, c.id, "link", "localId", id);
         if (rec?.localHash === removedLinkHash) await dropRemovedLink(api, rec);
-      });
+      }, undefined, since);
     },
     async pending(userId: string, projectId: string) {
       const c = await connection(userId, projectId);

@@ -209,6 +209,32 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   const resumed = await newIssue("Made after it is back on"); await worker.tick();
   assert.deepEqual((await db.select({ status: s.exportJob.status }).from(s.exportJob).where(inArray(s.exportJob.entityId, [waiting.id, claimed.id]))).map(job => job.status), ["cancelled", "cancelled"]);
   assert.ok((await status()).entries.some(e => e.entityId === resumed.id && e.status === "succeeded"), JSON.stringify(await status()));
+  // Turning on what is already on (a stale tab) leaves the queue alone.
+  const keptJob = await newIssue("Queued while on");
+  await worker.setEnabled("owner", p.id, provider, true);
+  assert.equal((await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, keptJob.id)))[0]!.status, "pending");
+  await worker.tick();
+  assert.ok((await status()).entries.some(e => e.entityId === keptJob.id && e.status === "succeeded"));
+  // A job the worker claimed stays unsent after a quick off and on: the
+  // provider is handed the worker's look at the switch and refuses the job.
+  const service: any = provider === "jira" ? jira : tracker, method = provider === "jira" ? "pushIssue" : "run", send = service[method];
+  let release!: () => void, reached!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; }), atProvider = new Promise<void>(resolve => { reached = resolve; });
+  service[method] = async (...args: unknown[]) => { reached(); await gate; return send.apply(service, args); };
+  const paused = await newIssue("Claimed, then off and on");
+  const ticking = worker.tick(); await atProvider;
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const sentBefore = issueCreates; release(); await ticking; service[method] = send;
+  assert.equal(issueCreates, sentBefore);
+  assert.equal((await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, paused.id)))[0]!.status, "cancelled");
+  if (provider === "jira") {
+    // A push that is under way asks Jira nothing more once the switch goes off.
+    const inner = globalThis.fetch; let requests = 0;
+    globalThis.fetch = async (input, init) => { if (++requests === 1) await worker.setEnabled("owner", p.id, "jira", false); return inner(input, init); };
+    await assert.rejects(jira.pushIssue("owner", p.id, paused.id), /turned off/);
+    assert.equal(requests, 1);
+    globalThis.fetch = inner; await worker.setEnabled("owner", p.id, "jira", true);
+  }
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");
   await db.delete(s.projectMember).where(and(eq(s.projectMember.projectId, p.id), eq(s.projectMember.userId, "owner")));

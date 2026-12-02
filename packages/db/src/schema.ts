@@ -1020,6 +1020,9 @@ export const jiraIntegration = pgTable("jira_integrations", {
   lastImportedAt: timestamp("last_imported_at", { withTimezone: true }),
   // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
   enabled: boolean("enabled").default(true).notNull(),
+  // Counts the times it was turned off: a sync that began before the latest
+  // one stops, even if the connection is back on by the time it looks.
+  stops: integer("stops").default(0).notNull(),
   ...dates(),
 });
 export const integrationRecord = pgTable(

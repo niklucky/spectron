@@ -6,3 +6,4 @@ The Yandex Tracker page now works like the Jira one. Statuses, priorities, users
 
 - The issue board now scrolls vertically as one view, with column headings staying visible.
 - Field mapping, import schedule and export settings for Jira and Yandex Tracker no longer need an Edit click: change something and Save appears.
+- Stopping a Jira full import that is still queued takes effect at once.

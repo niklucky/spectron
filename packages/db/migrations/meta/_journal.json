@@ -337,6 +337,13 @@
       "when": 1796216042286,
       "tag": "0047_tracker_stops",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796217238893,
+      "tag": "0048_jira_stops",
+      "breakpoints": true
     }
   ]
 }
