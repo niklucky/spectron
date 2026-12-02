@@ -291,8 +291,9 @@ function BoardColumn({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className={cn(
-        "group/column flex w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-[box-shadow,background-color]",
-        target ? "bg-accent-soft shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
+        "group/column relative isolate flex w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-colors",
+        "after:pointer-events-none after:absolute after:inset-0 after:z-20 after:rounded-[inherit] after:transition-shadow",
+        target ? "bg-accent-soft after:shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
       )}
     >
       <header className="sticky top-0 z-10 flex h-10 shrink-0 items-center gap-2 rounded-t-xl bg-inherit pr-1.5 pl-3">
