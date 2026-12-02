@@ -239,7 +239,33 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     await assert.rejects(jira.pushIssue("owner", p.id, paused.id), /turned off/);
     assert.equal(requests, 1);
     globalThis.fetch = inner; await worker.setEnabled("owner", p.id, "jira", true);
+    // Turned off after a create is marked as pending and before it is sent:
+    // nothing reached Jira, so the retry needs no reconciliation.
+    const unsent = await newIssue("Off before its create is sent"), insert = db.insert.bind(db), createsBefore = issueCreates;
+    (db as any).insert = (table: unknown) => table !== s.integrationRecord ? insert(table as any) : {
+      values: (values: any) => ({ onConflictDoUpdate: async (conflict: any) => {
+        (db as any).insert = insert;
+        await insert(s.integrationRecord).values(values).onConflictDoUpdate(conflict);
+        await worker.setEnabled("owner", p.id, "jira", false);
+      } }),
+    };
+    await assert.rejects(jira.pushIssue("owner", p.id, unsent.id), /turned off/);
+    (db as any).insert = insert;
+    assert.equal(issueCreates, createsBefore);
+    await worker.setEnabled("owner", p.id, "jira", true);
+    await jira.pushIssue("owner", p.id, unsent.id);
+    assert.equal(issueCreates, createsBefore + 1);
   }
+  // A worklog create whose answer was lost can still be linked after the
+  // switch cancelled its failed job.
+  failWorklog = "lost"; const lostLog = await newLog(); await worker.tick();
+  await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.status, "pending")); await worker.tick();
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.status, "failed", JSON.stringify(await status()));
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const lost = (await status()).entries.find(e => e.entityId === lostLog.id)!;
+  assert.equal(lost.status, "cancelled"); assert.equal(lost.reconcile, true);
+  await worker.reconcile("owner", p.id, provider, lost.id, String(logs.get(remotes[0].id)!.at(-1).id));
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.reconcile, undefined);
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");
   await db.delete(s.projectMember).where(and(eq(s.projectMember.projectId, p.id), eq(s.projectMember.userId, "owner")));

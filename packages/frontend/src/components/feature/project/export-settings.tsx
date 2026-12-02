@@ -135,16 +135,19 @@ export function ExportSettings({ provider, actions, onBusyChange, disabled = fal
                   <time className="ml-auto text-xs text-ink-3">{formatDateTime(entry.createdAt)}</time>
                 </div>
                 {entry.error && <p className="whitespace-pre-wrap text-bad">{entry.error}</p>}
-                {entry.status === "failed" && (
+                {(entry.status === "failed" || entry.reconcile) && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button variant="secondary" size="sm" disabled={locked || !!off || status.config.mode === "off"} onClick={() => void run(async () => { await actions.retry(entry.id); setFeedback("Export queued for retry."); })}>Retry</Button>
-                    {entry.action.startsWith("worklog.") && entry.error?.includes("reconciliation") && (
-                      <Button variant="ghost" size="sm" disabled={locked} onClick={() => { setReconcile(entry.id); setRemoteId(""); }}>Link remote worklog</Button>
+                    {entry.status === "failed" && (
+                      <Button variant="secondary" size="sm" disabled={locked || !!off || status.config.mode === "off"} onClick={() => void run(async () => { await actions.retry(entry.id); setFeedback("Export queued for retry."); })}>Retry</Button>
+                    )}
+                    {/* Also on a cancelled entry: the remote worklog may exist and is linked by its ID. */}
+                    {(entry.reconcile || (entry.action.startsWith("worklog.") && entry.error?.includes("reconciliation"))) && (
+                      <Button variant="ghost" size="sm" disabled={locked || !!off} onClick={() => { setReconcile(entry.id); setRemoteId(""); }}>Link remote worklog</Button>
                     )}
                   </div>
                 )}
                 {reconcile === entry.id && (
-                  <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); void run(async () => { await actions.reconcile(entry.id, remoteId); setReconcile(null); setFeedback("Worklog linked. Retry the failed export."); }); }}>
+                  <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); void run(async () => { await actions.reconcile(entry.id, remoteId); setReconcile(null); setFeedback(entry.status === "failed" ? "Worklog linked. Retry the failed export." : "Worklog linked."); }); }}>
                     <Field label="Remote worklog ID" className="w-64"><Input required value={remoteId} onChange={e => setRemoteId(e.target.value)} /></Field>
                     <Button variant="primary" disabled={locked} type="submit">Save link</Button>
                     <Button variant="ghost" disabled={locked} onClick={() => setReconcile(null)}>Cancel</Button>

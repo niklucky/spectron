@@ -47,8 +47,11 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
    */
   async function cancel(tx: Tx, c: Setting, jobs: Job[]) {
     if (!jobs.length) return;
-    await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() }).where(inArray(s.exportJob.id, jobs.map(job => job.id)));
-    const links = jobs.filter(job => job.action.startsWith("link.")).map(job => job.entityId);
+    // A job that finished since it was read keeps its outcome.
+    const cancelled = await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() })
+      .where(and(inArray(s.exportJob.id, jobs.map(job => job.id)), inArray(s.exportJob.status, ["pending", "failed", "running"])))
+      .returning({ action: s.exportJob.action, entityId: s.exportJob.entityId });
+    const links = cancelled.filter(job => job.action.startsWith("link.")).map(job => job.entityId);
     if (c.provider !== "jira" || !links.length) return;
     const [integration] = await tx.select({ id: s.jiraIntegration.id }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, c.projectId));
     if (!integration) return;
@@ -222,7 +225,14 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const grouped = await db.select({ status: s.exportJob.status, count: sql<number>`count(*)::int` }).from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).groupBy(s.exportJob.status);
       for (const row of grouped) counts[row.status] = row.count;
       const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${s.exportJob.status} = 'failed' then 0 when ${s.exportJob.status} in ('pending','running') then 1 else 2 end`, desc(s.exportJob.createdAt)).limit(50);
-      return { config: c.config, nextRunAt: c.nextRunAt?.toISOString() ?? null, counts, entries: entries.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) };
+      // A worklog create with a lost answer is linked from its log entry, also
+      // from one that was cancelled since (export or the integration turned off).
+      const stopped = entries.filter(row => row.action === "worklog.create" && ["failed", "cancelled"].includes(row.status));
+      const uncertain = new Set(stopped.length ? (await db.select({ id: s.exportWorklog.localId }).from(s.exportWorklog).where(and(
+        eq(s.exportWorklog.projectId, projectId), eq(s.exportWorklog.provider, provider), eq(s.exportWorklog.pendingCreate, true),
+        inArray(s.exportWorklog.localId, stopped.map(row => row.entityId)),
+      ))).map(row => row.id) : []);
+      return { config: c.config, nextRunAt: c.nextRunAt?.toISOString() ?? null, counts, entries: entries.map(row => ({ ...row, createdAt: row.createdAt.toISOString(), ...(stopped.includes(row) && uncertain.has(row.entityId) ? { reconcile: true } : {}) })) };
     },
     async save(actor: string, projectId: string, provider: ExportProvider, config: ExportConfig) {
       await access(actor, projectId, true);
@@ -262,7 +272,9 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const c = await setting(projectId, provider);
       if (!c) throw new IssueInputError("Export settings not found.");
       const [job] = await db.select().from(s.exportJob).where(and(eq(s.exportJob.id, id), eq(s.exportJob.settingId, c.id)));
-      if (!job || job.status !== "failed" || !job.action.startsWith("worklog.")) throw new IssueInputError("Choose a failed worklog export.");
+      // Cancelled entries too: the off switch and export Off cancel a failed
+      // job, and its worklog may still wait to be linked.
+      if (!job || !["failed", "cancelled"].includes(job.status) || !job.action.startsWith("worklog.")) throw new IssueInputError("Choose a failed worklog export.");
       await dispatch({ ...c, actorId: actor }, job, remoteId);
     },
     tick,

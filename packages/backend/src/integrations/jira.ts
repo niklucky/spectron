@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
 import { removedLinkHash } from "./export-events";
+import { NotSent } from "./not-sent";
 import { historyChanges } from "../history-changes";
 import { recordLinkChange } from "../link-history";
 import {
@@ -280,7 +281,6 @@ export function createJiraService(
     const stops = since ?? c.stops;
     if (sync && !(c.enabled && c.stops === stops)) throw new IssueInputError(turnedOff);
     const controller = new AbortController();
-    let off = false;
     // Runs before every request to Jira: a sync sends nothing more once its
     // import is stopped or the connection is turned off.
     const check = async () => {
@@ -300,11 +300,9 @@ export function createJiraService(
           "Import stopped. Completed records are saved; you can start again.",
         );
       }
-      if (sync && !(state?.enabled && state.stops === stops)) {
-        off = true;
-        controller.abort();
-        throw new IssueInputError(turnedOff);
-      }
+      // Thrown in place of the next request, with nothing aborted: a create
+      // that was about to be sent takes its pending marker back.
+      if (sync && !(state?.enabled && state.stops === stops)) throw new NotSent(turnedOff);
     };
     await check();
     const lease = createId();
@@ -363,7 +361,6 @@ export function createJiraService(
       await api.checkpoint();
       return await fn(claimed, api);
     } catch (error) {
-      if (off) throw new IssueInputError(turnedOff);
       if (controller.signal.aborted)
         throw new IssueInputError(
           "Import stopped. Completed records are saved; you can start again.",
@@ -1840,8 +1837,9 @@ export function createJiraService(
             created = await api.createIssue(fields);
           } catch (error) {
             if (
-              error instanceof JiraApiError &&
-              [400, 401, 403, 404, 422, 429].includes(error.status)
+              error instanceof NotSent ||
+              (error instanceof JiraApiError &&
+                [400, 401, 403, 404, 422, 429].includes(error.status))
             )
               await db
                 .delete(s.integrationRecord)
@@ -2004,8 +2002,9 @@ export function createJiraService(
         } catch (error) {
           if (
             !rec?.externalId &&
-            error instanceof JiraApiError &&
-            [400, 401, 403, 404, 422, 429].includes(error.status)
+            (error instanceof NotSent ||
+              (error instanceof JiraApiError &&
+                [400, 401, 403, 404, 422, 429].includes(error.status)))
           )
             await db
               .delete(s.integrationRecord)

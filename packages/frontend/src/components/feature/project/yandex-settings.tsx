@@ -181,6 +181,8 @@ export function YandexSettings({
   const [result, setResult] = useState<(TrackerRunResult & { direction: Direction }) | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const lock = useRef(false);
+  // Counts finished switch flips, so an older answer does not undo a newer one.
+  const flips = useRef(0);
   // A connection with nothing mapped yet gets its name matches filled in once.
   const fillEmptyMapping = useRef(true);
   const opened = useRef(false);
@@ -407,7 +409,9 @@ export function YandexSettings({
     try {
       await actions.setEnabled(enabled);
       const latest = await actions.get();
-      setConnection(latest);
+      flips.current++;
+      // Only the switch: a sync that ends meanwhile brings the rest.
+      setConnection((shown) => (shown && latest ? { ...shown, enabled: latest.enabled } : latest));
       setConfirming(null);
       // Issues offer "Push to Tracker" only while it is on.
       await actions.refresh().catch(() => {});
@@ -438,8 +442,10 @@ export function YandexSettings({
       } finally {
         setRunning(null);
         // A sync that failed half-way has still committed what it processed.
+        const before = flips.current;
         const [latest, issueSettings] = await Promise.all([actions.get(), actions.settings()]).catch(() => [null, null] as const);
-        if (latest) setConnection(latest);
+        // The switch may have been flipped while this was on its way: its answer is the newer one.
+        if (latest) setConnection((shown) => (shown && flips.current !== before ? { ...latest, enabled: shown.enabled } : latest));
         if (issueSettings) setSettings(issueSettings);
         await actions.refresh().catch(() => {});
       }
