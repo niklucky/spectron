@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-const { and, eq } = createRequire(new URL("../../backend/package.json", import.meta.url))("drizzle-orm") as typeof import("../../backend/node_modules/drizzle-orm");
+const { and, eq, inArray } = createRequire(new URL("../../backend/package.json", import.meta.url))("drizzle-orm") as typeof import("../../backend/node_modules/drizzle-orm");
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
 import { createProjectService, createIssueService, createCommentService, createWorklogService, createFileService, createJiraService, createTrackerService, createExportService } from "@spectron/backend";
 import { encryptToken } from "../../backend/src/integrations/jira";
@@ -164,6 +164,9 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   // An integration that is switched off queues nothing, cancels what waited and refuses to run.
   await worker.save("owner", p.id, provider, config);
   const waiting = await newIssue("Waits for the switch");
+  // A job a worker claimed just before the switch is cancelled with the rest, and never recovered.
+  const claimed = await newIssue("Claimed before the switch");
+  await db.update(s.exportJob).set({ status: "running" }).where(eq(s.exportJob.entityId, claimed.id));
   await assert.rejects(worker.setEnabled("member", p.id, provider, false));
   assert.deepEqual(await worker.setEnabled("owner", p.id, provider, false), { enabled: false });
   assert.equal((await (provider === "jira" ? jira : tracker).get("owner", p.id))!.enabled, false);
@@ -178,8 +181,13 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     await assert.rejects(jira.pushIssue("owner", p.id, madeWhileOff.id), /turned off/);
     await assert.rejects(jira.startFullImport("owner", p.id), /turned off/);
     await assert.rejects(jira.startImport("owner", p.id), /turned off/);
-    // The mapping can still be prepared while it is off.
-    await jira.mappings("owner", p.id, (await jira.get("owner", p.id))!.mappings);
+    // The mapping can still be prepared while it is off. Rows are changed one
+    // by one, so what an import added meanwhile is kept.
+    const saved = (await jira.get("owner", p.id))!.mappings;
+    await jira.mappings("owner", p.id, { changes: { users: { "remote-user": "member" } } });
+    assert.deepEqual((await jira.get("owner", p.id))!.mappings, { ...saved, users: { ...saved.users, "remote-user": "member" } });
+    await jira.mappings("owner", p.id, { changes: { users: { "remote-user": "" } } });
+    assert.deepEqual((await jira.get("owner", p.id))!.mappings, saved);
   } else {
     await assert.rejects(tracker.run("owner", p.id, "push"), /turned off/);
     await assert.rejects(tracker.run("owner", p.id, "import"), /turned off/);
@@ -189,6 +197,7 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   assert.equal((await status()).config.mode, "on_save");
   assert.equal(await connected(), true);
   const resumed = await newIssue("Made after it is back on"); await worker.tick();
+  assert.deepEqual((await db.select({ status: s.exportJob.status }).from(s.exportJob).where(inArray(s.exportJob.entityId, [waiting.id, claimed.id]))).map(job => job.status), ["cancelled", "cancelled"]);
   assert.ok((await status()).entries.some(e => e.entityId === resumed.id && e.status === "succeeded"), JSON.stringify(await status()));
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");

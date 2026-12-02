@@ -18,6 +18,11 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
   async function setting(projectId: string, provider: ExportProvider) {
     return (await db.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, projectId), eq(s.exportSetting.provider, provider))))[0];
   }
+  /** Whether the integration's off switch is on. */
+  async function enabled(projectId: string, provider: ExportProvider) {
+    const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
+    return !!(await db.select({ id: table.id }).from(table).where(and(eq(table.projectId, projectId), eq(table.enabled, true))))[0];
+  }
   async function connected(projectId: string, provider: ExportProvider) {
     const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
     if (!(await db.select({ id: table.id }).from(table).where(eq(table.projectId, projectId)))[0]) throw new IssueInputError("Connect the integration first.");
@@ -114,6 +119,8 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const settings = await db.select().from(s.exportSetting);
       for (const candidate of settings) {
         if (stopped || candidate.config.mode === "off" || (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date())) continue;
+        // Switched off: its queue was cancelled, and nothing left over is recovered or sent.
+        if (!(await enabled(candidate.projectId, candidate.provider))) continue;
         const guard = await db.$client.connect();
         const key = `export:${candidate.id}`;
         let held = false;
@@ -136,15 +143,22 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
             }
             const [claimed] = await db.update(s.exportJob).set({ status: "running", attempts: job.attempts + 1, error: null, updatedAt: new Date() }).where(and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "pending"))).returning();
             if (!claimed) continue;
+            // The off switch cancels a claimed job too; its outcome then stays "cancelled".
+            const claim = and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "running"));
             try {
               await dispatch(c, job);
-              await db.update(s.exportJob).set({ status: "succeeded", updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+              await db.update(s.exportJob).set({ status: "succeeded", updatedAt: new Date() }).where(claim);
             } catch (error) {
+              // Refused because the integration was switched off after the claim: cancelled, not failed.
+              if (!(await enabled(c.projectId, c.provider))) {
+                await db.transaction(tx => cancel(tx, c, [job]));
+                break;
+              }
               const message = error instanceof Error ? error.message : "Export failed.";
               const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
               const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request|Two Tracker sync/.test(message);
               const retry = transient && job.attempts < 4;
-              await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+              await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(claim);
             }
           }
           if (candidate.config.mode === "scheduled" && jobs.length < 100) {
@@ -189,7 +203,8 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     async setEnabled(actor: string, projectId: string, provider: ExportProvider, enabled: boolean) {
       const result = provider === "jira" ? await jira.setEnabled(actor, projectId, enabled) : await tracker.setEnabled(actor, projectId, enabled);
       const c = enabled ? undefined : await setting(projectId, provider);
-      if (c) await db.transaction(async tx => cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed"])))));
+      // A job a worker has claimed goes too: one that is being sent may still arrive, but is never retried or recovered.
+      if (c) await db.transaction(async tx => cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"])))));
       return result;
     },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {

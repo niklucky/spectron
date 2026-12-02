@@ -1077,6 +1077,9 @@ export const projectIntegration = pgTable("project_integrations", {
     .notNull(),
   // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
   enabled: boolean("enabled").default(true).notNull(),
+  // Counts the times it was turned off. A sync that started before the latest
+  // one stops, even if the integration is back on by the time it looks.
+  stops: integer("stops").default(0).notNull(),
   ...dates(),
 });
 // Namespaced identity and checkpoints prevent collisions and detect edits on both sides.

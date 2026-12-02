@@ -233,23 +233,35 @@ export function YandexSettings({
     }),
     [settings, members],
   );
-  // The saved mapping without what can no longer be saved: values Tracker or
-  // the project dropped, and links to people who left the project. Links to
-  // people Tracker no longer lists stay.
+  // The saved mapping as the page edits it. Only what the server would refuse
+  // is left out: values the project no longer has, and links to people who left
+  // it. Entries for values Tracker no longer lists stay and show as rows of
+  // their own, since an issue can still sit in a status that left the workflow.
   const base = useMemo(() => {
     const saved = connection?.mappings ?? emptyMappings();
     if (!metadata) return saved;
-    const kept = (kind: "statuses" | "priorities" | "fields", all: Record<string, string | null>) =>
-      Object.fromEntries(Object.entries(all).filter(([id]) => Object.hasOwn(saved[kind], id)));
-    return {
-      statuses: kept("statuses", matchTrackerMappings("statuses", metadata.statuses, local.statuses, saved.statuses)),
-      priorities: kept("priorities", matchTrackerMappings("priorities", metadata.priorities, local.priorities, saved.priorities)),
-      fields: kept("fields", matchTrackerMappings("fields", customFields(metadata), local.fields, saved.fields)),
-      users: Object.fromEntries(
-        Object.entries(saved.users).filter(
-          ([id, member]) => id && id !== "undefined" && id !== "null" && (member === null || local.users.some((m) => m.id === member)),
+    const kept = (kind: Kind) =>
+      Object.fromEntries(
+        Object.entries(saved[kind]).filter(
+          ([id, value]) => id && id !== "undefined" && id !== "null" && (value === null || local[kind].some((option) => option.id === value)),
         ),
-      ),
+      );
+    // An older mapping can be keyed by a status or priority key, which imports
+    // accept as well as the ID. Such an entry belongs to its row, not beside it.
+    const byId = (rows: Record<string, string | null>, remote: { id: string; key?: string }[]) => {
+      for (const item of remote) {
+        const id = String(item.id);
+        if (!item.key || item.key === id || !Object.hasOwn(rows, item.key) || Object.hasOwn(rows, id)) continue;
+        rows[id] = rows[item.key]!;
+        delete rows[item.key];
+      }
+      return rows;
+    };
+    return {
+      statuses: byId(kept("statuses"), metadata.statuses),
+      priorities: byId(kept("priorities"), metadata.priorities),
+      fields: kept("fields"),
+      users: kept("users"),
     };
   }, [connection, metadata, local]);
   const mappings = draft ?? base;
@@ -259,8 +271,10 @@ export function YandexSettings({
     if (!metadata) return found;
     for (const kind of ["statuses", "priorities", "fields"] as const) {
       const remote = kind === "fields" ? customFields(metadata) : metadata[kind];
+      // A value an entry outside Tracker's current list still holds is taken too.
+      const taken = new Set(Object.values(mappings[kind]));
       for (const [id, value] of Object.entries(matchTrackerMappings(kind, remote, local[kind], mappings[kind])))
-        if (value && !Object.hasOwn(mappings[kind], id)) found.push([kind, id, value]);
+        if (value && !Object.hasOwn(mappings[kind], id) && !taken.has(value)) found.push([kind, id, value]);
     }
     return found;
   }, [metadata, local, mappings]);

@@ -628,6 +628,28 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   }
   assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
 
+  // Turned off while a run is fetching: it stops before the next page, and
+  // stays stopped although the switch is back on by the time it looks.
+  let pages = 0;
+  class Switched extends Fake {
+    override async getIssuesPaginated() {
+      pages++;
+      await tracker.setEnabled("owner", p.id, false);
+      await tracker.setEnabled("owner", p.id, true);
+      return { ...(await super.getIssuesPaginated()), hasMore: true };
+    }
+  }
+  const switched = await createTrackerService(
+    db,
+    Buffer.alloc(32).toString("base64"),
+    () => new Switched("unused"),
+  ).run("owner", p.id, "import");
+  assert.equal(pages, 1);
+  assert.equal(switched.processed, 0);
+  assert.match(switched.errors.join(), /Stopped: Yandex Tracker was turned off/);
+  assert.equal((await tracker.get("owner", p.id))!.enabled, true);
+  assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
+
   remote.updatedAt = "deleted-field-race";
   class DeletedField extends Fake {
     override async getIssuesPaginated() {

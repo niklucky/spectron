@@ -18,6 +18,7 @@ import {
   validateIssueTiming,
   createId,
   matchJiraStatuses,
+  applyJiraMappingChanges,
   createJiraFieldOnImport,
   createJiraJsonOnImport,
   isPendingJiraField,
@@ -25,6 +26,7 @@ import {
   commentText,
   type JiraConfigInput,
   type JiraMappings,
+  type JiraMappingChanges,
   type FieldValues,
 } from "@spectron/shared";
 import { importBuiltIn, exportBuiltIn } from "./jira-fields";
@@ -246,6 +248,11 @@ export function createJiraService(
       return c;
     });
   }
+  // An import was not queued: say so when the reason is the off switch.
+  async function refuseWhileOff(tx: Pick<Database, "select">, projectId: string) {
+    const [current] = await tx.select({ enabled: s.jiraIntegration.enabled }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
+    if (current && !current.enabled) throw new IssueInputError(turnedOff);
+  }
   // Every import and push, the scheduler's and the export worker's included.
   async function locked<T>(
     userId: string,
@@ -291,6 +298,9 @@ export function createJiraService(
       .where(
         and(
           eq(s.jiraIntegration.id, c.id),
+          // The switch may have been flipped since the read above: a sync
+          // takes the lease only while the connection is still on.
+          sync ? eq(s.jiraIntegration.enabled, true) : undefined,
           or(
             isNull(s.jiraIntegration.leaseUntil),
             lt(s.jiraIntegration.leaseUntil, new Date()),
@@ -298,10 +308,12 @@ export function createJiraService(
         ),
       )
       .returning();
-    if (!claimed)
+    if (!claimed) {
+      if (sync && !(await connection(userId, projectId, true)).enabled) throw new IssueInputError(turnedOff);
       throw new IssueConflictError(
         "Another Jira operation is running. Try again when it finishes.",
       );
+    }
     const heartbeat = setInterval(() => {
       void db
         .update(s.jiraIntegration)
@@ -1283,8 +1295,12 @@ export function createJiraService(
         issueTypes: groups.map((g) => ({ id: g.id, name: g.name })),
       };
     },
-    async mappings(userId: string, projectId: string, mappings: JiraMappings) {
+    // Either the whole mapping, or rows to change in the one that is saved by
+    // the time the lease is held: an import may have added rows since the
+    // caller last read it, and those must survive.
+    async mappings(userId: string, projectId: string, input: JiraMappings | { changes: JiraMappingChanges }) {
       return held(userId, projectId, async (c, api) => {
+        let mappings = "changes" in input ? applyJiraMappingChanges(c.mappings, input.changes) : input;
         // A repeated creation request can reuse the mapped field only if its type matches.
         const checkTypes = Object.entries(mappings.fields).some(([remote, target]) =>
           target === createJiraFieldOnImport && c.mappings.fields[remote] && !isPendingJiraField(c.mappings.fields[remote]));
@@ -1450,26 +1466,26 @@ export function createJiraService(
     async startFullImport(userId: string, projectId: string) {
       return db.transaction(async tx => {
         await issueAccess(tx, userId, projectId, true, true);
-        const [current] = await tx.select({ enabled: s.jiraIntegration.enabled }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
-        if (current && !current.enabled) throw new IssueInputError(turnedOff);
         const id = createId();
         const [queued] = await tx.update(s.jiraIntegration).set({
           importRunId: id, fullImportUserId: userId, importCancelled: false,
           importProgress: { id, kind: "full", status: "queued", imported: 0, failed: 0, currentKey: null, errors: [] },
         }).where(and(
           eq(s.jiraIntegration.projectId, projectId),
+          eq(s.jiraIntegration.enabled, true),
           isNull(s.jiraIntegration.importRunId),
           or(isNull(s.jiraIntegration.leaseUntil), lt(s.jiraIntegration.leaseUntil, new Date())),
         )).returning();
-        if (!queued) throw new IssueConflictError("Wait for the current Jira operation to finish.");
+        if (!queued) {
+          await refuseWhileOff(tx, projectId);
+          throw new IssueConflictError("Wait for the current Jira operation to finish.");
+        }
         return publicConnection(queued);
       });
     },
     async startImport(userId: string, projectId: string) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, projectId, true, true);
-        const [current] = await tx.select({ enabled: s.jiraIntegration.enabled }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
-        if (current && !current.enabled) throw new IssueInputError(turnedOff);
         const runId = createId();
         const [c] = await tx
           .update(s.jiraIntegration)
@@ -1477,6 +1493,7 @@ export function createJiraService(
           .where(
             and(
               eq(s.jiraIntegration.projectId, projectId),
+              eq(s.jiraIntegration.enabled, true),
               isNull(s.jiraIntegration.fullImportUserId),
               or(
                 isNull(s.jiraIntegration.scheduleLeaseUntil),
@@ -1489,10 +1506,12 @@ export function createJiraService(
             ),
           )
           .returning();
-        if (!c)
+        if (!c) {
+          await refuseWhileOff(tx, projectId);
           throw new IssueConflictError(
             "Wait for the current Jira request to stop before starting another import.",
           );
+        }
         return { runId };
       });
     },

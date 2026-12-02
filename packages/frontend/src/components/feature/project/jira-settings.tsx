@@ -5,10 +5,11 @@ import { ExportSettings, type ExportActions } from "./export-settings";
 import { IntegrationEnabled } from "./integration-enabled";
 import { IntegrationSyncLog } from "./integration-sync-log";
 import { useEffect, useRef, useState } from "react";
-import { jiraImportActivity, builtInIssueFields, jiraProjectFieldType } from "@spectron/shared";
+import { applyJiraMappingChanges, jiraImportActivity, builtInIssueFields, jiraProjectFieldType } from "@spectron/shared";
 import type {
   JiraConfigInput,
   JiraConnection,
+  JiraMappingChanges,
   JiraMappings,
   JiraMetadata,
   IssueSettings,
@@ -20,7 +21,7 @@ import { Icon } from "../../ui/icon";
 import { Spinner } from "../../ui/status";
 import { Disclosure, Feedback, Note, SettingsSection } from "../../ui/settings";
 import { formatDateTime } from "../../../lib/date-format";
-import { availableMappingOptions, mappingRows, sameMappings } from "../../../lib/mapping-rows";
+import { availableMappingOptions, mappingRows } from "../../../lib/mapping-rows";
 export type JiraActions = {
   exports: ExportActions;
   test: (config: JiraConfigInput) => Promise<{ issueTypes: { id: string; name: string }[] }>;
@@ -29,7 +30,8 @@ export type JiraActions = {
   /** The off switch: nothing is imported, pushed or exported while it is off. */
   setEnabled: (enabled: boolean) => Promise<unknown>;
   discover: (config?: JiraConfigInput) => Promise<JiraMetadata>;
-  mappings: (mappings: JiraMappings) => Promise<void>;
+  /** Rows to change; the server applies them to the mapping saved at that moment. */
+  mappings: (changes: JiraMappingChanges) => Promise<void>;
   schedule: (minutes: 15 | 60 | 1440 | null) => Promise<JiraConnection>;
   startFullImport: () => Promise<JiraConnection>;
   startImport: () => Promise<{ runId: string }>;
@@ -104,7 +106,10 @@ export function JiraSettings({
   // The mapping, the fallback type and the schedule are always editable. These
   // hold what is not saved yet; empty while the page shows what is saved, so
   // Save and Discard appear only after a change.
-  const [draft, setDraft] = useState<JiraMappings | null>(null);
+  // The mapping draft is the rows that were changed ("" removes a row's
+  // entry), not a copy of the mapping: an import may add rows to the saved
+  // mapping while the page is open, and saving must not undo them.
+  const [draft, setDraft] = useState<JiraMappingChanges>({});
   const [typeDraft, setTypeDraft] = useState<string | null>(null);
   const [scheduleDraft, setScheduleDraft] = useState<15 | 60 | 1440 | null | undefined>(undefined);
   const [metadataLoading, setMetadataLoading] = useState(false);
@@ -146,9 +151,11 @@ export function JiraSettings({
   useEffect(() => {
     onBusyChange(foregroundBusy);
   }, [foregroundBusy, onBusyChange]);
-  const mappings = draft ?? connection?.mappings ?? empty();
+  const savedMappings = connection?.mappings ?? empty();
+  const mappings = applyJiraMappingChanges(savedMappings, draft);
+  const drafted = Object.values(draft).some((rows) => rows && Object.keys(rows).length > 0);
   const fallbackType = typeDraft ?? connection?.issueTypeId ?? "";
-  const mappingDirty = !!connection && (!!draft || fallbackType !== connection.issueTypeId);
+  const mappingDirty = !!connection && (drafted || fallbackType !== connection.issueTypeId);
   useEffect(() => {
     if (!owner) {
       setLoading(false);
@@ -271,7 +278,7 @@ export function JiraSettings({
     }
   }
   function discardMapping() {
-    setDraft(null);
+    setDraft({});
     setTypeDraft(null);
   }
   async function testConnection() {
@@ -299,12 +306,13 @@ export function JiraSettings({
   }
   const jiraFields = new Map(metadata?.fields.map(field => [field.id, field]));
   const map = (kind: keyof JiraMappings, id: string, value: string) => {
-    const next = { ...mappings, [kind]: { ...mappings[kind] } };
-    if (value === "") delete next[kind]![id];
-    else if (kind === "fields" && value === "ignore") next.fields[id] = null;
-    else next[kind]![id] = value;
-    // Back to what is saved: nothing left to save.
-    setDraft(connection && sameMappings(next, connection.mappings) ? null : next);
+    const change = kind === "fields" && value === "ignore" ? null : value;
+    const saved: Record<string, string | null> = savedMappings[kind] ?? {};
+    const rows: Record<string, string | null> = { ...draft[kind] };
+    // Back to what is saved: nothing left to save for this row.
+    if (change === "" ? !Object.hasOwn(saved, id) : saved[id] === change) delete rows[id];
+    else rows[id] = change;
+    setDraft({ ...draft, [kind]: rows });
   };
   const off = !!connection && !connection.enabled;
   if (!owner)
@@ -428,7 +436,7 @@ export function JiraSettings({
                   setConnection(await actions.save({ ...connectionConfig(connection), issueTypeId: fallbackType }));
                   setTypeDraft(null);
                 }
-                if (draft) await actions.mappings(draft);
+                if (drafted) await actions.mappings(draft);
                 const latest = await actions.get();
                 if (latest) setConnection(latest);
                 setSettings(await actions.settings());

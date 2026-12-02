@@ -154,8 +154,8 @@ function Workspace({
             projectId: settingsId!,
             ...(config ? { config } : {}),
           }),
-        mappings: async (mappings: import("@spectron/shared").JiraMappings) => {
-          await trpc.jira.mappings.mutate({ projectId: settingsId!, mappings });
+        mappings: async (changes: import("@spectron/shared").JiraMappingChanges) => {
+          await trpc.jira.mappings.mutate({ projectId: settingsId!, changes });
           await workspace.refresh();
         },
         schedule: (minutes: 15 | 60 | 1440 | null) =>

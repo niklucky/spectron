@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ExportConfig, IssueSettings, JiraConnection, JiraMetadata, ProjectMemberSummary } from "@spectron/shared";
+import { applyJiraMappingChanges, type ExportConfig, type IssueSettings, type JiraConnection, type JiraMetadata, type ProjectMemberSummary } from "@spectron/shared";
 import { JiraSettings, type JiraActions } from "../project/jira-settings";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,9 +111,9 @@ export function JiraSettingsDemo() {
         await wait(700);
         return metadata;
       },
-      mappings: async (mappings) => {
+      mappings: async (changes) => {
         await wait(400);
-        connection = { ...connection, mappings };
+        connection = { ...connection, mappings: applyJiraMappingChanges(connection.mappings, changes) };
       },
       schedule: async (minutes) => {
         await wait(300);

@@ -5,6 +5,31 @@ export type JiraMappings = {
   fields: Record<string, string | null>;
   users: Record<string, string>;
 };
+/**
+ * Rows of a Jira mapping to set; "" removes a row's entry. The server applies
+ * them to the mapping as it is saved then, so rows an import filled in while
+ * the page was open are kept.
+ */
+export type JiraMappingChanges = {
+  issueTypes?: Record<string, string> | undefined;
+  statuses?: Record<string, string> | undefined;
+  priorities?: Record<string, string> | undefined;
+  users?: Record<string, string> | undefined;
+  fields?: Record<string, string | null> | undefined;
+};
+export function applyJiraMappingChanges(saved: JiraMappings, changes: JiraMappingChanges): JiraMappings {
+  const next: Record<string, Record<string, string | null> | undefined> = { ...saved };
+  for (const [kind, rows] of Object.entries(changes)) {
+    if (!rows) continue;
+    const group = { ...next[kind] };
+    for (const [id, value] of Object.entries(rows)) {
+      if (value === "") delete group[id];
+      else group[id] = value;
+    }
+    next[kind] = group;
+  }
+  return next as JiraMappings;
+}
 export type JiraConfigInput = {
   baseUrl: string;
   projectKey: string;

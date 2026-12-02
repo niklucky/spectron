@@ -139,6 +139,7 @@ const stripMarker = (text: string) =>
   text.replace(/\n?<!-- spectron-comment:[^>]+ -->/g, "");
 const plain = (body: CommentBody) =>
   body.map((b) => (b.type === "text" ? b.text : `@${b.label}`)).join("");
+const turnedOff = "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.";
 export function createTrackerService(
   db: Database,
   secret = process.env.INTEGRATION_ENCRYPTION_KEY ?? "",
@@ -172,10 +173,7 @@ export function createTrackerService(
   // Reading Tracker's options for the mapping stays possible while it is off.
   async function runnable(tx: Tx, actor: string, projectId: string) {
     const saved = await config(tx, actor, projectId);
-    if (!saved.enabled)
-      throw new IssueInputError(
-        "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.",
-      );
+    if (!saved.enabled) throw new IssueInputError(turnedOff);
     await validateMappings(tx, projectId, saved.mappings);
     return saved;
   }
@@ -722,7 +720,12 @@ export function createTrackerService(
         const c = await config(tx, actor, projectId);
         await tx
           .update(integration)
-          .set({ enabled, updatedAt: new Date() })
+          .set({
+            enabled,
+            // Turning it off also stops the sync that is running: see `halted` in run().
+            ...(!enabled && { stops: sql`${integration.stops} + 1` }),
+            updatedAt: new Date(),
+          })
           .where(eq(integration.id, c.id));
         return { enabled };
       });
@@ -739,7 +742,7 @@ export function createTrackerService(
         id: saved?.id ?? "connection-test", projectId: input.projectId,
         organizationId: input.organizationId, organizationType: input.organizationType,
         queue: input.queue, token, mappings: { statuses: {}, priorities: {}, fields: {}, users: {} },
-        enabled: saved?.enabled ?? true,
+        enabled: saved?.enabled ?? true, stops: saved?.stops ?? 0,
         createdAt: saved?.createdAt ?? new Date(), updatedAt: saved?.updatedAt ?? new Date(),
       };
       await factory(preview).getQueue(input.queue);
@@ -816,13 +819,30 @@ export function createTrackerService(
         const client = factory(c);
         let processed = 0;
         const errors: string[] = [];
+        // The owner turned it off after this run began. Checked before every
+        // page and every issue, so at most the issue in hand is finished.
+        // `stops` keeps the run stopped if it is switched back on meanwhile.
+        const halted = async () => {
+          const [now] = await db
+            .select({ enabled: integration.enabled, stops: integration.stops })
+            .from(integration)
+            .where(eq(integration.id, c.id));
+          if (now?.enabled && now.stops === c.stops) return false;
+          if (target) throw new IssueInputError(turnedOff);
+          errors.push(
+            `Stopped: Yandex Tracker was turned off. ${processed} processed ${processed === 1 ? "issue is" : "issues are"} saved.`,
+          );
+          return true;
+        };
         if (direction === "import") {
-          for (let page = 1; ; page++) {
+          pages: for (let page = 1; ; page++) {
+            if (await halted()) break;
             const result = await client.getIssuesPaginated({
               queue: c.queue,
               page,
             });
             for (const remote of result.issues) {
+              if (await halted()) break pages;
               try {
                 const id = await importIssue(
                   actor,
@@ -875,6 +895,7 @@ export function createTrackerService(
               and(eq(issue.projectId, projectId), isNull(issue.deletedAt), target ? eq(issue.id, target.issueId) : undefined),
             );
           for (const row of rows) {
+            if (await halted()) break;
             try {
               const [link] = await db
                 .select()

@@ -900,6 +900,18 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
   await createJiraScheduler(db, jira).tick();
   assert.equal((await jira.get("owner", p.id))!.lastScheduledAt, null);
   assert.equal((await jira.get("owner", p.id))!.scheduleMinutes, 15);
+  // Turning it off releases a queued full import at once, so the settings do
+  // not stay locked until the scheduler's turn; none can be queued while off.
+  await jira.setEnabled("owner", p.id, true);
+  assert.ok((await jira.startFullImport("owner", p.id)).importRunId);
+  await jira.setEnabled("owner", p.id, false);
+  const switchedOff = (await jira.get("owner", p.id))!;
+  assert.equal(switchedOff.importRunId, null);
+  assert.equal(switchedOff.importProgress?.status, "stopped");
+  assert.equal((await pool.query("SELECT full_import_user_id FROM jira_integrations WHERE id = $1", [scheduled.id])).rows[0].full_import_user_id, null);
+  await assert.rejects(jira.startFullImport("owner", p.id), /turned off/);
+  await createJiraScheduler(db, jira).tick();
+  assert.equal((await jira.get("owner", p.id))!.lastScheduledAt, null);
   await jira.setEnabled("owner", p.id, true);
   let prepared = 0;
   let release!: () => void;
@@ -1127,7 +1139,10 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
 
   const toStop = await jira.startFullImport("owner", p.id);
   await reader.stopImport("owner", p.id, toStop.importRunId!);
-  assert.match(jiraImportActivity((await reader.get("owner", p.id))!)!, /Stopping/);
+  // No worker holds a queued import, so it stops at once instead of waiting for the scheduler.
+  const stoppedQueued = (await reader.get("owner", p.id))!;
+  assert.equal(jiraImportActivity(stoppedQueued), null);
+  assert.equal(stoppedQueued.importProgress?.status, "stopped");
   await worker.tick();
   assert.equal((await reader.get("owner", p.id))!.importProgress?.status, "stopped");
   await jira.startFullImport("owner", p.id);
