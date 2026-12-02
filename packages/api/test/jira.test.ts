@@ -895,6 +895,12 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
       [scheduled.id],
     );
   await makeScheduleDue();
+  // A connection that is switched off keeps its schedule but starts nothing.
+  await jira.setEnabled("owner", p.id, false);
+  await createJiraScheduler(db, jira).tick();
+  assert.equal((await jira.get("owner", p.id))!.lastScheduledAt, null);
+  assert.equal((await jira.get("owner", p.id))!.scheduleMinutes, 15);
+  await jira.setEnabled("owner", p.id, true);
   let prepared = 0;
   let release!: () => void;
   let entered!: () => void;

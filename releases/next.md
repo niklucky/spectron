@@ -1,3 +1,8 @@
+## Yandex Tracker settings, rebuilt
+
+The Yandex Tracker page now works like the Jira one. Statuses, priorities, users and fields load on their own and show what is already mapped; pick a match from a searchable list, or create a state, priority or field right in the row. The page warns about statuses that would make issues skip on import, lists what went wrong after a sync, and asks before it pushes to your queue. Both the Yandex Tracker and Jira pages have a new **Enabled** switch that pauses the whole integration, keeping the connection, mapping and issue links.
+
 ## Smaller improvements
 
 - The issue board now scrolls vertically as one view, with column headings staying visible.
+- Field mapping, import schedule and export settings for Jira and Yandex Tracker no longer need an Edit click: change something and Save appears.

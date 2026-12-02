@@ -106,7 +106,9 @@ const publicConnection = (c: Connection) => ({
   issueTypeId: c.issueTypeId,
   mappings: c.mappings,
   lastImportedAt: c.lastImportedAt?.toISOString() ?? null,
+  enabled: c.enabled,
 });
+const turnedOff = "Jira is turned off for this project. Turn it on in the project's integration settings.";
 const localIssue = (row: typeof s.issue.$inferSelect, tagIds: string[] = []) => ({
   issueTypeId: row.issueTypeId ?? null,
   tagIds: [...tagIds].sort(),
@@ -244,13 +246,26 @@ export function createJiraService(
       return c;
     });
   }
+  // Every import and push, the scheduler's and the export worker's included.
   async function locked<T>(
     userId: string,
     projectId: string,
     fn: (c: Connection, api: JiraClient) => Promise<T>,
     runId?: string,
   ) {
+    return held(userId, projectId, fn, runId, true);
+  }
+  // One Jira operation per project at a time. Setting up a connection that is
+  // switched off (its mapping, a reconciliation) calls this directly.
+  async function held<T>(
+    userId: string,
+    projectId: string,
+    fn: (c: Connection, api: JiraClient) => Promise<T>,
+    runId?: string,
+    sync = false,
+  ) {
     const c = await connection(userId, projectId, true);
+    if (sync && !c.enabled) throw new IssueInputError(turnedOff);
     const controller = new AbortController();
     const check = async () => {
       if (!runId) return;
@@ -1269,7 +1284,7 @@ export function createJiraService(
       };
     },
     async mappings(userId: string, projectId: string, mappings: JiraMappings) {
-      return locked(userId, projectId, async (c, api) => {
+      return held(userId, projectId, async (c, api) => {
         // A repeated creation request can reuse the mapped field only if its type matches.
         const checkTypes = Object.entries(mappings.fields).some(([remote, target]) =>
           target === createJiraFieldOnImport && c.mappings.fields[remote] && !isPendingJiraField(c.mappings.fields[remote]));
@@ -1413,9 +1428,30 @@ export function createJiraService(
         return publicConnection(c);
       });
     },
+    /**
+     * The owner's off switch. Off stops the import that is running and keeps
+     * scheduled ones from starting; imports and pushes are refused until it is
+     * back on. The schedule and everything else stay as they are.
+     */
+    async setEnabled(userId: string, projectId: string, enabled: boolean) {
+      const t = s.jiraIntegration;
+      return db.transaction(async tx => {
+        await issueAccess(tx, userId, projectId, true, true);
+        const [c] = await tx.update(t).set({ enabled }).where(eq(t.projectId, projectId)).returning();
+        if (!c) throw new IssueInputError("Connect Jira first.");
+        if (!enabled && c.importRunId) {
+          const scope = and(eq(t.id, c.id), eq(t.importRunId, c.importRunId));
+          await tx.update(t).set({ importCancelled: true }).where(scope);
+          await releaseStoppedJiraRuns(tx, scope);
+        }
+        return { enabled };
+      });
+    },
     async startFullImport(userId: string, projectId: string) {
       return db.transaction(async tx => {
         await issueAccess(tx, userId, projectId, true, true);
+        const [current] = await tx.select({ enabled: s.jiraIntegration.enabled }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
+        if (current && !current.enabled) throw new IssueInputError(turnedOff);
         const id = createId();
         const [queued] = await tx.update(s.jiraIntegration).set({
           importRunId: id, fullImportUserId: userId, importCancelled: false,
@@ -1432,6 +1468,8 @@ export function createJiraService(
     async startImport(userId: string, projectId: string) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, projectId, true, true);
+        const [current] = await tx.select({ enabled: s.jiraIntegration.enabled }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
+        if (current && !current.enabled) throw new IssueInputError(turnedOff);
         const runId = createId();
         const [c] = await tx
           .update(s.jiraIntegration)
@@ -2052,7 +2090,7 @@ export function createJiraService(
       id: string,
       externalId: string,
     ) {
-      return locked(userId, projectId, async (c, api) => {
+      return held(userId, projectId, async (c, api) => {
         const rec = await record(db, c.id, kind, "localId", id);
         if (!rec?.pendingCreate)
           throw new IssueInputError(

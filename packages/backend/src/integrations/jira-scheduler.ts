@@ -36,7 +36,9 @@ export function createJiraScheduler(db: Database, jira: JiraService) {
         or(isNull(column), lt(column, now));
       const manualReady = and(isNotNull(table.fullImportUserId), free(table.scheduleLeaseUntil));
       await releaseStoppedJiraRuns(db);
+      // A connection that is switched off keeps its schedule but starts nothing.
       const scheduledReady = and(
+        eq(table.enabled, true),
         isNull(table.fullImportUserId), isNotNull(table.scheduleMinutes), isNotNull(table.scheduleUserId),
         or(
           and(lt(table.nextImportAt, now), isNull(table.importRunId), isNull(table.scheduleLeaseUntil)),

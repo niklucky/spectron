@@ -365,6 +365,11 @@ export const appRouter = t.router({
         }),
       )
       .mutation(({ ctx, input }) => ctx.tracker.save(ctx.userId, input)),
+    setEnabled: authenticated
+      .input(issueScope.extend({ enabled: z.boolean() }))
+      .mutation(({ ctx, input }) =>
+        ctx.exports.setEnabled(ctx.userId, input.projectId, "tracker", input.enabled),
+      ),
     metadata: authenticated
       .input(issueScope)
       .mutation(({ ctx, input }) =>
@@ -407,6 +412,11 @@ export const appRouter = t.router({
       .input(issueScope.extend({ config: jiraConfig }))
       .mutation(({ ctx, input }) =>
         ctx.jira.save(ctx.userId, input.projectId, input.config),
+      ),
+    setEnabled: authenticated
+      .input(issueScope.extend({ enabled: z.boolean() }))
+      .mutation(({ ctx, input }) =>
+        ctx.exports.setEnabled(ctx.userId, input.projectId, "jira", input.enabled),
       ),
     discover: authenticated
       .input(issueScope.extend({ config: jiraConfig.optional() }))

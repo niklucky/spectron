@@ -8,6 +8,7 @@ import { PasswordInput, PasswordStrength } from "../../ui/input";
 import { Menu } from "../../ui/menu";
 import { Pill, Badge, Chip } from "../../ui/pill";
 import { Segmented } from "../../ui/segmented";
+import { Switch } from "../../ui/switch";
 import { StatusDot, Spinner, ProgressLine } from "../../ui/status";
 import { ProjectMark } from "../project/project-mark";
 import { OptionStylePicker, type OptionStyle } from "../project/option-style-picker";
@@ -23,6 +24,8 @@ import { IssueGantt } from "../gantt";
 import { defaultGanttFilters, type TaskFilters } from "../task/task-filters";
 import { matchesDatePeriod } from "../task/date-period";
 import { ReleaseNotesDialog, VersionSlot } from "../releases";
+import { TrackerSettingsDemo } from "./tracker-settings-demo";
+import { JiraSettingsDemo } from "./jira-settings-demo";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
 import type { ReleaseNote } from "@spectron/shared";
@@ -151,6 +154,8 @@ const nav: { id: string; label: string }[] = [
   { id: "tables", label: "Tables" },
   { id: "parent", label: "Parent issue" },
   { id: "gantt", label: "Gantt" },
+  { id: "tracker", label: "Tracker settings" },
+  { id: "jira", label: "Jira settings" },
   { id: "releases", label: "Release notes" },
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
@@ -183,6 +188,7 @@ export function DesignSystemPage({
   const { theme, setTheme, palette, setPalette } = useTheme();
   const [view, setView] = useState<"simple" | "dev">("dev");
   const [seg, setSeg] = useState<"all" | "mine" | "unread">("all");
+  const [switched, setSwitched] = useState(true);
   const [pw, setPw] = useState("");
   const [tab, setTab] = useState<"checks" | "changes" | "activity">("checks");
   const [section, setSection] = useState<"overview" | "wiki" | "issues" | "board" | "gantt" | "settings">("issues");
@@ -283,9 +289,10 @@ export function DesignSystemPage({
           <Row label="Inline"><span className="text-lg">Ask <Mention>Dev senior</Mention> to <Command>create-plan</Command> for this issue.</span></Row>
         </Section>
 
-        <Section id="controls" title="Controls" lead="Status is color first, text on hover. Segmented controls switch between a few equal choices.">
+        <Section id="controls" title="Controls" lead="Status is color first, text on hover. Segmented controls switch between a few equal choices; a switch turns one thing on or off at once.">
           <Row label="Status">{([["opened", "To do"], ["started", "In progress"], ["review", "In review"], ["finished", "Done"], ["blocked", "Blocked"]] as const).map(([t, l]) => <span key={t} className="inline-flex items-center gap-1.5 text-sm"><StatusDot trigger={t} />{l}</span>)}<span className="inline-flex items-center gap-1.5 text-sm"><StatusDot trigger="started" color="#7c5cbf" />Custom color</span></Row>
           <Row label="Segmented"><Segmented label="Filter" value={seg} onChange={setSeg} options={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }, { value: "unread", label: "Unread" }]} /><Segmented label="View" size="sm" value={view} onChange={setView} options={[{ value: "simple", label: "Simple" }, { value: "dev", label: "Developer" }]} /></Row>
+          <Row label="Switch"><Switch label="Notifications" checked={switched} onChange={setSwitched} /><Switch label="Unavailable" checked={false} onChange={() => {}} disabled /></Row>
           <Row label="Progress"><Spinner /><Spinner size={16} /><div className="w-60"><ProgressLine /></div></Row>
           <Row label="Project marks"><ProjectMark project={project} size="xs" /><ProjectMark project={project} size="sm" /><ProjectMark project={project} size="md" /><ProjectMark project={project} size="lg" /><ProjectMark project={{ name: "Website", initial: "W", logo: null }} size="md" /><ProjectMark project={{ name: "Mobile app", initial: "M", logo: null }} size="md" /></Row>
           <Row label="Menu"><Menu label="Conversation actions" items={[{ label: "Refresh chat", icon: "refresh", onSelect: () => {} }, { label: "Files", icon: "files", onSelect: () => {} }, { label: "Log work", icon: "clock", onSelect: () => {} }, { label: "Delete issue", icon: "trash", danger: true, onSelect: () => {} }]} /><Menu label="Attach" icon="paperclip" items={[{ label: "Upload files", icon: "paperclip", hint: "⌘U", onSelect: () => {} }, { label: "Files from this issue", icon: "files", onSelect: () => {} }]} /></Row>
@@ -312,6 +319,14 @@ export function DesignSystemPage({
 
         <Section id="gantt" title="Gantt" lead="Issues as a tree by parent, their dates as bars. A click on an empty lane gives the issue a week from that day; a bar moves by its body and resizes by either edge. Rows keep their order when dates change. A parent carries a thin line for the days its sub-issues cover.">
           <GanttDemo />
+        </Section>
+
+        <Section id="tracker" title="Tracker settings" lead="An integration page is a column of settings sections: connect, map, sync, export, activity. A switch at the top turns the integration off without disconnecting it. Only the connection waits for Edit; the rest is always editable, Save appears once something changed, and each section reports its outcome beside its own controls. Mapping rows share one searchable picker with Jira. This demo runs on sample data and sends nothing.">
+          <TrackerSettingsDemo />
+        </Section>
+
+        <Section id="jira" title="Jira settings" lead="The Jira page over sample data. Nothing is sent anywhere: the switch, the mapping, the schedule and a full import all run in memory.">
+          <JiraSettingsDemo />
         </Section>
 
         <Section id="releases" title="Release notes" lead="Written once in releases/<version>.md. After an update the app opens What’s new with the releases this browser has not seen. The running version sits muted at the bottom of the sidebar and opens every release; when a newer build is deployed, the same spot offers a reload.">

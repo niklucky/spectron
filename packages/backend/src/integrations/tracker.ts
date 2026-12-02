@@ -1,5 +1,5 @@
 import { createFileService } from "../files";
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, trackerReservedFields } from "@spectron/shared";
 import { exportWorklog } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -168,6 +168,17 @@ export function createTrackerService(
     if (!c) throw new IssueInputError("Configure Yandex Tracker first.");
     return c;
   }
+  // Every import and push goes through here, the export worker's included.
+  // Reading Tracker's options for the mapping stays possible while it is off.
+  async function runnable(tx: Tx, actor: string, projectId: string) {
+    const saved = await config(tx, actor, projectId);
+    if (!saved.enabled)
+      throw new IssueInputError(
+        "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.",
+      );
+    await validateMappings(tx, projectId, saved.mappings);
+    return saved;
+  }
   async function checkpoint(
     c: Config,
     kind: "issue" | "comment",
@@ -268,20 +279,7 @@ export function createTrackerService(
           ].includes(remote)
         )
           throw new IssueInputError("Invalid remote mapping key.");
-        if (
-          kind === "fields" &&
-          [
-            "summary",
-            "description",
-            "queue",
-            "status",
-            "priority",
-            "assignee",
-            "createdBy",
-            "unique",
-            "version",
-          ].includes(remote)
-        )
+        if (kind === "fields" && trackerReservedFields.includes(remote))
           throw new IssueInputError(
             "Use dedicated mappings for built-in fields.",
           );
@@ -641,13 +639,24 @@ export function createTrackerService(
           .from(integration)
           .where(eq(integration.projectId, projectId));
         if (!c) return null;
+        const [linked] = await tx
+          .select({
+            any: sql<number>`count(*)::int`,
+            issues: sql<number>`count(*) filter (where ${entity.entityType} = 'issue')::int`,
+          })
+          .from(entity)
+          .where(eq(entity.integrationId, c.id));
         return {
           organizationId: c.organizationId,
           organizationType: c.organizationType,
           queue: c.queue,
           mappings: c.mappings,
           hasToken: true,
+          enabled: c.enabled,
           createdAt: c.createdAt.toISOString(),
+          // Once anything has synced, save() refuses another organization or queue.
+          synced: (linked?.any ?? 0) > 0,
+          linkedIssues: linked?.issues ?? 0,
         };
       });
     },
@@ -704,6 +713,20 @@ export function createTrackerService(
         return { saved: true };
       });
     },
+    /**
+     * The owner's off switch. Off refuses imports and pushes until it is back
+     * on; nothing else changes.
+     */
+    async setEnabled(actor: string, projectId: string, enabled: boolean) {
+      return db.transaction(async (tx) => {
+        const c = await config(tx, actor, projectId);
+        await tx
+          .update(integration)
+          .set({ enabled, updatedAt: new Date() })
+          .where(eq(integration.id, c.id));
+        return { enabled };
+      });
+    },
     async test(actor: string, input: Omit<TrackerInput, "mappings">) {
       const saved = await db.transaction(async (tx) => {
         await issueAccess(tx, actor, input.projectId, false, true);
@@ -716,6 +739,7 @@ export function createTrackerService(
         id: saved?.id ?? "connection-test", projectId: input.projectId,
         organizationId: input.organizationId, organizationType: input.organizationType,
         queue: input.queue, token, mappings: { statuses: {}, priorities: {}, fields: {}, users: {} },
+        enabled: saved?.enabled ?? true,
         createdAt: saved?.createdAt ?? new Date(), updatedAt: saved?.updatedAt ?? new Date(),
       };
       await factory(preview).getQueue(input.queue);
@@ -755,10 +779,7 @@ export function createTrackerService(
       target?: { issueId: string; commentId?: string; worklogId?: string; remove?: boolean; reconcileId?: string },
     ) {
       // Reject unauthorized callers before occupying a sync slot.
-      await db.transaction(async (tx) => {
-        const saved = await config(tx, actor, projectId);
-        await validateMappings(tx, projectId, saved.mappings);
-      });
+      await db.transaction((tx) => runnable(tx, actor, projectId));
       // Re-read under the lock below in case access or mappings changed during acquisition.
       // Session advisory locks do not hold an idle transaction during HTTP requests.
       // Two database-wide slots bound Tracker concurrency across API replicas.
@@ -791,11 +812,7 @@ export function createTrackerService(
           throw new IssueConflictError(
             "Integration is busy. Try again after the current operation finishes.",
           );
-        const c = await db.transaction(async (tx) => {
-          const saved = await config(tx, actor, projectId);
-          await validateMappings(tx, projectId, saved.mappings);
-          return saved;
-        });
+        const c = await db.transaction((tx) => runnable(tx, actor, projectId));
         const client = factory(c);
         let processed = 0;
         const errors: string[] = [];

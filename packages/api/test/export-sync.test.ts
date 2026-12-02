@@ -161,6 +161,35 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await issues.update("member", { projectId: p.id, id: scheduledIssue.id, expectedUpdatedAt: scheduledIssue.updatedAt, title: "Cancelled export" });
   await worker.save("owner", p.id, provider, { ...config, mode: "off" });
   await worker.tick(); assert.ok((await status()).counts.cancelled > 0);
+  // An integration that is switched off queues nothing, cancels what waited and refuses to run.
+  await worker.save("owner", p.id, provider, config);
+  const waiting = await newIssue("Waits for the switch");
+  await assert.rejects(worker.setEnabled("member", p.id, provider, false));
+  assert.deepEqual(await worker.setEnabled("owner", p.id, provider, false), { enabled: false });
+  assert.equal((await (provider === "jira" ? jira : tracker).get("owner", p.id))!.enabled, false);
+  const [cancelled] = await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, waiting.id)); assert.equal(cancelled!.status, "cancelled");
+  const jobs = async () => (await db.select().from(s.exportJob)).length;
+  const queued = await jobs(), created = issueCreates;
+  const madeWhileOff = await newIssue("Made while off"); await worker.tick();
+  assert.equal(await jobs(), queued); assert.equal(issueCreates, created);
+  const connected = async () => { const settings = await issues.settings("owner", p.id); return provider === "jira" ? settings.jiraConnected : settings.trackerConnected; };
+  assert.equal(await connected(), false);
+  if (provider === "jira") {
+    await assert.rejects(jira.pushIssue("owner", p.id, madeWhileOff.id), /turned off/);
+    await assert.rejects(jira.startFullImport("owner", p.id), /turned off/);
+    await assert.rejects(jira.startImport("owner", p.id), /turned off/);
+    // The mapping can still be prepared while it is off.
+    await jira.mappings("owner", p.id, (await jira.get("owner", p.id))!.mappings);
+  } else {
+    await assert.rejects(tracker.run("owner", p.id, "push"), /turned off/);
+    await assert.rejects(tracker.run("owner", p.id, "import"), /turned off/);
+  }
+  // The export settings survive the switch: turning it back on resumes them.
+  await worker.setEnabled("owner", p.id, provider, true);
+  assert.equal((await status()).config.mode, "on_save");
+  assert.equal(await connected(), true);
+  const resumed = await newIssue("Made after it is back on"); await worker.tick();
+  assert.ok((await status()).entries.some(e => e.entityId === resumed.id && e.status === "succeeded"), JSON.stringify(await status()));
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");
   await db.delete(s.projectMember).where(and(eq(s.projectMember.projectId, p.id), eq(s.projectMember.userId, "owner")));

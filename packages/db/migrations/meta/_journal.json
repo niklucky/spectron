@@ -316,6 +316,20 @@
       "when": 1796121134903,
       "tag": "0044_issue_type_default",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796213301457,
+      "tag": "0045_tracker_enabled",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796214078935,
+      "tag": "0046_jira_enabled",
+      "breakpoints": true
     }
   ]
 }

@@ -182,6 +182,16 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
         await cancel(tx, c!, jobs.filter(job => config.mode === "off" || !config.actions.includes(job.action)));
       });
     },
+    /**
+     * The integration's off switch. Turning it off also cancels what is queued,
+     * as turning export off does; the export settings themselves are kept.
+     */
+    async setEnabled(actor: string, projectId: string, provider: ExportProvider, enabled: boolean) {
+      const result = provider === "jira" ? await jira.setEnabled(actor, projectId, enabled) : await tracker.setEnabled(actor, projectId, enabled);
+      const c = enabled ? undefined : await setting(projectId, provider);
+      if (c) await db.transaction(async tx => cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed"])))));
+      return result;
+    },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {
       await access(actor, projectId, true);
       const c = await setting(projectId, provider);

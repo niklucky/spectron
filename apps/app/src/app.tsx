@@ -1,7 +1,6 @@
 import { jiraImportActivity } from "@spectron/shared";
 import { exportActionsFor } from "./lib/export-actions";
 import { GitSettings } from "./git-settings";
-import { ProjectIntegrationSettings } from "./project-integration-settings";
 import type {
   WorklogFields,
   WorklogPage,
@@ -141,6 +140,7 @@ function Workspace({
         exports: exportActionsFor(settingsId!, "jira"),
         test: (config: import("@spectron/shared").JiraConfigInput) => trpc.jira.test.mutate({ projectId: settingsId!, config }),
         get: () => trpc.jira.get.query({ projectId: settingsId! }),
+        setEnabled: (enabled: boolean) => trpc.jira.setEnabled.mutate({ projectId: settingsId!, enabled }),
         save: async (config: import("@spectron/shared").JiraConfigInput) => {
           const result = await trpc.jira.save.mutate({
             projectId: settingsId!,
@@ -189,6 +189,37 @@ function Workspace({
             id,
             externalId,
           }),
+      },
+      yandex: {
+        exports: exportActionsFor(settingsId!, "tracker"),
+        get: () => trpc.tracker.get.query({ projectId: settingsId! }),
+        test: (config: import("@spectron/shared").TrackerConfigInput) =>
+          trpc.tracker.test.mutate({ projectId: settingsId!, ...config }),
+        save: (
+          config: import("@spectron/shared").TrackerConfigInput,
+          mappings: import("@spectron/shared").TrackerMappings,
+        ) => trpc.tracker.save.mutate({ projectId: settingsId!, ...config, mappings }),
+        setEnabled: (enabled: boolean) => trpc.tracker.setEnabled.mutate({ projectId: settingsId!, enabled }),
+        metadata: () => trpc.tracker.metadata.mutate({ projectId: settingsId! }),
+        run: (direction: "import" | "push", overwriteConflicts: boolean) =>
+          trpc.tracker.run.mutate({ projectId: settingsId!, direction, overwriteConflicts }),
+        settings: () => trpc.issues.settings.query({ projectId: settingsId! }),
+        members: () => trpc.projects.members.query({ id: settingsId! }),
+        createField: (input: { name: string; type: "text" | "date" | "number" | "user" }) =>
+          trpc.fields.save.mutate({ projectId: settingsId!, ...input }),
+        createOption: (input: {
+          kind: "state" | "priority";
+          name: string;
+          trigger?: import("@spectron/shared").IssueTrigger | undefined;
+        }) =>
+          trpc.issues.saveOption.mutate({
+            projectId: settingsId!,
+            kind: input.kind,
+            name: input.name,
+            color: null,
+            ...(input.kind === "state" ? { trigger: input.trigger ?? "opened", isDefault: false } : {}),
+          }),
+        refresh: workspace.refresh,
       },
       issueSettings: {
         load: () => trpc.issues.settings.query({ projectId: settingsId! }),
@@ -562,8 +593,8 @@ function Workspace({
     ]);
     return [
       ...git.map(c => ({ id: c.id, provider: c.provider, name: c.name, key: c.provider === "github" ? "GitHub" : "GitLab", url: c.baseURL, account: c.actor?.login ?? "Not verified", connectedAt: c.createdAt, lastSyncAt: null, status: c.checkStatus === "passed" ? "Identity verified" : c.checkStatus === "failed" ? "Check failed" : "Not checked" })),
-      ...(jira ? [{ provider: "jira", name: "Jira Cloud", key: jira.projectKey, url: jira.baseUrl, account: jira.email, connectedAt: jira.createdAt, lastSyncAt: jira.lastImportedAt, activity: jiraImportActivity(jira), importStopping: jira.importCancelled, importProgress: !jira.importRunId || jira.importProgress?.id === jira.importRunId ? jira.importProgress : null }] : []),
-      ...(tracker ? [{ provider: "yandex", name: "Yandex Tracker", key: tracker.queue, url: `https://tracker.yandex.ru/${encodeURIComponent(tracker.queue)}`, account: tracker.organizationId, connectedAt: tracker.createdAt, lastSyncAt: null }] : []),
+      ...(jira ? [{ provider: "jira", name: "Jira Cloud", key: jira.projectKey, url: jira.baseUrl, account: jira.email, connectedAt: jira.createdAt, lastSyncAt: jira.lastImportedAt, activity: jiraImportActivity(jira), importStopping: jira.importCancelled, importProgress: !jira.importRunId || jira.importProgress?.id === jira.importRunId ? jira.importProgress : null , off: !jira.enabled }] : []),
+      ...(tracker ? [{ provider: "yandex", name: "Yandex Tracker", key: tracker.queue, url: `https://tracker.yandex.ru/${encodeURIComponent(tracker.queue)}`, account: `Queue ${tracker.queue}`, connectedAt: tracker.createdAt, lastSyncAt: null, off: !tracker.enabled }] : []),
     ];
   }, [settingsId]);
   const clearFilters = () => {
@@ -848,19 +879,6 @@ function Workspace({
               }}
               gitSettings={provider => settingsProject.role === "owner" ? <GitSettings key={`${settingsProject.id}:${provider}`} projectId={settingsProject.id} provider={provider} onBusyChange={setIntegrationBusy} /> : <p className="muted">Only the project owner can manage Git connections.</p>}
               localAppSettings={<LocalAppSettings projectId={settingsProject.id} userId={user.id} repositories={issueActions.runs!.repositories} />}
-              yandexSettings={
-                settingsProject.role === "owner" ? (
-                  <ProjectIntegrationSettings
-                    projectId={settingsProject.id}
-                    onChanged={workspace.refresh}
-                    onBusyChange={setIntegrationBusy}
-                  />
-                ) : (
-                  <p className="muted">
-                    Only the project owner can manage Yandex Tracker.
-                  </p>
-                )
-              }
             />
             </PageBody>
           ) : undefined}

@@ -1,6 +1,8 @@
 import { JiraImportProgressPopover } from "./jira-import-progress";
 import { JiraFieldPicker } from "./jira-field-picker";
+import { MappingList, MappingRow } from "./mapping-picker";
 import { ExportSettings, type ExportActions } from "./export-settings";
+import { IntegrationEnabled } from "./integration-enabled";
 import { IntegrationSyncLog } from "./integration-sync-log";
 import { useEffect, useRef, useState } from "react";
 import { jiraImportActivity, builtInIssueFields, jiraProjectFieldType } from "@spectron/shared";
@@ -18,12 +20,14 @@ import { Icon } from "../../ui/icon";
 import { Spinner } from "../../ui/status";
 import { Disclosure, Feedback, Note, SettingsSection } from "../../ui/settings";
 import { formatDateTime } from "../../../lib/date-format";
-import { availableMappingOptions, jiraMappingRows } from "../../../lib/jira-mapping-rows";
+import { availableMappingOptions, mappingRows, sameMappings } from "../../../lib/mapping-rows";
 export type JiraActions = {
   exports: ExportActions;
   test: (config: JiraConfigInput) => Promise<{ issueTypes: { id: string; name: string }[] }>;
   get: () => Promise<JiraConnection | null>;
   save: (config: JiraConfigInput) => Promise<JiraConnection>;
+  /** The off switch: nothing is imported, pushed or exported while it is off. */
+  setEnabled: (enabled: boolean) => Promise<unknown>;
   discover: (config?: JiraConfigInput) => Promise<JiraMetadata>;
   mappings: (mappings: JiraMappings) => Promise<void>;
   schedule: (minutes: 15 | 60 | 1440 | null) => Promise<JiraConnection>;
@@ -46,7 +50,7 @@ export type JiraActions = {
     externalId: string,
   ) => Promise<void>;
 };
-type FeedbackScope = "connection" | "mapping" | "sync";
+type FeedbackScope = "status" | "connection" | "mapping" | "sync";
 const connectionConfig = (c: JiraConnection): JiraConfigInput => ({
   baseUrl: c.baseUrl,
   projectKey: c.projectKey,
@@ -96,11 +100,13 @@ export function JiraSettings({
   onBusyChange: (busy: boolean) => void;
 }) {
   const [exportBusy, setExportBusy] = useState(false);
-  const [editingReconciliation, setEditingReconciliation] = useState(false);
   const [editingConnection, setEditingConnection] = useState(false);
-  const [editingMappings, setEditingMappings] = useState(false);
-  const [editingSchedule, setEditingSchedule] = useState(false);
-  const [scheduleDraft, setScheduleDraft] = useState<15 | 60 | 1440 | null>(null);
+  // The mapping, the fallback type and the schedule are always editable. These
+  // hold what is not saved yet; empty while the page shows what is saved, so
+  // Save and Discard appear only after a change.
+  const [draft, setDraft] = useState<JiraMappings | null>(null);
+  const [typeDraft, setTypeDraft] = useState<string | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState<15 | 60 | 1440 | null | undefined>(undefined);
   const [metadataLoading, setMetadataLoading] = useState(false);
   const [fieldFilter, setFieldFilter] = useState("");
   const [metadataError, setMetadataError] = useState("");
@@ -117,7 +123,6 @@ export function JiraSettings({
       issueTypeId: "",
     });
   const [metadata, setMetadata] = useState<JiraMetadata | null>(null),
-    [mappings, setMappings] = useState<JiraMappings>(empty),
     [settings, setSettings] = useState<IssueSettings>({
       states: [],
       priorities: [],
@@ -141,9 +146,9 @@ export function JiraSettings({
   useEffect(() => {
     onBusyChange(foregroundBusy);
   }, [foregroundBusy, onBusyChange]);
-  const mappingDirty =
-    !!connection &&
-    JSON.stringify(mappings) !== JSON.stringify(connection.mappings);
+  const mappings = draft ?? connection?.mappings ?? empty();
+  const fallbackType = typeDraft ?? connection?.issueTypeId ?? "";
+  const mappingDirty = !!connection && (!!draft || fallbackType !== connection.issueTypeId);
   useEffect(() => {
     if (!owner) {
       setLoading(false);
@@ -158,7 +163,6 @@ export function JiraSettings({
         if (!c) setEditingConnection(true);
         if (c) {
           setConfig(connectionConfig(c));
-          setMappings(c.mappings);
           setMetadataLoading(true);
           void actions.discover().then(data => {
             if (active) { setMetadata(data); setIssueTypes(data.issueTypes); }
@@ -208,10 +212,6 @@ export function JiraSettings({
     }).catch(() => {});
     return () => { active = false; };
   }, [terminalRun, actions]);
-  const savedMappings = connection?.mappings;
-  useEffect(() => {
-    if (!editingMappings && savedMappings) setMappings(savedMappings);
-  }, [savedMappings, editingMappings]);
 
   async function run(fn: () => Promise<void>, where: FeedbackScope = "sync") {
     if (locked) return;
@@ -248,9 +248,32 @@ export function JiraSettings({
     }
   }
   const set = (key: keyof JiraConfigInput, value: string) => {
-    if (key !== "issueTypeId") setTestStatus("idle");
+    setTestStatus("idle");
     setConfig((c) => ({ ...c, [key]: value }));
   };
+  // Works while an import runs: turning Jira off is also how to stop everything.
+  async function toggle(enabled: boolean) {
+    if (foregroundBusy) return;
+    setBusy(true);
+    setScope("status");
+    setError("");
+    setFeedback("");
+    try {
+      await actions.setEnabled(enabled);
+      setConnection(await actions.get());
+      // Issues offer "Send to Jira" only while it is on.
+      await actions.refresh().catch(() => {});
+      setFeedback(enabled ? "Jira is on." : "Jira is off. Queued exports were cancelled.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Jira operation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  function discardMapping() {
+    setDraft(null);
+    setTypeDraft(null);
+  }
   async function testConnection() {
     if (testing) return;
     setTestStatus("testing");
@@ -275,14 +298,15 @@ export function JiraSettings({
     setPending(await actions.pending());
   }
   const jiraFields = new Map(metadata?.fields.map(field => [field.id, field]));
-  const map = (kind: keyof JiraMappings, id: string, value: string) =>
-    setMappings((previous) => {
-      const next = { ...previous, [kind]: { ...previous[kind] } };
-      if (value === "") delete next[kind]![id];
-      else if (kind === "fields" && value === "ignore") next.fields[id] = null;
-      else next[kind]![id] = value;
-      return next;
-    });
+  const map = (kind: keyof JiraMappings, id: string, value: string) => {
+    const next = { ...mappings, [kind]: { ...mappings[kind] } };
+    if (value === "") delete next[kind]![id];
+    else if (kind === "fields" && value === "ignore") next.fields[id] = null;
+    else next[kind]![id] = value;
+    // Back to what is saved: nothing left to save.
+    setDraft(connection && sameMappings(next, connection.mappings) ? null : next);
+  };
+  const off = !!connection && !connection.enabled;
   if (!owner)
     return (
       <p className="text-sm text-ink-2">
@@ -292,6 +316,18 @@ export function JiraSettings({
   if (loading) return <p role="status" className="text-sm text-ink-3">Loading integration…</p>;
   return (
     <div className="flex flex-col gap-10">
+      {connection && (
+        <IntegrationEnabled
+          label="Jira enabled"
+          enabled={!off}
+          disabled={foregroundBusy}
+          onChange={(enabled) => void toggle(enabled)}
+          on={`Imports, pushes and exports run for ${connection.projectKey}. Turning it off stops them, a running import included, and cancels queued exports.`}
+          off={`Off. Nothing is imported, pushed or exported. The connection, mapping, schedule and links to ${connection.projectKey} are kept.`}
+        >
+          {scope === "status" && <Feedback error={error} feedback={feedback} />}
+        </IntegrationEnabled>
+      )}
       <SettingsSection
         title="Connection"
         description="The connected account performs imports and exports. Credentials are encrypted on the server."
@@ -311,7 +347,6 @@ export function JiraSettings({
           void run(async () => {
             const c = await actions.save({ ...config, issueTypeId: connection?.issueTypeId ?? "" });
             setConnection(c);
-            setMappings(c.mappings);
             setConfig(connectionConfig(c));
             setEditingConnection(false);
             setFeedback("Connection saved.");
@@ -385,22 +420,19 @@ export function JiraSettings({
             title="Field mapping"
             description="How Jira statuses, priorities, types, fields and people correspond to this project."
             actions={<>
-            <Button variant="ghost" size="sm" disabled={locked || metadataLoading || editingMappings} onClick={() => void run(loadMetadata, "mapping")}>Refresh Jira options</Button>
-            {!editingMappings ? <Button variant="secondary" size="sm" disabled={locked} onClick={() => setEditingMappings(true)}>Edit</Button> : <>
-              <Button variant="ghost" size="sm" disabled={locked} onClick={() => { setMappings(connection.mappings); setConfig(connectionConfig(connection)); setEditingMappings(false); }}>Cancel</Button>
+            <Button variant="ghost" size="sm" disabled={locked || metadataLoading} onClick={() => void run(loadMetadata, "mapping")}>Refresh Jira options</Button>
+            {mappingDirty && <>
+              <Button variant="ghost" size="sm" disabled={locked} onClick={discardMapping}>Discard</Button>
               <Button variant="primary" size="sm" disabled={locked} onClick={() => void run(async () => {
-                if (config.issueTypeId !== connection.issueTypeId) {
-                  const saved = await actions.save({ ...connectionConfig(connection), issueTypeId: config.issueTypeId });
-                  setConnection(saved);
+                if (fallbackType !== connection.issueTypeId) {
+                  setConnection(await actions.save({ ...connectionConfig(connection), issueTypeId: fallbackType }));
+                  setTypeDraft(null);
                 }
-                await actions.mappings(mappings);
+                if (draft) await actions.mappings(draft);
                 const latest = await actions.get();
-                if (latest) {
-                  setConnection(latest);
-                  setMappings(latest.mappings);
-                }
+                if (latest) setConnection(latest);
                 setSettings(await actions.settings());
-                setEditingMappings(false);
+                discardMapping();
                 setFeedback("Mappings saved.");
               }, "mapping")}>Save</Button>
             </>}
@@ -413,7 +445,7 @@ export function JiraSettings({
             const remote = kind === "users"
               ? [...(settings.externalIdentities ?? []).map(i => ({ id: i.externalId, name: i.displayName })), ...(metadata?.users ?? []).map(u => ({ id: u.accountId, name: u.displayName }))]
               : kind === "issueTypes" ? (metadata?.issueTypes ?? issueTypes) : (metadata?.[kind] ?? []).filter(r => kind !== "fields" || !reserved.has(r.id));
-            const rows = jiraMappingRows([
+            const rows = mappingRows([
               ...remote,
               ...(kind === "fields" ? [{ id: "labels", name: "Labels (tags)" }] : []),
             ], Object.keys(mappings[kind] ?? {}).filter(id => kind !== "fields" || !reserved.has(id)));
@@ -429,36 +461,32 @@ export function JiraSettings({
             const mapped = rows.filter(row => !!mappings[kind]?.[row.id]).length;
             return <Disclosure key={kind} summary={kind === "issueTypes" ? "Issue types" : kind[0]!.toUpperCase() + kind.slice(1)} count={`${mapped} / ${metadata ? rows.length : `${rows.length} known`}`}>
               {kind === "fields" && <Input type="search" aria-label="Filter Jira fields" placeholder="Filter by field name or ID…" value={fieldFilter} onChange={event => setFieldFilter(event.target.value)} />}
-              <fieldset disabled={locked || !editingMappings} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+              <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
                 {kind === "users" && <Note>Map Jira users, including imported historical users, to project members. Unlinked users keep their imported attribution and have no login or project access.</Note>}
                 {kind === "fields" && <Note>Choose an existing field or create one on import for supported Jira types. Mapping labels to Tags replaces issue tags on import.</Note>}
-                <div className="flex max-h-[340px] flex-col gap-2 overflow-auto">{visibleRows.map(row => {
+                <MappingList>{visibleRows.map(row => {
                   const candidates = row.id === "labels" && kind === "fields" ? [{ id: "issue:tags", name: "Tags" }] : options;
                   const value = mappings[kind]?.[row.id] ?? "";
                   const rowOptions = optionsForValue(candidates, value);
                   const info = kind === "fields" ? fieldCreationInfo(row.id, jiraFields.get(row.id)) : undefined;
                   const createType = info?.createType;
                   const hintId = info ? `jira-field-info-${row.id}` : undefined;
-                  return <div key={row.id} className="grid grid-cols-[minmax(0,1fr)_minmax(160px,1fr)] items-center gap-3 text-sm text-ink">
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="truncate" title={row.name}>{row.name}</span>
-                      {info && <span id={hintId} className="text-xs text-ink-2">
+                  return <MappingRow key={row.id} name={row.name} hintId={hintId} hint={info && <>
                         Jira type: {info.jiraType}
                         {info.reason && <span className="flex items-start gap-1"><Icon name="warning" size={13} className="mt-0.5 shrink-0 text-warn" />Auto-creation unavailable. {info.reason}</span>}
-                      </span>}
-                    </span>
+                      </>}>
                     {kind === "fields" ? <JiraFieldPicker name={row.name} value={value} options={rowOptions}
                       createType={createType} hintId={hintId} onChange={id => map(kind, row.id, id)} /> :
                     <Select aria-label={`Map ${kind} ${row.name}`} aria-describedby={hintId} value={value} onChange={e => map(kind, row.id, e.target.value)}>
                     <option value="">{kind === "users" ? "Keep as imported user" : kind === "statuses" || kind === "priorities" ? "Create on import" : "Do not map"}</option>
                     {value && !rowOptions.some(o => o.id === value) && <option value={value}>{value} (unavailable)</option>}
                     {rowOptions.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-                  </Select>}</div>;
-                })}</div>
+                  </Select>}</MappingRow>;
+                })}</MappingList>
                 {rows.length > 0 && !visibleRows.length && <p role="status" className="text-sm text-ink-2">No fields match your search.</p>}
                 {!rows.length && <p className="text-sm text-ink-3">No saved mappings{metadata ? " or available Jira options" : "; Jira options have not loaded yet"}.</p>}
-                {kind === "issueTypes" && <Field label="Fallback Jira type" hint="Jira requires a type when creating an issue. Used when the issue has no mapped local type." className="max-w-[320px]"><Select value={config.issueTypeId} onChange={e => set("issueTypeId", e.target.value)}>
-                  {!issueTypes.some(t => t.id === config.issueTypeId) && <option value={config.issueTypeId}>{config.issueTypeId}</option>}
+                {kind === "issueTypes" && <Field label="Fallback Jira type" hint="Jira requires a type when creating an issue. Used when the issue has no mapped local type." className="max-w-[320px]"><Select value={fallbackType} onChange={e => setTypeDraft(e.target.value === connection.issueTypeId ? null : e.target.value)}>
+                  {!issueTypes.some(t => t.id === fallbackType) && <option value={fallbackType}>{fallbackType}</option>}
                   {issueTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </Select></Field>}
                 {kind === "users" && <div className="flex max-w-[440px] items-center gap-2"><Input aria-label="Historical Jira user account ID" value={accountId} onChange={e => setAccountId(e.target.value)} placeholder="Historical Jira account ID" /><Button variant="secondary" disabled={!accountId.trim()} onClick={() => { setMetadata(m => ({ ...(m ?? { statuses: [], priorities: [], fields: [], issueTypes: [], users: [] }), users: [...(m?.users ?? []), { accountId: accountId.trim(), displayName: accountId.trim() }] })); setAccountId(""); }}>Add user</Button></div>}
@@ -471,17 +499,18 @@ export function JiraSettings({
           <SettingsSection
             title="Sync"
             description="Automatic import brings in issues updated since the last run. A full import uses your saved mappings and continues when you leave this page."
-            actions={!editingSchedule ? (
-              <Button variant="secondary" size="sm" disabled={locked} onClick={() => { setScheduleDraft(connection.scheduleMinutes as 15 | 60 | 1440 | null); setEditingSchedule(true); }}>Edit schedule</Button>
-            ) : (
+            actions={scheduleDraft !== undefined && (
               <>
-                <Button variant="ghost" size="sm" disabled={locked} onClick={() => setEditingSchedule(false)}>Cancel</Button>
-                <Button variant="primary" size="sm" disabled={locked} onClick={() => void run(async () => { setConnection(await actions.schedule(scheduleDraft)); setEditingSchedule(false); setFeedback("Import schedule saved."); })}>Save</Button>
+                <Button variant="ghost" size="sm" disabled={locked} onClick={() => setScheduleDraft(undefined)}>Discard</Button>
+                <Button variant="primary" size="sm" disabled={locked} onClick={() => void run(async () => { setConnection(await actions.schedule(scheduleDraft)); setScheduleDraft(undefined); setFeedback("Import schedule saved."); })}>Save</Button>
               </>
             )}
           >
           <Field label="Automatic import" className="max-w-[280px]">
-            <Select disabled={locked || !editingSchedule} value={(editingSchedule ? scheduleDraft : connection.scheduleMinutes) ?? ""} onChange={e => setScheduleDraft(e.target.value ? Number(e.target.value) as 15 | 60 | 1440 : null)}><option value="">Off</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="1440">Every day</option></Select>
+            <Select disabled={locked} value={(scheduleDraft !== undefined ? scheduleDraft : connection.scheduleMinutes) ?? ""} onChange={e => {
+              const next = e.target.value ? Number(e.target.value) as 15 | 60 | 1440 : null;
+              setScheduleDraft(next === connection.scheduleMinutes ? undefined : next);
+            }}><option value="">Off</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="1440">Every day</option></Select>
           </Field>
           <Note>
             The first scheduled run imports all issues; later runs fetch issues updated since the last successful run, with a five-minute overlap. Turning the schedule off prevents future runs; Stop import cancels the current one.
@@ -489,7 +518,7 @@ export function JiraSettings({
             {connection.lastScheduledAt && <> Last run {formatDateTime(connection.lastScheduledAt)}: {connection.lastScheduleResult}.</>}
           </Note>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" disabled={locked}
+            <Button variant="secondary" disabled={locked || off}
               onClick={() => void run(async () => {
                 setConnection(await actions.startFullImport());
               })}>
@@ -530,6 +559,7 @@ export function JiraSettings({
             <div><JiraImportProgressPopover stopping={connection.importCancelled} progress={progress} /></div>
           ) : activity && <p role="status" className="flex items-center gap-2 text-sm text-ink-2"><Spinner size={13} />{activity}</p>}
           {terminalRun && progress?.message && <Note>{progress.message}</Note>}
+          {off && <Note>Jira is off. Turn it on at the top of the page to import; a schedule set here waits until then.</Note>}
           {mappingDirty && <Note>Import uses saved mappings. Unsaved mapping edits are not used.</Note>}
           {connection.lastImportedAt && <Note>Last issue imported {formatDateTime(connection.lastImportedAt)}.</Note>}
           {scope === "sync" && <Feedback error={error} feedback={feedback} />}
@@ -538,7 +568,6 @@ export function JiraSettings({
             <SettingsSection
               title="Needs reconciliation"
               description="A request may have succeeded in Jira before its response was lost. Find the created entity and link its ID before retrying."
-              actions={<Button variant={editingReconciliation ? "ghost" : "secondary"} size="sm" disabled={locked} onClick={() => setEditingReconciliation(value => !value)}>{editingReconciliation ? "Cancel" : "Edit"}</Button>}
             >
               {pending.map((p) => (
                 <form
@@ -554,20 +583,19 @@ export function JiraSettings({
                         String(data.get("externalId")),
                       );
                       setPending(await actions.pending());
-                      setEditingReconciliation(false);
                       setFeedback("Linked. You can now retry sending.");
                     });
                   }}
                 >
                   <Field label={`${p.kind} · ${p.id}`} className="min-w-0 flex-1">
                     <Input
-                      disabled={locked || !editingReconciliation}
+                      disabled={locked}
                       name="externalId"
                       required
                       placeholder="Jira issue ID/key or comment ID"
                     />
                   </Field>
-                  <Button variant="primary" disabled={locked || !editingReconciliation} type="submit">
+                  <Button variant="primary" disabled={locked} type="submit">
                     Link
                   </Button>
                 </form>
@@ -589,7 +617,7 @@ export function JiraSettings({
                 <span className="mono font-medium text-ink">{f.key}</span>
                 <span className="min-w-0 flex-1 text-ink-2">{f.error}</span>
                 <Button
-                  disabled={locked}
+                  disabled={locked || off}
                   variant="secondary"
                   size="sm"
                   onClick={() =>
@@ -604,7 +632,7 @@ export function JiraSettings({
                 </Button>
                 {f.error.includes("Both Spectron and Jira changed") && (
                   <Button
-                    disabled={locked}
+                    disabled={locked || off}
                     variant="ghost"
                     size="sm"
                     onClick={() =>
@@ -625,7 +653,15 @@ export function JiraSettings({
           </ul>
         </SettingsSection>
       )}
-      {connection && <ExportSettings provider="jira" actions={actions.exports} disabled={locked} onBusyChange={setExportBusy} />}
+      {connection && (
+        <ExportSettings
+          provider="jira"
+          actions={actions.exports}
+          disabled={locked}
+          onBusyChange={setExportBusy}
+          off={off ? "Jira is off, so nothing is exported whatever is set here. These settings apply again once it is back on." : undefined}
+        />
+      )}
       {connection && <IntegrationSyncLog active feedback={feedback} error={error} lastScheduledAt={connection.lastScheduledAt} lastScheduleResult={connection.lastScheduleResult} />}
     </div>
   );

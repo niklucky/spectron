@@ -1018,6 +1018,8 @@ export const jiraIntegration = pgTable("jira_integrations", {
   lease: text("lease"),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
   lastImportedAt: timestamp("last_imported_at", { withTimezone: true }),
+  // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
+  enabled: boolean("enabled").default(true).notNull(),
   ...dates(),
 });
 export const integrationRecord = pgTable(
@@ -1073,6 +1075,8 @@ export const projectIntegration = pgTable("project_integrations", {
     .$type<TrackerMappings>()
     .default({ statuses: {}, priorities: {}, users: {}, fields: {} })
     .notNull(),
+  // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
+  enabled: boolean("enabled").default(true).notNull(),
   ...dates(),
 });
 // Namespaced identity and checkpoints prevent collisions and detect edits on both sides.

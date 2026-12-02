@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import { providerExportActions, type ExportAction, type ExportProvider } from "@spectron/shared";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -15,6 +15,10 @@ export async function enqueueExport(tx: Tx, projectId: string, issueId: string, 
   const queued: ExportProvider[] = [];
   for (const setting of settings) {
     if (setting.config.mode === "off" || !setting.config.actions.includes(action) || !providerExportActions(setting.provider).includes(action)) continue;
+    // An integration that is switched off receives nothing; a manual push catches up later.
+    const integration = setting.provider === "jira" ? s.jiraIntegration : s.projectIntegration;
+    if (!(await tx.select({ id: integration.id }).from(integration)
+      .where(and(eq(integration.projectId, projectId), eq(integration.enabled, true))))[0]) continue;
     await tx.insert(s.exportJob).values({ settingId: setting.id, issueId, entityId, action });
     queued.push(setting.provider);
   }
