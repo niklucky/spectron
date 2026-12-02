@@ -390,6 +390,18 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal(await readFile(join(work, "copy.txt"), "utf8"), "alpha");
   assert.deepEqual((await readdir(work)).filter((f) => f.endsWith(".part")), []);
   assert.equal((await cli(["file", "download", "https://elsewhere.test/api/v1/projects/SP/files/x"])).code, 1);
+  // One id in 64 starts with a dash; it is still an argument, wherever it stands and whatever follows the dash.
+  const asked: string[] = [];
+  const recorded: Fetch = async (url) => (asked.push(new URL(url).pathname), new Response("x"));
+  for (const id of ["-_3456789012345678901", "-o3456789012345678901", "--3456789012345678901"]) {
+    assert.equal((await cli(["file", "download", "SP", id, "-o", "-"], { fetch: recorded })).code, 0, id);
+    assert.equal((await cli(["file", "download", "--force", "SP", id, "-o-"], { fetch: recorded })).code, 0, id);
+    assert.deepEqual(asked.splice(0), [`/api/v1/projects/SP/files/${id}`, `/api/v1/projects/SP/files/${id}`]);
+  }
+  // Anything else that starts with a dash is still an option, known or not.
+  assert.equal((await cli(["file", "download", "SP", "-_short"], { fetch: recorded })).code, 2);
+  assert.equal((await cli(["file", "download", "SP", alpha.id, "-ocopy.txt", "--force"])).code, 0);
+  assert.deepEqual(asked, []);
   const uploaded = await json<{ files: StoredFile[] }>(["file", "upload", "SP", "b.txt"]);
   assert.equal(uploaded.files[0]!.filename, "b.txt");
 

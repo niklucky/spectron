@@ -842,11 +842,20 @@ function dispositionName(header: string | null) {
   return safe && safe !== "." && safe !== ".." ? safe : null;
 }
 
+/** A Spectron id that starts with a dash: ids are 21 characters of NanoID's alphabet, so one in 64 does. */
+const dashId = /^-[A-Za-z0-9_-]{20}$/;
+
 /**
  * parseArgs refuses a value that starts with a dash (`--sort -updated`).
  * Glue such a value to its option unless it is itself a known flag.
+ *
+ * It also reads an id that starts with a dash (`file download SP -_x…`) as
+ * options. Such an id is held back in `ids` and a placeholder takes its place
+ * among the arguments; `run` puts it back. NUL cannot occur in a real
+ * argument, so the placeholder never collides with one. A glued short option
+ * of exactly that shape (`-t` plus 19 letters) is taken for an id too.
  */
-function attachDashValues(args: string[], specs: Record<string, OptionSpec>) {
+function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
   const flags = new Set(
     Object.entries(specs).flatMap(([name, spec]) => [`--${name}`, ...(spec.short ? [`-${spec.short}`] : [])]),
   );
@@ -858,6 +867,7 @@ function attachDashValues(args: string[], specs: Record<string, OptionSpec>) {
     return name && Object.hasOwn(specs, name) && specs[name]!.type === "string" ? name : undefined;
   };
   const out: string[] = [];
+  const ids: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const next = args[i + 1];
@@ -871,9 +881,10 @@ function attachDashValues(args: string[], specs: Record<string, OptionSpec>) {
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else out.push(arg);
+    } else if (dashId.test(arg) && !flags.has(arg)) out.push(`\0${ids.push(arg) - 1}`);
+    else out.push(arg);
   }
-  return out;
+  return { args: out, ids };
 }
 
 const ALLOW_EMPTY = new Set(["description"]);
@@ -953,10 +964,11 @@ export async function run(argv: string[], io: IO): Promise<number> {
   }
   const rest = words.slice(command.name.split(" ").length);
   const specs = { ...command.options, ...globalOptions };
+  const prepared = prepareArgs(rest, specs);
   let parsed;
   try {
     parsed = parseArgs({
-      args: attachDashValues(rest, specs),
+      args: prepared.args,
       allowPositionals: true,
       strict: true,
       options: Object.fromEntries(
@@ -979,19 +991,20 @@ export async function run(argv: string[], io: IO): Promise<number> {
   for (const [name, value] of Object.entries(parsed.values))
     if ((value === "" || (Array.isArray(value) && value.includes(""))) && !ALLOW_EMPTY.has(name))
       return fail(2, `--${name} needs a value.`);
+  const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
   const maxArgs =
     command.maxArgs ?? (command.args?.includes("...") ? Infinity : (command.args?.match(/[<[]/g) ?? []).length);
-  if (parsed.positionals.length > maxArgs)
+  if (positionals.length > maxArgs)
     return fail(
       2,
-      `Unexpected argument "${parsed.positionals[maxArgs]}". Usage: spectron ${command.name}${command.args ? ` ${command.args}` : ""}. Quote values that contain spaces.`,
+      `Unexpected argument "${positionals[maxArgs]}". Usage: spectron ${command.name}${command.args ? ` ${command.args}` : ""}. Quote values that contain spaces.`,
     );
   const width = io.stdout.isTTY ? io.stdout.columns : undefined;
   let clientPromise: Promise<Client> | undefined;
   const ctx: Context = {
     io,
     values: parsed.values as Values,
-    args: parsed.positionals,
+    args: positionals,
     json,
     width,
     out: (text) => void io.stdout.write(`${text}\n`),
