@@ -398,9 +398,28 @@ test("moving a Sentry project between integrations keeps its issues, and late cr
   assert.equal(moved.link.integrationId, b.id);
   assert.equal(moved.issue.stateId, f.states.done);
   assert.equal((await f.db.select().from(schema.issue).where(eq(schema.issue.projectId, f.projectId))).length, 1);
+  // A has no links now, but its "Sentry" still wrote that issue.
+  await assert.rejects(f.sentry.remove(f.owner, f.projectId, a.id), /Disconnect it instead/);
   // "created" delivered after the issue was already resolved in Sentry.
   await f.sentry.webhook(b.id, ...delivery("created", sentryIssue("1201", { status: "resolved" })));
   const late = (await linked(f, "1201"))!;
   assert.equal(late.issue.stateId, f.states.done);
   assert.equal(late.link.remoteStatus, "resolved");
+});
+
+test("moving an issue within the same Sentry status retries a change that gave up", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("1300")));
+  const { issue } = (await linked(f, "1300"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.progress });
+  f.replies.push(403);
+  await f.sentry.tick();
+  assert.equal((await linked(f, "1300"))!.link.nextAttemptAt, null);
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.open });
+  await f.sentry.tick();
+  const link = (await linked(f, "1300"))!.link;
+  assert.equal(link.pendingStatus, null);
+  assert.equal(link.remoteStatus, "unresolved");
 });

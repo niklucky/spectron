@@ -513,9 +513,19 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           .for("update");
         if (!c) return;
         const [linked] = await tx.select({ id: s.sentryIssue.issueId }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, id)).limit(1);
-        if (linked) throw new IssueInputError("Issues came from this Sentry integration, so it can't be deleted. Disconnect it instead.");
-        await tx.delete(s.externalIdentity).where(eq(s.externalIdentity.sentryIntegrationId, id));
-        await tx.delete(s.sentryIntegration).where(eq(s.sentryIntegration.id, id));
+        const inUse = new IssueInputError("Issues came from this Sentry integration, so it can't be deleted. Disconnect it instead.");
+        if (linked) throw inUse;
+        // Its issues may have moved to another integration while still written by its "Sentry".
+        try {
+          await tx.transaction(async sp => {
+            await sp.delete(s.externalIdentity).where(eq(s.externalIdentity.sentryIntegrationId, id));
+            await sp.delete(s.sentryIntegration).where(eq(s.sentryIntegration.id, id));
+          });
+        } catch (error) {
+          const code = (error as { code?: string; cause?: { code?: string } }).cause?.code ?? (error as { code?: string }).code;
+          if (code === "23503") throw inUse;
+          throw error;
+        }
       });
     },
     /** Sentry's issue webhooks. Throws ProjectAccessError for anything not signed by the connection. */
@@ -568,9 +578,14 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           .for("update", { of: s.sentryIssue });
         let link = found?.link;
         // The link follows its Sentry project to this integration, and status sync goes through it.
-        // A send in progress under the old integration then changes nothing; its change is sent again.
+        // A send in progress keeps its lease, so it isn't overlapped; its writes no longer match and change nothing.
+        // A change that gave up gets a fresh try under this integration.
         if (link && link.integrationId !== fresh.id)
-          [link] = await tx.update(s.sentryIssue).set({ integrationId: fresh.id, lockedUntil: null, updatedAt: new Date() }).where(linkKey(link)).returning();
+          [link] = await tx.update(s.sentryIssue).set({
+            integrationId: fresh.id,
+            ...(link.pendingStatus && !link.nextAttemptAt ? { nextAttemptAt: new Date(), attempts: 0, error: null } : {}),
+            updatedAt: new Date(),
+          }).where(linkKey(link)).returning();
         if (link) await applyStatus(tx, fresh, link, status);
         // Every new or reopened Sentry issue becomes a Spectron issue; resolved ones Spectron never saw stay out,
         // unless this is the (possibly late) delivery about its creation.

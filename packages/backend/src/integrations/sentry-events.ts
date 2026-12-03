@@ -32,7 +32,8 @@ export async function queueSentryStatus(tx: Tx, issueId: string, stateId: string
   // Nothing queued and Sentry already has it. With a change queued or on its way,
   // the newest status always goes out, even when it matches the last known one.
   if (!pendingStatus && status === remoteStatus) return;
-  if (pendingStatus === status) return;
+  // Already queued and still being tried. One that gave up gets another try with this move.
+  if (pendingStatus === status && link.link.nextAttemptAt) return;
   await tx
     .update(s.sentryIssue)
     .set({ pendingStatus: status, generation: sql`${s.sentryIssue.generation} + 1`, attempts: 0, error: null, nextAttemptAt: new Date(), updatedAt: new Date() })
