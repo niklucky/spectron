@@ -7,6 +7,7 @@ import type { LocalHandoffView } from "@spectron/shared";
 import { equalJson, linkHistoryText, type AgentRunView, type SubscribeToFlow } from "@spectron/shared";
 import { formatDateTime } from "../../../lib/date-format";
 import { AttachmentMarkdown, nonInlineFiles } from "./issue-comments";
+import { descriptionPreview } from "./description-preview";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type {
   IssueActivityEvent,
@@ -259,6 +260,23 @@ export function IssueChat({
       messages.style.removeProperty("--composer-height");
     };
   }, [active, tool, issue.deletedAt]);
+  // The description pins above the chat once its message scrolls up under the header.
+  const descriptionMessage = useRef<HTMLDivElement>(null);
+  const [descriptionHidden, setDescriptionHidden] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
+  const hasDescription = !!issue.description.trim() || attachments.some((f) => f.inDescription);
+  useEffect(() => {
+    const element = descriptionMessage.current, root = stream.current;
+    setPinOpen(false);
+    if (!active || !hasDescription || !element || !root) { setDescriptionHidden(false); return; }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return;
+      setDescriptionHidden(!entry.isIntersecting && entry.boundingClientRect.bottom <= (entry.rootBounds?.top ?? 0));
+    }, { root, rootMargin: "-56px 0px 0px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [active, hasDescription, issue.id]);
+  useEffect(() => { if (!descriptionHidden) setPinOpen(false); }, [descriptionHidden]);
   useLayoutEffect(() => {
     const el = stream.current;
     if (!el) return;
@@ -312,9 +330,10 @@ export function IssueChat({
     <section className="issue-chat relative flex min-h-0 min-w-0 flex-1 flex-col" hidden={!active} aria-label={`${issue.key} chat`}>
       <div className="min-h-0 flex-1 overflow-y-auto pt-16 pb-6" ref={stream}>
         <div className="mx-auto flex max-w-[820px] flex-col gap-0.5 px-7">
-          {(issue.description.trim() || descriptionFiles.length > 0) && (
+          {hasDescription && (
             <>
               {day(issue.createdAt)}
+              <div ref={descriptionMessage}>
               <MessageRow
                 author={{ name: authorName, image: issue.author?.image }}
                 own={issue.authorId === me}
@@ -327,6 +346,7 @@ export function IssueChat({
                   {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
                 </MessageText>
               </MessageRow>
+              </div>
             </>
           )}
           {attachmentError && <p role="alert" className="text-sm text-bad">{attachmentError}</p>}
@@ -469,6 +489,32 @@ export function IssueChat({
           )}
         </div>
       </div>
+      {descriptionHidden && (
+        <div className="pointer-events-none absolute inset-x-0 top-14 z-[5] px-7 pt-2">
+          <div className="pointer-events-auto mx-auto max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
+            {pinOpen ? (
+              <div className="relative max-h-[min(50vh,420px)] overflow-y-auto py-2.5 pr-10 pl-3.5" onKeyDown={(e) => { if (e.key === "Escape") setPinOpen(false); }}>
+                <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
+                  <Icon name="pin" size={11} />
+                  <span>Description · {authorName}</span>
+                </div>
+                <MessageText className="max-w-none text-sm">
+                  {issue.description.trim() && <AttachmentMarkdown text={issue.description.trim()} files={descriptionFiles} />}
+                  {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
+                </MessageText>
+                <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => setPinOpen(false)} />
+              </div>
+            ) : (
+              <button type="button" className="flex w-full items-start gap-2.5 rounded-xl px-3.5 py-2 text-left hover:bg-surface-2" aria-expanded={false} title="Show the full description" onClick={() => setPinOpen(true)}>
+                <Icon name="pin" size={12} className="mt-[3px] shrink-0 text-ink-3" />
+                <span className="clamp-2 min-w-0 flex-1 text-sm leading-[1.45] text-ink-2">
+                  {descriptionPreview(issue.description) || `${descriptionFiles.length} ${descriptionFiles.length === 1 ? "file" : "files"}`}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {tool && (
         <div className="max-h-[50%] overflow-y-auto bg-surface-2 px-7 py-4 hairline-t">
           <div className="mx-auto flex max-w-[764px] flex-col gap-3">
