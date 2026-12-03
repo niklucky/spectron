@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { firstMessageFields, type IssueSettings, type IssueSummary, type ProjectMemberSummary } from "@spectron/shared";
+import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import { useLeaveGuard } from "../../../lib/leave-guard";
 import { Button, IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
@@ -113,21 +114,23 @@ export function NewIssue({
   // One create at a time, whichever view started it; the views can't be switched meanwhile.
   const [creating, setCreating] = useState(false);
   const lock = useRef(false);
-  // The Chat view shows the text and the files, not what else the form set. Leaving it with such fields
-  // would lose them unseen, so it asks; a draft of text alone closes as it always has.
+  // The Chat view shows the text and the files, not what else the form set; the question says so when such fields would go too.
   const held = formDraft.current;
   const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft, stateId && destination.id === project ? stateId : "");
+  // Anything typed or attached is a draft: the Chat view asks before leaving it, as the form does for its own.
+  const drafted = view === "chat" && (carried || !!message.trim() || files.files.length > 0);
   const [confirming, setConfirming] = useState(false);
   // While an issue is being created the view is held without a question: if it fails, the draft must still be here.
-  const guard = useLeaveGuard(carried, () => setConfirming(true), creating);
+  const guard = useLeaveGuard(drafted, () => setConfirming(true), creating);
+  useUnsavedChanges(drafted);
   const keepDraft = () => {
     guard.keep();
     setConfirming(false);
   };
-  // The question goes away with what it asked about (another project was chosen), and Escape answers "Keep editing".
-  const asking = confirming && carried;
+  // The question goes away with what it asked about (the text was cleared), and Escape answers "Keep editing".
+  const asking = confirming && drafted;
   useEffect(() => {
-    if (confirming && !carried) keepDraft();
+    if (confirming && !drafted) keepDraft();
   });
   useEffect(() => {
     if (!asking) return;
@@ -220,15 +223,16 @@ export function NewIssue({
         files={files}
         stateName={stateName}
         switcher={switcher}
-        note={
+        question={
           asking ? (
-            <span role="alert" className="flex items-center justify-center gap-1.5 text-sm text-ink-2">
-              <span className="mr-1.5">Discard this draft? It has fields set in the form.</span>
+            <span role="alert" className="flex flex-wrap items-center justify-center gap-1.5 text-sm text-ink-2">
+              <span className="mr-1.5">Discard this draft?{carried ? " It has fields set in the form." : ""}</span>
               <Button variant="ghost" autoFocus onClick={keepDraft}>Keep editing</Button>
               <Button variant="danger" onClick={() => { setConfirming(false); guard.discard(onCancel); }}>Discard</Button>
             </span>
-          ) : carried ? "The fields you set in the form are kept." : undefined
+          ) : undefined
         }
+        note={carried ? "The fields you set in the form are kept." : undefined}
         onBack={onBack}
         onClose={onClose}
         onCreate={(text, onProgress) =>

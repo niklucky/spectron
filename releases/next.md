@@ -16,7 +16,7 @@ An issue opened over the board or the Gantt chart now has two buttons in its hea
 
 ## A new form for creating and editing issues
 
-Editing an issue is now one clean page: the title, the description, and every property (status, assignee, type, priority, parent, tags, estimate, dates and your custom fields) in a quiet list beside it. A new issue has a **Chat | Form** switch: Chat is the one-message way you know, Form adds a title, a description, assignee, type and priority, with **All fields** for the rest. If you leave with unsaved changes, the form asks before it throws them away.
+Editing an issue is now one clean page: the title, the description, and every property (status, assignee, type, priority, parent, tags, estimate, dates and your custom fields) in a quiet list beside it. A new issue has a **Chat | Form** switch: Chat is the one-message way you know, Form adds a title, a description, assignee, type and priority, with **All fields** for the rest. If you leave with unsaved changes or a draft you started, in either view, Spectron asks before it throws them away.
 
 ## Smaller improvements
 

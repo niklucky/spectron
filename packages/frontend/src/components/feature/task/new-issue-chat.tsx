@@ -3,7 +3,7 @@ import { ComposerShell, SendButton } from "../../ui/chat";
 import { IconButton } from "../../ui/button";
 import { PeekControls } from "../../ui/peek";
 import { AttachmentPreview } from "./issue-files";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectMark } from "../project";
 import { MessageMarkdown } from "../../ui/message-markdown";
 import { useDictation } from "./use-dictation";
@@ -29,6 +29,7 @@ export function NewIssueChat({
   stateName,
   switcher,
   note,
+  question,
 }: {
   /** Shown over another view (the board): adds the window's controls at every width. */
   onClose?: (() => void) | undefined;
@@ -47,8 +48,10 @@ export function NewIssueChat({
   onBack: () => void;
   /** The control that switches to the form, shown in the top right corner. */
   switcher?: ReactNode;
-  /** Replaces the line under the message box: a question about the draft, say. */
+  /** Replaces the line under the message box. */
   note?: ReactNode;
+  /** A question about the draft, shown in that line's place until it is answered. */
+  question?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -94,6 +97,13 @@ export function NewIssueChat({
   const scroller = useRef<HTMLDivElement>(null);
   const hero = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  // Answered with "Keep editing", the question hands the keyboard back to the message.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !question) editor.current?.focus();
+    asked.current = !!question;
+  }, [question]);
   useLayoutEffect(() => {
     const el = editor.current;
     const column = scroller.current;
@@ -110,6 +120,8 @@ export function NewIssueChat({
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(column);
+    // The line under the box changes height when it turns into a question.
+    if (foot.current) observer.observe(foot.current);
     return () => observer.disconnect();
   }, [draft, preview, files.length, voice.listening, voice.interim, voice.error, progress, error]);
   return (
@@ -230,7 +242,7 @@ export function NewIssueChat({
           {progress && <p className="px-3.5 pb-1 text-sm text-ink-3" role="status">{progress}</p>}
           {(error || voice.error) && <p role="alert" className="px-3.5 pb-1 text-sm text-bad">{error || voice.error}</p>}
         </ComposerShell>
-        <div className="mt-3 text-center text-xs text-ink-3">{note ?? "Formatting and details are saved in the description."}</div>
+        <div ref={foot} className="mt-3 text-center text-xs text-ink-3">{question ?? note ?? "Formatting and details are saved in the description."}</div>
       </div>
       </div>
       </div>
