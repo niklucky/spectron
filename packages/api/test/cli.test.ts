@@ -416,23 +416,28 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   }
   // Also beside a glued value of the same shape, as a status, a member, or the first word of a comment.
   const dashed = "-_3456789012345678901";
+  await writeFile(join(work, "ABCDEFGHIJKLMNOPQRS"), "From a file");
   await cli(["issue", "edit", dashed, "-tABCDEFGHIJKLMNOPQRS", "--json"], { fetch: stub });
   await cli(["issue", "status", "SP-2", dashed, "--json"], { fetch: stub });
   await cli(["issue", "status", "SP-2", "In", "progress", "--json"], { fetch: stub });
   await cli(["issue", "assign", "SP-2", "-a3456789012345678901", "--json"], { fetch: stub });
   await cli(["issue", "comment", dashed, "Looks", "good", "--json"], { fetch: stub });
+  await cli(["issue", "comment", dashed, "-FABCDEFGHIJKLMNOPQRS", "--json"], { fetch: stub });
+  await cli(["file", "download", "SP", dashed, "-oABCDEFGHIJKLMNOPQRT"], { fetch: stub });
   assert.deepEqual(requests.splice(0), [
     [`PATCH /api/v1/issues/${dashed}`, { title: "ABCDEFGHIJKLMNOPQRS" }],
     ["PATCH /api/v1/issues/SP-2", { status: dashed }],
     ["PATCH /api/v1/issues/SP-2", { status: "In progress" }],
     ["PATCH /api/v1/issues/SP-2", { assignee: "-a3456789012345678901" }],
     [`POST /api/v1/issues/${dashed}/comments`, { body: "Looks good", attachments: [] }],
+    [`POST /api/v1/issues/${dashed}/comments`, { body: "From a file", attachments: [] }],
+    [`GET /api/v1/projects/SP/files/${dashed}`, null],
   ]);
+  assert.equal(await readFile(join(work, "ABCDEFGHIJKLMNOPQRT"), "utf8"), "x");
   // What reads as options stays options, as before: a glued value, flags run together, a long name.
   assert.equal((await json<Issue>(["issue", "edit", "SP-2", "-tABCDEFGHIJKLMNOPQRS"])).title, "ABCDEFGHIJKLMNOPQRS");
   assert.equal((await json<Issue>(["issue", "edit", "-tSRQPONMLKJIHGFEDCBA", "SP-2"])).title, "SRQPONMLKJIHGFEDCBA");
   assert.equal((await cli(["file", "download", "SP", alpha.id, "-ocopy.txt", "--force"])).code, 0);
-  await writeFile(join(work, "ABCDEFGHIJKLMNOPQRS"), "From a file");
   await cli(["issue", "comment", "SP-2", "-FABCDEFGHIJKLMNOPQRS", "--json"], { fetch: stub });
   assert.deepEqual(requests.splice(0), [["POST /api/v1/issues/SP-2/comments", { body: "From a file", attachments: [] }]]);
   assert.match((await cli(["issue", "edit", "-htABCDEFGHIJKLMNOPQR", "-d", "Text"], { fetch: stub })).out, /^Edit an issue|Usage: spectron issue edit/m);
@@ -440,6 +445,10 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal((await cli(["issue", "edit", "-d", "Text", "--expected-updated-at"], { fetch: stub })).code, 2);
   assert.match((await cli(["file", "download", "SP", "-_short"], { fetch: stub })).err, /Unknown option/);
   assert.equal((await cli(["issue", "list", dashed], { fetch: stub })).code, 2);
+  // Nor is it a request where no id belongs: an API path, or a file without its project.
+  assert.match((await cli(["api", dashed], { fetch: stub })).err, /not an API path/);
+  assert.match((await cli(["file", "download", dashed], { fetch: stub })).err, /Missing project key/);
+  assert.match((await cli(["file", "download", "-oABCDEFGHIJKLMNOPQRS"], { fetch: stub })).err, /Missing file URL/);
   assert.equal(requests.length, 0);
   // So an id that starts with one of the command's own options goes after `--`.
   await cli(["issue", "edit", "-d", "Text", "--json", "--", "-t3456789012345678901"], { fetch: stub });

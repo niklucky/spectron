@@ -691,6 +691,9 @@ const commands: Command[] = [
     },
     async run(ctx) {
       need(ctx, 1, "file URL, or project key and file id");
+      // Alone, an id that starts with a dash is neither a URL nor a project and its file.
+      if (ctx.args.length === 1 && dashId.test(ctx.args[0]!))
+        throw new UsageError("Missing project key: spectron file download <project> <file-id>.");
       const target =
         ctx.args.length >= 2 ? `/projects/${path(ctx.args[0]!)}/files/${path(ctx.args[1]!)}` : ctx.args[0]!;
       const client = await ctx.client();
@@ -769,6 +772,8 @@ const commands: Command[] = [
     },
     async run(ctx) {
       need(ctx, 1, "path, e.g. /me");
+      // A path never is an id; one that starts with a dash is a mistyped option.
+      if (dashId.test(ctx.args[0]!)) throw new UsageError(`"${ctx.args[0]}" is not an API path, e.g. /me.`);
       const raw = str(ctx, "data");
       let json: unknown;
       if (raw !== undefined) {
@@ -842,7 +847,10 @@ function dispositionName(header: string | null) {
   return safe && safe !== "." && safe !== ".." ? safe : null;
 }
 
-/** A Spectron id that starts with a dash: ids are 21 characters of NanoID's alphabet, so one in 64 does. */
+/**
+ * A Spectron id that starts with a dash. Ids are 21 characters of NanoID's
+ * alphabet; new ones avoid the dash, but one in 64 of the older ones has it.
+ */
 const dashId = /^-[A-Za-z0-9_-]{20}$/;
 
 /**
