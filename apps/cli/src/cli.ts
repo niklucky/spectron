@@ -523,8 +523,8 @@ const commands: Command[] = [
   {
     name: "issue status",
     args: "<issue> <status...>",
-    // A status may be given by its id, as one argument.
-    idArgs: 2,
+    // A status may be given by its id, as its only argument.
+    idArgs: (count) => (count === 2 ? 2 : 1),
     group: "Issues",
     summary: "Move an issue to another status",
     async run(ctx) {
@@ -893,6 +893,13 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
     }
     return true;
   };
+  /** `--`, or boolean short flags run together and then a dash, which parseArgs expands to `--`: arguments from here on. */
+  const endsOptions = (arg: string) => {
+    if (arg === "--") return true;
+    if (arg.startsWith("--") || !arg.startsWith("-")) return false;
+    const end = [...arg.slice(1)].findIndex((letter) => shorts.get(letter) !== "boolean");
+    return end > 0 && arg[end + 1] === "-";
+  };
   /** Short flags run together that end in a string flag: it takes the next argument as its value. */
   const awaitsValue = (arg: string | undefined) => {
     if (!arg || arg.length < 3 || !arg.startsWith("-") || arg.startsWith("--")) return false;
@@ -911,7 +918,7 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const next = args[i + 1];
-    if (arg === "--") {
+    if (endsOptions(arg)) {
       out.push(...args.slice(i));
       break;
     }
@@ -921,7 +928,7 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else if (dashId.test(arg) && !readsAsOptions(arg) && !awaitsValue(args[i - 1])) out.push(`\0${ids.push(arg) - 1}`);
+    } else if (dashId.test(arg) && !readsAsOptions(arg) && !awaitsValue(out.at(-1))) out.push(`\0${ids.push(arg) - 1}`);
     else out.push(arg);
   }
   return { args: out, ids };

@@ -421,6 +421,7 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   await cli(["issue", "status", "SP-2", dashed, "--json"], { fetch: stub });
   await cli(["issue", "status", "SP-2", "In", "progress", "--json"], { fetch: stub });
   await cli(["issue", "assign", "SP-2", "-a3456789012345678901", "--json"], { fetch: stub });
+  await cli(["issue", "edit", "-t", "-ht", dashed, "--json"], { fetch: stub });
   await cli(["issue", "comment", dashed, "Looks", "good", "--json"], { fetch: stub });
   await cli(["issue", "comment", dashed, "-FABCDEFGHIJKLMNOPQRS", "--json"], { fetch: stub });
   await cli(["file", "download", "SP", dashed, "-oABCDEFGHIJKLMNOPQRT"], { fetch: stub });
@@ -429,6 +430,7 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
     ["PATCH /api/v1/issues/SP-2", { status: dashed }],
     ["PATCH /api/v1/issues/SP-2", { status: "In progress" }],
     ["PATCH /api/v1/issues/SP-2", { assignee: "-a3456789012345678901" }],
+    [`PATCH /api/v1/issues/${dashed}`, { title: "-ht" }],
     [`POST /api/v1/issues/${dashed}/comments`, { body: "Looks good", attachments: [] }],
     [`POST /api/v1/issues/${dashed}/comments`, { body: "From a file", attachments: [] }],
     [`GET /api/v1/projects/SP/files/${dashed}`, null],
@@ -453,6 +455,7 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
     ["issue", "comment", "SP-2", dashed],
     ["issue", "comment", "SP-2", "Looks", "good", "--expected-updated-at", "2026-12-03T00:00:00Z", "--json"],
     ["issue", "status", "SP-2", "In", dashed],
+    ["issue", "status", "SP-2", "--expected-updated-at", "2026-12-03T00:00:00Z"],
     ["issue", "attach", "SP-2", dashed],
   ]) {
     const refused = await cli(args, { fetch: stub });
@@ -461,6 +464,8 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.match((await cli(["file", "download", "-oABCDEFGHIJKLMNOPQRS"], { fetch: stub })).err, /Missing file URL/);
   // parseArgs ends the options at a dash inside flags run together: still help, as before.
   assert.match((await cli(["issue", "comment", "SP-2", "-h-345678901234567890", "--json"], { fetch: stub })).out, /Usage: spectron issue comment/);
+  assert.match((await cli(["api", "-h-", dashed], { fetch: stub })).out, /Usage: spectron api/);
+  assert.match((await cli(["issue", "edit", "-h-345678901234567890", dashed], { fetch: stub })).out, /Usage: spectron issue edit/);
   // Flags run together that end in a string flag still refuse a dash-leading value.
   assert.match((await cli(["issue", "edit", "SP-2", "-ht", dashed], { fetch: stub })).err, /ambiguous/);
   assert.equal(requests.length, 0);
