@@ -849,21 +849,32 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  * parseArgs refuses a value that starts with a dash (`--sort -updated`).
  * Glue such a value to its option unless it is itself a known flag.
  *
- * It also reads an id that starts with a dash (`issue view -_x…`) as options.
- * With `withIds` such an id is held back in `ids` and a placeholder takes its
- * place among the arguments; `run` puts it back. NUL cannot occur in a real
- * argument, so the placeholder never collides with one.
+ * It also reads an id that starts with a dash (`issue view -_x…`) as options
+ * and fails on the first letter it does not know. An argument of the shape of
+ * an id that has no reading as this command's options is held back in `ids`,
+ * and a placeholder takes its place among the arguments; `run` puts it back.
+ * NUL cannot occur in a real argument, so the placeholder never collides with
+ * one.
  *
- * An id that starts with a short option's letter (`-t…`) is ambiguous with a
- * glued value, so `run` takes the reading with ids only if it gives a valid
- * command line: the number of arguments the command takes, and each id where
- * one can stand, not in free text or a list of files. Otherwise the arguments
- * are read as they always were.
+ * Whatever parseArgs accepts as options stays options, so every command line
+ * that worked before means the same. That leaves out an id that starts with
+ * one of the command's short options (`-t…` for `issue edit`): it goes after
+ * `--`, like any argument that starts with a dash.
  */
-function prepareArgs(args: string[], specs: Record<string, OptionSpec>, withIds = false) {
+function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
   const flags = new Set(
     Object.entries(specs).flatMap(([name, spec]) => [`--${name}`, ...(spec.short ? [`-${spec.short}`] : [])]),
   );
+  const shorts = new Map(Object.values(specs).flatMap((spec) => (spec.short ? [[spec.short, spec.type] as const] : [])));
+  /** Whether parseArgs takes it as options: a long name, or short flags that may end in one with its value glued on. */
+  const readsAsOptions = (arg: string) => {
+    if (arg.startsWith("--")) return flags.has(arg);
+    for (const letter of arg.slice(1)) {
+      const type = shorts.get(letter);
+      if (type !== "boolean") return type === "string";
+    }
+    return true;
+  };
   /** The long name of a string option, for `--name` or its `-x` short form. */
   const valueOption = (arg: string) => {
     const name = arg.startsWith("--")
@@ -886,7 +897,7 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>, withIds 
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else if (withIds && dashId.test(arg) && !flags.has(arg)) out.push(`\0${ids.push(arg) - 1}`);
+    } else if (dashId.test(arg) && !readsAsOptions(arg)) out.push(`\0${ids.push(arg) - 1}`);
     else out.push(arg);
   }
   return { args: out, ids };
@@ -914,6 +925,7 @@ function commandHelp(command: Command) {
     "",
     "Options:",
     table(["", ""], rows).split("\n").slice(1).map((line) => `  ${line}`).join("\n"),
+    ...(command.args ? ["", "Put an argument that starts with a dash after `--`, for example an id: `-- -tQ3…`."] : []),
   ].join("\n");
 }
 
@@ -971,14 +983,10 @@ export async function run(argv: string[], io: IO): Promise<number> {
   const specs = { ...command.options, ...globalOptions };
   const maxArgs =
     command.maxArgs ?? (command.args?.includes("...") ? Infinity : (command.args?.match(/[<[]/g) ?? []).length);
-  const slots = command.args?.match(/[<[][^>\]]*[>\]](\.\.\.)?/g) ?? [];
-  const minArgs = slots.filter((slot) => slot.startsWith("<")).length;
-  // Arguments before a list (`[text...]`, `<file>...`) name one thing each, and may be an id.
-  const list = slots.findIndex((slot) => slot.includes("..."));
-  const idSlots = list === -1 ? maxArgs : list;
-  const read = (withIds: boolean) => {
-    const prepared = prepareArgs(rest, specs, withIds);
-    const parsed = parseArgs({
+  const prepared = prepareArgs(rest, specs);
+  let parsed;
+  try {
+    parsed = parseArgs({
       args: prepared.args,
       allowPositionals: true,
       strict: true,
@@ -989,30 +997,10 @@ export async function run(argv: string[], io: IO): Promise<number> {
         ]),
       ),
     });
-    const held = (arg: string) => arg.startsWith("\0") && prepared.ids[Number(arg.slice(1))] !== undefined;
-    return {
-      values: parsed.values,
-      positionals: parsed.positionals.map((arg) => (held(arg) ? prepared.ids[Number(arg.slice(1))]! : arg)),
-      valid:
-        parsed.positionals.length >= minArgs &&
-        parsed.positionals.length <= maxArgs &&
-        parsed.positionals.every((arg, slot) => !held(arg) || slot < idSlots),
-    };
-  };
-  let parsed: ReturnType<typeof read> | undefined;
-  try {
-    // An id that starts with a dash, where that gives a valid command line.
-    const withIds = read(true);
-    if (withIds.valid) parsed = withIds;
-  } catch {
-    // Not that reading, then.
-  }
-  try {
-    parsed ??= read(false);
   } catch (error) {
     return fail(2, `${(error as Error).message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
   }
-  const { positionals } = parsed;
+  const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
   json = parsed.values.json === true;
   if (parsed.values.help) {
     io.stdout.write(`${commandHelp(command)}\n`);

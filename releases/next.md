@@ -8,4 +8,4 @@ The Yandex Tracker page now works like the Jira one. Statuses, priorities, users
 - Field mapping, import schedule and export settings for Jira and Yandex Tracker no longer need an Edit click: change something and Save appears.
 - Stopping a Jira full import that is still queued takes effect at once.
 - A worklog export whose answer from Jira or Yandex Tracker was lost can be linked from the export log even after its entry was cancelled.
-- The CLI accepts an ID that starts with a dash, for example `spectron file download SP -_x…` or `spectron issue view -_x…`; it used to be read as an option.
+- New issues, files and other records no longer get an ID that starts with a dash. The CLI accepts an older ID that does, for example `spectron file download SP -_x…`; it used to be read as an option. An ID that starts like one of the command's own options goes after `--`.
