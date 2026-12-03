@@ -123,6 +123,7 @@ const edgeClass: Record<ResizeEdge, string> = {
 /** Tracks a pointer held on an element: `move` gets the travel since the press, `end` whether it was let go (not cancelled). */
 function usePointerDrag() {
   const active = useRef<{ id: number; x: number; y: number; move: (dx: number, dy: number) => void; end: (commit: boolean) => void } | null>(null);
+  const reset = useRef(() => { active.current = null; }).current;
   const finish = (event: ReactPointerEvent, commit: boolean) => {
     const drag = active.current;
     if (!drag || drag.id !== event.pointerId) return;
@@ -130,6 +131,8 @@ function usePointerDrag() {
     drag.end(commit);
   };
   return {
+    /** Forgets a drag whose element is gone before the pointer let go. */
+    reset,
     start(event: ReactPointerEvent, move: (dx: number, dy: number) => void, end: (commit: boolean) => void) {
       if (event.button !== 0 || active.current) return false;
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -309,10 +312,6 @@ export function PeekFrame({
       document.removeEventListener("pointerdown", track, true);
     };
   }, []);
-  // Keyboard focus follows the issue into the window, so Tab doesn't walk the view under it.
-  useEffect(() => {
-    if (open && !panel.current?.contains(document.activeElement)) panel.current?.focus();
-  }, [open, peekKey]);
   // Maximized, the window is modal: the page behind it is dimmed and takes no clicks, so the keyboard stays in
   // the window too. Tab wraps around inside it, and focus that lands behind it comes back.
   const modal = open && layout.maximized;
@@ -353,6 +352,13 @@ export function PeekFrame({
 
   // Where the view is on screen: the docked window is drawn over its right side.
   const [box, setBox] = useState<Rect | null>(null);
+  // Docked, the window needs the view measured first; floating or maximized it only needs the screen.
+  const placed = open && (!!box || layout.maximized || layout.mode === "modal");
+  // Keyboard focus follows the issue into the window, so Tab doesn't walk the view under it.
+  // The window is drawn once there is a place for it, so this waits for that too.
+  useEffect(() => {
+    if (placed && !panel.current?.contains(document.activeElement)) panel.current?.focus();
+  }, [placed, peekKey]);
   useLayoutEffect(() => {
     const element = body.current;
     if (!open || !element) return;
@@ -381,6 +387,14 @@ export function PeekFrame({
   const [draftWidth, setDraftWidth] = useState<number | null>(null);
   const [draftRect, setDraftRect] = useState<Rect | null>(null);
   const drag = usePointerDrag();
+  const resetDrag = drag.reset;
+  useEffect(() => {
+    if (open) return;
+    // Closed in the middle of a drag (Escape, say): nothing of it is left to finish.
+    resetDrag();
+    setDraftRect(null);
+    setDraftWidth(null);
+  }, [open, resetDrag]);
 
   const floating = layout.mode === "modal" && !layout.maximized;
   const docked = layout.mode === "sidebar" && !layout.maximized;
@@ -413,7 +427,8 @@ export function PeekFrame({
   // not by `dblclick`, whose target is the window itself once it holds the pointer.
   const lastPress = useRef({ time: 0, x: 0, y: 0 });
   const pressHeader = (event: ReactPointerEvent) => {
-    if (layout.mode !== "modal" || event.button !== 0) return;
+    // Maximized looks the same whichever way it was reached, so two presses restore either.
+    if ((layout.mode !== "modal" && !layout.maximized) || event.button !== 0) return;
     const target = event.target as Element;
     if (!target.closest("[data-peek-drag]") || target.closest(interactive)) return;
     const previous = lastPress.current;
@@ -449,7 +464,8 @@ export function PeekFrame({
       <div inert={covers} className="relative flex min-h-0 min-w-0 flex-1">
         {children}
       </div>
-      {peek &&
+      {/* Not drawn until it has a place: a field that takes focus as it mounts must be visible to get it. */}
+      {peek && rect &&
         createPortal(
           <PeekWindowContext.Provider value={peekWindow}>
             {layout.maximized && <div className="fixed inset-0 z-40 bg-black/35" onClick={onClose} />}
@@ -461,11 +477,11 @@ export function PeekFrame({
               aria-modal={modal || undefined}
               aria-label={label}
               tabIndex={-1}
-              // Until the view is measured there is nowhere to dock.
-              style={rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : { visibility: "hidden" }}
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
               className={cn("fixed z-40 flex outline-none", docked ? "shadow-pop" : "rounded-2xl shadow-[0_24px_70px_-16px_rgb(0_0_0/0.35),0_4px_16px_-4px_rgb(0_0_0/0.12)]")}
               onPointerDown={pressHeader}
-              {...(floating ? drag.handlers : {})}
+              // Always attached: a drag must be able to end even if the window stopped floating under it.
+              {...drag.handlers}
             >
               <div
                 className={cn(

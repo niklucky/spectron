@@ -188,7 +188,6 @@ export function IssueForm({
   const [initial, setInitial] = useState<FormFields>(() => (issue ? fieldsOf(issue) : { ...emptyFields, ...seed }));
   const [fields, setFields] = useState<FormFields>(() => (issue ? initial : { ...initial, ...draft?.fields }));
   const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields({ ...fields, [key]: value });
-  const baseline = useRef(issue);
 
   const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
   const [estimate, setEstimate] = useState(() => (issue ? undefined : draft?.estimate) ?? estimateText(initial.estimateTime));
@@ -341,10 +340,16 @@ export function IssueForm({
           type="datetime-local"
           aria-label={`${field.name} (UTC)`}
           title="UTC"
-          step="1"
+          // Milliseconds too: a value saved elsewhere with them must still pass the browser's check.
+          step="0.001"
           className={cn(rowInput, !value && "font-normal text-ink-3")}
           value={String(value ?? "").replace(/Z$/, "")}
-          onChange={(event) => setFieldValue(field.id, event.target.value ? new Date(`${event.target.value}Z`).toISOString() : null)}
+          onChange={(event) => {
+            // A year still being typed can be out of range for a date.
+            const date = new Date(`${event.target.value}Z`);
+            if (!event.target.value) setFieldValue(field.id, null);
+            else if (!Number.isNaN(date.getTime())) setFieldValue(field.id, date.toISOString());
+          }}
         />
       );
     return (
@@ -509,7 +514,7 @@ export function IssueForm({
           <>
             <span role="alert" className="min-w-0 flex-1 truncate px-1 text-sm text-ink-2">{editing ? "Discard your changes to this issue?" : "Discard this draft?"}</span>
             <Button variant="ghost" autoFocus onClick={() => { guard.keep(); setConfirming(false); }}>Keep editing</Button>
-            <Button variant="danger" onClick={() => guard.discard(onCancel)}>Discard</Button>
+            <Button variant="danger" onClick={() => { setConfirming(false); guard.discard(onCancel); }}>Discard</Button>
           </>
         ) : (
           <>

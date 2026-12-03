@@ -73,9 +73,11 @@ export function maximizedRect(viewport: Size): Rect {
 
 /** The floating window before anyone moved it: centered, a little above the middle. */
 export function defaultModalRect(viewport: Size): Rect {
-  const width = Math.min(modalDefaultSize.width, viewport.width - screenMargin * 2);
-  const height = Math.min(modalDefaultSize.height, viewport.height - screenMargin * 2);
-  return fitModalRect({ x: (viewport.width - width) / 2, y: Math.max(screenMargin, (viewport.height - height) * 0.4), width, height }, viewport);
+  // A screen too small for the margin gives it up rather than the window's minimum size.
+  const width = Math.max(Math.min(modalDefaultSize.width, viewport.width - screenMargin * 2), Math.min(modalMinSize.width, viewport.width));
+  const height = Math.max(Math.min(modalDefaultSize.height, viewport.height - screenMargin * 2), Math.min(modalMinSize.height, viewport.height));
+  const margin = Math.min(screenMargin, viewport.height - height);
+  return fitModalRect({ x: (viewport.width - width) / 2, y: Math.max(margin, (viewport.height - height) * 0.4), width, height }, viewport);
 }
 
 /**

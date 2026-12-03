@@ -1,4 +1,5 @@
 import { jiraImportActivity } from "@spectron/shared";
+import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import { exportActionsFor } from "./lib/export-actions";
 import { GitSettings } from "./git-settings";
 import { SentrySettings } from "./sentry-settings";
@@ -121,6 +122,11 @@ function Workspace({
       ? workspace.project
       : null;
   const [aiSettings, setAISettings] = useState(false);
+  // The page replaces the workspace, so an issue form with unsaved changes is asked first.
+  const openAISettings = () => {
+    const show = () => setAISettings(true);
+    if (!integrationBusy && canLeave(show)) show();
+  };
   const settingsProject = projectState.projects.find(
     (item) => item.id === settingsId && item.state === "active",
   );
@@ -322,7 +328,7 @@ function Workspace({
                 onSelect: go(item.section),
               }))
             : []),
-          { id: "nav:agents", label: "AI connections & agents", icon: "sparkle" as const, onSelect: () => { if (!integrationBusy) setAISettings(true); } },
+          { id: "nav:agents", label: "AI connections & agents", icon: "sparkle" as const, onSelect: openAISettings },
         ],
         limit: 4,
       },
@@ -737,7 +743,7 @@ function Workspace({
         onSelectFlow={() => { if (!integrationBusy) { setAISettings(false); workspace.selectFlow(); } }}
         onOpenOverview={() => { if (!integrationBusy) { setAISettings(false); workspace.selectOverview(); } }}
         onCreateProject={projectState.openCreate}
-        onOpenAgents={() => { if (!integrationBusy) setAISettings(true); }}
+        onOpenAgents={openAISettings}
         footer={
           <VersionSlot
             version={appVersion}
@@ -760,7 +766,7 @@ function Workspace({
             onThemeChange={workspace.setTheme}
             onAction={(action) => {
               if (action === "ai") {
-                if (!integrationBusy) setAISettings(true);
+                openAISettings();
               } else if (action === "signout") {
                 void authClient
                   .signOut()

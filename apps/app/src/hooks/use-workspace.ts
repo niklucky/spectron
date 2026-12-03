@@ -288,13 +288,19 @@ export function useWorkspace(projects: Project[], userId: string) {
    * from; it rides in the URL so Back and Forward restore the draft with its
    * column.
    */
+  const routeTo = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = ""): Route => {
+    const section: ProjectSection = over && !isFlow ? over : "issues";
+    return { view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId: section === "board" && id === "new" ? stateId : "" };
+  };
+  /** Already there: nothing to leave, so nothing to ask a form about. */
+  const here = (to: Route) =>
+    to.view === route.view && to.isFlow === route.isFlow && to.project === route.project && to.section === route.section && to.id === route.id && to.stateId === route.stateId;
   const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
     // An issue form with unsaved changes asks about them first.
     if (!canLeave()) return false;
-    const section: ProjectSection = over && !isFlow ? over : "issues";
-    if (section !== "board" || id !== "new") stateId = "";
-    history.pushState(null, "", isPeekSection(section) ? peekHash(project, section, id, stateId) : taskHash(project, id, isFlow));
-    setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId });
+    const to = routeTo(project, id, isFlow, over, stateId);
+    history.pushState(null, "", isPeekSection(to.section) ? peekHash(project, to.section, id, to.stateId) : taskHash(project, id, isFlow));
+    setRoute(to);
     return true;
   };
   /**
@@ -477,10 +483,14 @@ export function useWorkspace(projects: Project[], userId: string) {
     task,
     creatingIssue: route.id === "new",
     /** `stateId` starts the issue in that state; it is ignored unless it is a string (click handlers pass events). */
-    startNewIssue: (stateId?: unknown) =>
+    startNewIssue: (stateId?: unknown) => {
+      const column = typeof stateId === "string" ? stateId : "";
+      // Asked for again while it is open: the draft stays as it is.
+      if (here(routeTo(route.project, "new", route.isFlow, peekSection, column))) return setMobileChat(true);
       leaving(() => {
-        if (navigate(route.project, "new", route.isFlow, peekSection, typeof stateId === "string" ? stateId : "")) setMobileChat(true);
-      }),
+        if (navigate(route.project, "new", route.isFlow, peekSection, column)) setMobileChat(true);
+      });
+    },
     newIssueStateId,
     /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
     newIssueDraftKey: route.id === "new" ? route.stateId : "",
@@ -524,16 +534,23 @@ export function useWorkspace(projects: Project[], userId: string) {
     createIssue,
     /** A one-line issue, from the quick dialog. */
     createTask: (title: string, projectId: string) => createIssue(projectId, firstMessageFields(title)),
-    selectTask: (id: string, project: string) =>
+    selectTask: (id: string, project: string) => {
+      // The issue that is already open, with a form over it or not, stays as it is.
+      if (here(routeTo(project, id, route.isFlow, over(project)))) return setMobileChat(true);
       leaving(() => {
         if (navigate(project, id, route.isFlow, over(project))) setMobileChat(true);
-      }),
-    selectFlow: () =>
-      leaving(() => {
-        if (!navigate(route.project, task?.id ?? "", true)) return;
+      });
+    },
+    selectFlow: () => {
+      const stay = here(routeTo(route.project, task?.id ?? "", true));
+      const show = () => {
+        if (!stay && !navigate(route.project, task?.id ?? "", true)) return;
         setQuery("");
         setMobileChat(false);
-      }),
+      };
+      if (stay) show();
+      else leaving(show);
+    },
     selectProject: (id: string, section: ProjectSection = defaultProjectSection) =>
       leaving(() => {
         if (!navigateSection(id, section)) return;

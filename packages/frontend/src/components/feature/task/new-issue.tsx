@@ -181,7 +181,7 @@ export function NewIssue({
 
   const fromColumn = !!stateId && destination.id === project;
   const form = (
-    <FileDrop onFiles={files.add}>
+    <FileDrop disabled={creating} onFiles={files.add}>
       {(pickFiles) => (
         <IssueForm
           projectId={destination.id}
@@ -197,6 +197,7 @@ export function NewIssue({
                   label="Project"
                   value={destination.id}
                   options={projects.map((p) => ({ id: p.id, name: p.name, mark: <ProjectMark project={p} size="xs" /> }))}
+                  disabled={creating}
                   onChange={(id) => id && setProjectId(id)}
                   className="-ml-1.5 flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:bg-surface-2 aria-expanded:bg-surface-2"
                 >
@@ -215,7 +216,7 @@ export function NewIssue({
             </>
           }
           headerEnd={switcher}
-          footerStart={<IconButton icon="paperclip" label="Add attachments" className="text-ink-3" onClick={pickFiles} />}
+          footerStart={<IconButton icon="paperclip" label="Add attachments" className="text-ink-3" disabled={creating} onClick={pickFiles} />}
           pending={
             files.files.length
               ? files.files.map((file, index) => (
@@ -225,6 +226,7 @@ export function NewIssue({
                     size={file.size}
                     contentType={file.type || "application/octet-stream"}
                     src={files.previews.get(file)}
+                    busy={creating}
                     onRemove={() => files.remove(file)}
                   />
                 ))
@@ -261,18 +263,18 @@ export function NewIssue({
   );
 }
 
-/** Takes files dropped anywhere on the form, and opens the file dialog for its paperclip. */
-function FileDrop({ onFiles, children }: { onFiles: (files: File[]) => void; children: (pick: () => void) => React.ReactNode }) {
+/** Takes files dropped anywhere on the form, and opens the file dialog for its paperclip. Disabled, it takes none: the files are being sent. */
+function FileDrop({ disabled, onFiles, children }: { disabled: boolean; onFiles: (files: File[]) => void; children: (pick: () => void) => React.ReactNode }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   return (
     <div
-      className={`relative flex min-h-0 min-w-0 flex-1 ${dragging ? "outline-2 -outline-offset-4 outline-dashed outline-accent" : ""}`}
+      className={`relative flex min-h-0 min-w-0 flex-1 ${dragging && !disabled ? "outline-2 -outline-offset-4 outline-dashed outline-accent" : ""}`}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-        setDragging(true);
+        event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+        if (!disabled) setDragging(true);
       }}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
@@ -281,10 +283,10 @@ function FileDrop({ onFiles, children }: { onFiles: (files: File[]) => void; chi
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(false);
-        onFiles(Array.from(event.dataTransfer.files));
+        if (!disabled) onFiles(Array.from(event.dataTransfer.files));
       }}
     >
-      <input ref={input} type="file" multiple hidden onChange={(event) => { onFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+      <input ref={input} type="file" multiple hidden onChange={(event) => { if (!disabled) onFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
       {children(() => input.current?.click())}
     </div>
   );

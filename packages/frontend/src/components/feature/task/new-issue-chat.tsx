@@ -88,18 +88,19 @@ export function NewIssueChat({
   };
   const projectMark = destination;
   // The message box grows with the text for as long as the column has room; only then does it scroll.
+  const scroller = useRef<HTMLDivElement>(null);
   const hero = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = editor.current;
-    const column = el?.closest("section");
+    const column = scroller.current;
     if (!el || !column) return;
     const fit = () => {
       el.style.height = "auto";
       const least = el.offsetHeight;
-      // Everything in the column but the text, and the header strip mirrored below so the block stays centered clear of it.
+      // Everything in the column but the text, and the space kept under it to mirror the header strip.
       const rest = (box.current?.getBoundingClientRect().bottom ?? 0) - (hero.current?.getBoundingClientRect().top ?? 0) - least;
-      const room = column.clientHeight - 112 - rest;
+      const room = column.clientHeight - 56 - rest;
       el.style.height = `${Math.max(least, Math.min(el.scrollHeight, room))}px`;
       el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? "auto" : "hidden";
     };
@@ -109,8 +110,8 @@ export function NewIssueChat({
     return () => observer.disconnect();
   }, [draft, preview, files.length, voice.listening, voice.interim, voice.error, progress, error]);
   return (
-    <section className="chat-column relative flex min-w-0 flex-col items-center justify-center bg-surface px-8 py-8" aria-label="New issue chat">
-      <div data-peek-drag className="absolute inset-x-0 top-0 flex min-h-14 items-center gap-2 py-2.5 pr-3.5 pl-5">
+    <section className="chat-column flex min-w-0 flex-col bg-surface" aria-label="New issue chat">
+      <div data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5">
         {onClose ? (
           <PeekControls onClose={onClose} />
         ) : (
@@ -121,6 +122,9 @@ export function NewIssueChat({
         <span className="flex-1" />
         {switcher}
       </div>
+      {/* Centered while it fits (the space under it mirrors the header); a window too short for it scrolls instead of cutting it off. */}
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-14">
+      <div className="my-auto flex w-full flex-col items-center">
       <div ref={hero} className="mb-7 flex flex-col items-center text-center">
         <ProjectMark project={projectMark} size="lg" className="mb-4" />
         <h1 className="text-2xl font-semibold tracking-[-0.02em]">What are we working on?</h1>
@@ -224,6 +228,8 @@ export function NewIssueChat({
           {(error || voice.error) && <p role="alert" className="px-3.5 pb-1 text-sm text-bad">{error || voice.error}</p>}
         </ComposerShell>
         <p className="mt-3 text-center text-xs text-ink-3">Formatting and details are saved in the description.</p>
+      </div>
+      </div>
       </div>
     </section>
   );

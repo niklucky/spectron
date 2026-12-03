@@ -110,7 +110,8 @@ function OptionList({ label, value, options, clearLabel, searchPlaceholder, onPi
   useEffect(() => {
     if (current >= 0) document.getElementById(`${id}-${current}`)?.scrollIntoView({ block: "nearest" });
   }, [id, current]);
-  const searchable = options.length >= searchFrom;
+  // A short list shows the box once something is typed, so a filter is never applied out of sight.
+  const searchable = options.length >= searchFrom || query.length > 0;
   const step = (from: number, by: 1 | -1) => {
     for (let moved = 1; moved <= rows.length; moved++) {
       const next = (from + by * moved + rows.length * moved) % rows.length;

@@ -52,10 +52,13 @@ export function useLeaveGuard(dirty: boolean, onBlocked: () => void) {
       const retry = stopped.current;
       stopped.current = undefined;
       released.current = true;
-      if (!retry) return leave();
-      retry();
-      // Whatever was stopped may be stopped again by something else; this form then still guards its text.
-      released.current = false;
+      try {
+        if (retry) retry();
+        else leave();
+      } finally {
+        // A form that is still there afterwards (the step was stopped by something else, or led nowhere) guards its text again.
+        released.current = false;
+      }
     },
   };
 }

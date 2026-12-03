@@ -49,6 +49,10 @@ test("the floating window starts centered and never larger than the screen", () 
   assert.deepEqual(defaultModalRect(screen), { x: 260, y: 56, width: 920, height: 760 });
   const small = defaultModalRect({ width: 800, height: 500 });
   assert.deepEqual(small, { x: 16, y: 16, width: 768, height: 468 });
+  // A phone: narrower than the smallest window plus its margins. The window takes the width and stays on screen.
+  assert.deepEqual(defaultModalRect({ width: 390, height: 800 }), { x: 0, y: 16, width: 390, height: 760 });
+  assert.deepEqual(defaultModalRect({ width: 460, height: 380 }), { x: 10, y: 16, width: 440, height: 360 });
+  assert.deepEqual(defaultModalRect({ width: 320, height: 300 }), { x: 0, y: 0, width: 320, height: 300 });
 });
 
 test("a floating window is fitted to the screen with its header in reach", () => {

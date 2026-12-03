@@ -154,6 +154,8 @@ export function IssuePanel({
   // The issue as it was when the form opened: a save names that version, so a change made meanwhile is not overwritten.
   const editBaseline = useRef(issue);
   const startEdit = () => {
+    // Asked again while the form is open (it can float over the conversation): the form keeps the version it started from.
+    if (editing) return;
     editBaseline.current = issue;
     setEditing(true);
   };
@@ -509,7 +511,7 @@ export function IssuePanel({
         />
       </div>
       {drawer && (
-        <div className="relative flex max-w-full shrink-0 @max-[720px]/issue:absolute @max-[720px]/issue:inset-y-0 @max-[720px]/issue:right-0 @max-[720px]/issue:z-20 @max-[720px]/issue:shadow-pop" style={{ width: drawerWidth }}>
+        <div className="relative flex max-w-full shrink-0 @min-[720px]/issue:max-w-[calc(100%-360px)] @max-[720px]/issue:absolute @max-[720px]/issue:inset-y-0 @max-[720px]/issue:right-0 @max-[720px]/issue:z-20 @max-[720px]/issue:shadow-pop" style={{ width: drawerWidth }}>
         <ResizeHandle
           label="Resize issue details"
           width={drawerWidth}
