@@ -423,3 +423,17 @@ test("moving an issue within the same Sentry status retries a change that gave u
   assert.equal(link.pendingStatus, null);
   assert.equal(link.remoteStatus, "unresolved");
 });
+
+test("an integration that takes over a Sentry project takes over its quiet issues", async (t) => {
+  const f = await fixture(t);
+  const a = await connect(f, ["web"]);
+  await f.sentry.webhook(a.id, ...delivery("created", sentryIssue("1400")));
+  await f.sentry.disconnect(f.owner, f.projectId, a.id);
+  await f.sentry.save(f.owner, { ...settings(f, { projects: ["api"] }), id: a.id });
+  const b = await connect(f, ["web"]);
+  assert.equal((await linked(f, "1400"))!.link.integrationId, b.id);
+  const { issue } = (await linked(f, "1400"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.sentry.tick();
+  assert.equal((await linked(f, "1400"))!.link.remoteStatus, "resolved");
+});

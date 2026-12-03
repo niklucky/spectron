@@ -24,6 +24,7 @@ CREATE TABLE "sentry_issues" (
 	"integration_id" text NOT NULL,
 	"sentry_issue_id" text NOT NULL,
 	"short_id" text,
+	"sentry_project" text,
 	"issue_id" text NOT NULL,
 	"remote_status" text NOT NULL,
 	"pending_status" text,

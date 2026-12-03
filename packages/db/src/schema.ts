@@ -1366,6 +1366,8 @@ export const sentryIssue = pgTable("sentry_issues", {
   integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "restrict" }),
   sentryIssueId: text("sentry_issue_id").notNull(),
   shortId: text("short_id"),
+  /** The Sentry project's slug: which integration's filter the link belongs to. */
+  sentryProject: text("sentry_project"),
   issueId: text("issue_id").notNull().unique().references(() => issue.id, { onDelete: "restrict" }),
   remoteStatus: text("remote_status").$type<import("@spectron/shared").SentryStatus>().notNull(),
   pendingStatus: text("pending_status").$type<import("@spectron/shared").SentryStatus>(),
