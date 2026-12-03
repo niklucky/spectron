@@ -22,10 +22,11 @@ export function canLeave(retry?: () => void): boolean {
 
 /**
  * While `dirty`, navigation asks before leaving and `onBlocked` runs so the
- * form can show its question. `release()` lets the next navigation through:
- * call it before leaving on purpose (after a save). `discard(leave)` is the
- * "Discard" answer: it finishes the navigation that was stopped, or runs
- * `leave` when the form asked on its own. `keep()` is "Keep editing".
+ * form can show its question (or nothing, while it is saving and simply must
+ * not be left). `discard(leave)` is the "Discard" answer: it finishes the
+ * navigation that was stopped, or runs `leave` when the form asked on its
+ * own. `keep()` is "Keep editing". After a save the form is taken away by
+ * whoever saved it, without asking here.
  */
 export function useLeaveGuard(dirty: boolean, onBlocked: () => void) {
   const released = useRef(false);
@@ -44,9 +45,6 @@ export function useLeaveGuard(dirty: boolean, onBlocked: () => void) {
     return () => void guards.delete(guard);
   }, [dirty]);
   return {
-    release: () => { released.current = true; },
-    /** Guards again, after a save that was let through failed. */
-    hold: () => { released.current = false; },
     keep: () => { stopped.current = undefined; },
     discard: (leave: () => void) => {
       const retry = stopped.current;

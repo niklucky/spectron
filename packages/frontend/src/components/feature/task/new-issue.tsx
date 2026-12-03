@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { firstMessageFields, type IssueSettings, type IssueSummary, type ProjectMemberSummary } from "@spectron/shared";
-import { IconButton } from "../../ui/button";
+import { useLeaveGuard } from "../../../lib/leave-guard";
+import { Button, IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { OptionPicker } from "../../ui/picker";
 import { Segmented } from "../../ui/segmented";
 import { ProjectMark } from "../project";
 import { useDraftFiles } from "./draft-files";
-import { IssueForm, type IssueFormDraft, type NewIssueFields } from "./issue-form";
+import { IssueForm, draftHasFields, draftSetFields, type IssueFormDraft, type NewIssueFields } from "./issue-form";
 import { AttachmentPreview, type IssueFileActions } from "./issue-files";
 import { NewIssueChat } from "./new-issue-chat";
 import type { Project } from "./types";
@@ -91,6 +92,13 @@ export function NewIssue({
   // One create at a time, whichever view started it; the views can't be switched meanwhile.
   const [creating, setCreating] = useState(false);
   const lock = useRef(false);
+  // The Chat view shows the text and the files, not what else the form set. Leaving it with such fields
+  // would lose them unseen, so it asks; a draft of text alone closes as it always has.
+  const held = formDraft.current;
+  const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft);
+  const [confirming, setConfirming] = useState(false);
+  // While an issue is being created the view is held without a question: if it fails, the draft must still be here.
+  const guard = useLeaveGuard(creating || carried, () => { if (!creating) setConfirming(true); });
   const once = async (run: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
@@ -115,6 +123,9 @@ export function NewIssue({
 
   const setView = (next: View) => {
     if (next === view || creating) return;
+    setConfirming(false);
+    guard.keep();
+    // Read now, not at render: the form reports its draft after this component last rendered.
     const last = formDraft.current;
     if (next === "chat") {
       if (last) {
@@ -167,13 +178,25 @@ export function NewIssue({
         files={files}
         stateName={stateName}
         switcher={switcher}
+        note={
+          confirming ? (
+            <span role="alert" className="flex items-center justify-center gap-1.5 text-sm text-ink-2">
+              <span className="mr-1.5">Discard this draft? It has fields set in the form.</span>
+              <Button variant="ghost" autoFocus onClick={() => { guard.keep(); setConfirming(false); }}>Keep editing</Button>
+              <Button variant="danger" onClick={() => { setConfirming(false); guard.discard(onCancel); }}>Discard</Button>
+            </span>
+          ) : carried ? "The fields you set in the form are kept." : undefined
+        }
         onBack={onBack}
         onClose={onClose}
         onCreate={(text, onProgress) =>
           once(async () => {
+            // What the form set for this project goes with the message. Read first: it may ask for a correction.
+            const kept = formDraft.current;
+            const fields = kept && kept.projectId === destination.id ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : {};
             const ids = await files.upload(destination.id, onProgress);
             onProgress("Creating issue…");
-            await onCreate(destination.id, firstMessageFields(text), ids);
+            await onCreate(destination.id, { ...fields, ...firstMessageFields(text) }, ids);
           })
         }
       />

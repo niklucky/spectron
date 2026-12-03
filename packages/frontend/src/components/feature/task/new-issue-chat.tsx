@@ -28,6 +28,7 @@ export function NewIssueChat({
   onClose,
   stateName,
   switcher,
+  note,
 }: {
   /** Shown over another view (the board): adds the window's controls at every width. */
   onClose?: (() => void) | undefined;
@@ -46,6 +47,8 @@ export function NewIssueChat({
   onBack: () => void;
   /** The control that switches to the form, shown in the top right corner. */
   switcher?: ReactNode;
+  /** Replaces the line under the message box: a question about the draft, say. */
+  note?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -227,7 +230,7 @@ export function NewIssueChat({
           {progress && <p className="px-3.5 pb-1 text-sm text-ink-3" role="status">{progress}</p>}
           {(error || voice.error) && <p role="alert" className="px-3.5 pb-1 text-sm text-bad">{error || voice.error}</p>}
         </ComposerShell>
-        <p className="mt-3 text-center text-xs text-ink-3">Formatting and details are saved in the description.</p>
+        <div className="mt-3 text-center text-xs text-ink-3">{note ?? "Formatting and details are saved in the description."}</div>
       </div>
       </div>
       </div>

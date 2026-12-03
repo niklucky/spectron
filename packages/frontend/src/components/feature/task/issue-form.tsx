@@ -43,6 +43,60 @@ export type IssueFormDraft = {
   jsonDrafts: Record<string, string>;
 };
 
+/** Whether the draft holds anything besides its text and its board column: a priority, an assignee, dates… */
+export function draftHasFields(draft: IssueFormDraft) {
+  const fields: FormFields = { ...emptyFields, ...draft.fields, title: "", description: "", stateId: "" };
+  return !sameFields(fields, emptyFields) || !!draft.estimate.trim() || Object.keys(draft.jsonDrafts).length > 0;
+}
+
+const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
+
+/** The draft with what was typed as text (the estimate, JSON fields) read into values. Throws with what to correct. */
+function typedFields(draft: { fields: FormFields; estimate: string; jsonDrafts: Record<string, string> }, initial: FormFields, settings: IssueSettings): FormFields {
+  const fieldValues = { ...draft.fields.fieldValues };
+  for (const [id, text] of Object.entries(draft.jsonDrafts)) {
+    try {
+      fieldValues[id] = text.trim()
+        ? JSON.parse(text, (_, value) => {
+            if (typeof value === "number" && !Number.isFinite(value)) throw new Error();
+            return value;
+          })
+        : null;
+    } catch {
+      throw new Error(`Enter valid JSON for ${settings.fields?.find((f) => f.id === id)?.name ?? "the field"}.`);
+    }
+  }
+  // An estimate left as it was keeps its seconds; the field itself works in minutes.
+  const estimateTime =
+    draft.estimate === estimateText(initial.estimateTime) ? (initial.estimateTime ?? null) : draft.estimate.trim() ? parseHumanWorklogDuration(draft.estimate) : null;
+  return { ...draft.fields, title: draft.fields.title.trim(), fieldValues, estimateTime };
+}
+
+/** A new issue's fields as they are sent: only what was set. */
+function setFieldsOf(next: FormFields): NewIssueFields {
+  const created: NewIssueFields = { title: next.title, description: next.description };
+  if (next.stateId) created.stateId = next.stateId;
+  if (next.issueTypeId !== undefined) created.issueTypeId = next.issueTypeId;
+  if (next.priorityId) created.priorityId = next.priorityId;
+  if (next.assigneeId) created.assigneeId = next.assigneeId;
+  if (next.parentId) created.parentId = next.parentId;
+  if (next.tagIds?.length) created.tagIds = next.tagIds;
+  if (next.estimateTime != null) created.estimateTime = next.estimateTime;
+  if (next.startAt) created.startAt = next.startAt;
+  if (next.finishAt) created.finishAt = next.finishAt;
+  if (next.fieldValues && Object.keys(next.fieldValues).length) created.fieldValues = next.fieldValues;
+  return created;
+}
+
+/**
+ * What a draft sets besides its text, ready to send with a new issue whose
+ * text was written elsewhere (the Chat view). Throws with what to correct.
+ */
+export function draftSetFields(draft: IssueFormDraft, settings: IssueSettings): Partial<IssueFields> {
+  const { title: _title, description: _description, ...rest } = setFieldsOf(typedFields({ ...draft, fields: { ...emptyFields, ...draft.fields } }, emptyFields, settings));
+  return rest;
+}
+
 /** Whether two field values are the same; a default type (`undefined`) is not "no type" (`null`). */
 const sameValue = (a: unknown, b: unknown) =>
   a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
@@ -173,7 +227,10 @@ export function IssueForm({
   busyLabel: string;
   /** Called with the new issue as it is written, for whoever shares the draft with another view. */
   onDraft?: ((draft: IssueFormDraft) => void) | undefined;
-  /** Creating: the fields that were set. Editing: only the fields that changed. Rejects with the reason it failed. */
+  /**
+   * Creating: the fields that were set. Editing: only the fields that changed. Rejects with the reason it failed.
+   * The form can't be left while this runs, so whoever resolves it takes the form away themselves (not through `canLeave`).
+   */
   onSubmit: (fields: NewIssueFields | Partial<IssueFields>) => Promise<void>;
   /** Leaves the form without saving; the form has already asked about unsaved changes. */
   onCancel: () => void;
@@ -187,9 +244,10 @@ export function IssueForm({
   // What the form holds when nothing has been written: the issue as saved, or an empty one.
   const [initial, setInitial] = useState<FormFields>(() => (issue ? fieldsOf(issue) : { ...emptyFields, ...seed }));
   const [fields, setFields] = useState<FormFields>(() => (issue ? initial : { ...initial, ...draft?.fields }));
-  const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields({ ...fields, [key]: value });
+  // Merged into the fields as they are then, not as they were when the caller was rendered: a tag
+  // created over the network must not bring back the title that was typed over meanwhile.
+  const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields((current) => ({ ...current, [key]: value }));
 
-  const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
   const [estimate, setEstimate] = useState(() => (issue ? undefined : draft?.estimate) ?? estimateText(initial.estimateTime));
   const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>(() => (issue ? undefined : draft?.jsonDrafts) ?? {});
   // Another project has other states, people and fields: only the text carries over.
@@ -224,7 +282,8 @@ export function IssueForm({
   // A new issue with only files attached is still something to lose.
   const dirty = !sameFields(fields, initial) || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0 || (!editing && hasAttachments);
   useUnsavedChanges(dirty);
-  const guard = useLeaveGuard(dirty, () => setConfirming(true));
+  // A submit in flight holds the form too, without a question: if it fails, the text and the reason must still be here.
+  const guard = useLeaveGuard(dirty || busy, () => { if (!busy) setConfirming(true); });
   const cancel = () => {
     // A save in flight is neither cancelled nor walked away from: it ends first.
     if (busy) return;
@@ -258,33 +317,18 @@ export function IssueForm({
   const setDates = (startAt: string | null, finishAt: string | null) => {
     // Same day, but the due time is earlier than the start time: the due date gives way.
     if (startAt && finishAt && dayOf(startAt) === dayOf(finishAt) && finishAt < startAt) finishAt = startAt;
-    setFields({ ...fields, startAt, finishAt });
+    setFields((current) => ({ ...current, startAt, finishAt }));
   };
-  const setFieldValue = (id: string, value: JsonValue) => set("fieldValues", { ...fields.fieldValues, [id]: value });
+  const setFieldValue = (id: string, value: JsonValue) => setFields((current) => ({ ...current, fieldValues: { ...current.fieldValues, [id]: value } }));
 
   const submit = async () => {
     if (busy || !titled || datesWrong) return;
     setBusy(true);
     setError("");
     setConfirming(false);
-    guard.release();
+    guard.keep();
     try {
-      const fieldValues = { ...fields.fieldValues };
-      for (const [id, draft] of Object.entries(jsonDrafts)) {
-        try {
-          fieldValues[id] = draft.trim()
-            ? JSON.parse(draft, (_, value) => {
-                if (typeof value === "number" && !Number.isFinite(value)) throw new Error();
-                return value;
-              })
-            : null;
-        } catch {
-          throw new Error(`Enter valid JSON for ${settings.fields?.find((f) => f.id === id)?.name ?? "the field"}.`);
-        }
-      }
-      // An estimate left as it was keeps its seconds; the field itself works in minutes.
-      const estimateTime = estimate === estimateText(initial.estimateTime) ? (initial.estimateTime ?? null) : estimate.trim() ? parseHumanWorklogDuration(estimate) : null;
-      const next: FormFields = { ...fields, title: fields.title.trim(), fieldValues, estimateTime };
+      const next = typedFields({ fields, estimate, jsonDrafts }, initial, settings);
       if (editing) {
         const changed: Partial<IssueFields> = {};
         for (const key of Object.keys(next) as (keyof FormFields)[])
@@ -294,22 +338,8 @@ export function IssueForm({
           setBusy(false);
           onCancel();
         }
-      } else {
-        const created: NewIssueFields = { title: next.title, description: next.description };
-        if (next.stateId) created.stateId = next.stateId;
-        if (next.issueTypeId !== undefined) created.issueTypeId = next.issueTypeId;
-        if (next.priorityId) created.priorityId = next.priorityId;
-        if (next.assigneeId) created.assigneeId = next.assigneeId;
-        if (next.parentId) created.parentId = next.parentId;
-        if (next.tagIds?.length) created.tagIds = next.tagIds;
-        if (next.estimateTime != null) created.estimateTime = next.estimateTime;
-        if (next.startAt) created.startAt = next.startAt;
-        if (next.finishAt) created.finishAt = next.finishAt;
-        if (Object.keys(fieldValues).length) created.fieldValues = fieldValues;
-        await onSubmit(created);
-      }
+      } else await onSubmit(setFieldsOf(next));
     } catch (cause) {
-      guard.hold();
       setError(cause instanceof Error ? cause.message : editing ? "Could not save issue." : "Could not create issue. Try again.");
       setBusy(false);
     }

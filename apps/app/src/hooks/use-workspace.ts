@@ -50,6 +50,18 @@ type Route = {
 type PeekSection = "board" | "gantt";
 const isPeekSection = (section: ProjectSection): section is PeekSection => section === "board" || section === "gantt";
 
+/**
+ * The app numbers the history entries it makes, in order. When Back or Forward
+ * lands on one, the difference says how far the browser moved, so the move can
+ * be undone exactly (a form with unsaved changes objected) or repeated (the
+ * person chose to discard them). An entry without a number was made by the
+ * browser: a typed address, a plain link.
+ */
+const entryStamp = (state: unknown): number | null => {
+  const stamp = state && typeof state === "object" ? (state as { spectron?: unknown }).spectron : null;
+  return typeof stamp === "number" ? stamp : null;
+};
+
 function readRoute(projects: Project[]): Route {
   const parts = window.location.hash.slice(1).split("/");
   const project =
@@ -94,6 +106,19 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => media.removeEventListener("change", update);
   }, []);
   const [route, setRoute] = useState(() => readRoute(projects));
+  // The number of the history entry the app is on; the entry it starts on gets one if it has none.
+  const position = useRef(-1);
+  if (position.current < 0) {
+    const stamp = entryStamp(history.state);
+    if (stamp === null) history.replaceState({ spectron: 0 }, "");
+    position.current = stamp ?? 0;
+  }
+  /** A move through history the app itself asked for: back to a form that objected, or the same move again after "Discard". */
+  const stepping = useRef<"back" | "again" | null>(null);
+  const push = (url: string) => {
+    position.current += 1;
+    history.pushState({ spectron: position.current }, "", url);
+  };
   const [mobileChat, setMobileChat] = useState(() => !!route.id);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
   const [settings, setSettings] = useState<Record<string, IssueSettings>>({});
@@ -263,15 +288,35 @@ export function useWorkspace(projects: Project[], userId: string) {
         setQuery("");
         setMobileChat(!!next.id);
       };
-      // Back, Forward or a typed address would leave a form with unsaved changes. The address goes back to
-      // where the form is while it asks; "Discard" there goes to the address that was asked for.
-      const asked = event.newURL;
-      const discard = () => {
-        history.pushState(null, "", asked);
-        apply();
+      const stamp = entryStamp(history.state);
+      const step = stepping.current;
+      stepping.current = null;
+      // Our own step back to the form that objected: nothing changed for the app.
+      if (step === "back" && stamp === position.current) return;
+      // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
+      // moved, so it is moved back to where the form is while the form asks; "Discard" repeats the move.
+      if (stamp === null) {
+        // An entry the app didn't make: a typed address or a plain link, so a new one right after the form's.
+        const asked = event.newURL;
+        if (step === "again" || canLeave(() => { push(asked); apply(); })) {
+          position.current += 1;
+          history.replaceState({ spectron: position.current }, "");
+          apply();
+        } else push(event.oldURL);
+        return;
+      }
+      const delta = stamp - position.current;
+      const again = () => {
+        stepping.current = "again";
+        history.go(delta);
       };
-      if (canLeave(discard)) apply();
-      else history.pushState(null, "", event.oldURL);
+      if (step === "again" || !delta || canLeave(again)) {
+        position.current = stamp;
+        apply();
+      } else {
+        stepping.current = "back";
+        history.go(-delta);
+      }
     };
     setRoute(readRoute(projects));
     window.addEventListener("hashchange", onHashChange);
@@ -288,6 +333,11 @@ export function useWorkspace(projects: Project[], userId: string) {
    * from; it rides in the URL so Back and Forward restore the draft with its
    * column.
    */
+  /** Makes the route current with its own history entry, asking nobody. */
+  const enter = (to: Route) => {
+    push(isPeekSection(to.section) ? peekHash(to.project, to.section, to.id, to.stateId) : taskHash(to.project, to.id, to.isFlow));
+    setRoute(to);
+  };
   const routeTo = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = ""): Route => {
     const section: ProjectSection = over && !isFlow ? over : "issues";
     return { view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId: section === "board" && id === "new" ? stateId : "" };
@@ -298,9 +348,7 @@ export function useWorkspace(projects: Project[], userId: string) {
   const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
     // An issue form with unsaved changes asks about them first.
     if (!canLeave()) return false;
-    const to = routeTo(project, id, isFlow, over, stateId);
-    history.pushState(null, "", isPeekSection(to.section) ? peekHash(project, to.section, id, to.stateId) : taskHash(project, id, isFlow));
-    setRoute(to);
+    enter(routeTo(project, id, isFlow, over, stateId));
     return true;
   };
   /**
@@ -314,7 +362,7 @@ export function useWorkspace(projects: Project[], userId: string) {
   const over = (project: string) => (project === route.project ? peekSection : null);
   const navigateSection = (project: string, section: ProjectSection) => {
     if (!canLeave()) return false;
-    history.pushState(null, "", sectionHash(project, section));
+    push(sectionHash(project, section));
     setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
     return true;
   };
@@ -424,7 +472,7 @@ export function useWorkspace(projects: Project[], userId: string) {
           current.project === row.projectId &&
           (current.id === row.id || current.id === row.key)
         ) {
-          history.replaceState(null, "", peekHash(current.project, current.section, ""));
+          history.replaceState(history.state, "", peekHash(current.project, current.section, ""));
           setRoute({ ...current, id: "" });
           setMobileChat(false);
         }
@@ -464,7 +512,8 @@ export function useWorkspace(projects: Project[], userId: string) {
       sessionStorage.setItem("issue-view", "chat");
     } catch {}
     await refresh();
-    navigate(projectId, row.id, route.isFlow, over(projectId));
+    // Not through the guard: the form that made this issue holds itself until it is taken away here.
+    enter(routeTo(projectId, row.id, route.isFlow, over(projectId)));
     setQuery("");
     setMobileChat(true);
     setModal(null);
@@ -565,7 +614,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       }),
     selectOverview: () =>
       leaving(() => {
-        history.pushState(null, "", "#overview");
+        push("#overview");
         setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
         setQuery("");
         setMobileChat(false);
