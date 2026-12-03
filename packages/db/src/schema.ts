@@ -1369,8 +1369,12 @@ export const sentryIssue = pgTable("sentry_issues", {
   issueId: text("issue_id").notNull().unique().references(() => issue.id, { onDelete: "restrict" }),
   remoteStatus: text("remote_status").$type<import("@spectron/shared").SentryStatus>().notNull(),
   pendingStatus: text("pending_status").$type<import("@spectron/shared").SentryStatus>(),
+  /** Bumped by every local change, so a send only clears the change it carried. */
+  generation: integer("generation").default(0).notNull(),
   attempts: integer("attempts").default(0).notNull(),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  /** A worker is sending this row until then; a newer local change doesn't shorten it. */
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
   error: text("error"),
   ...dates(),
 }, t => [

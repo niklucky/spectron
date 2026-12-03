@@ -15,6 +15,8 @@ export type SentryConnection = {
   webhookPath: string;
   lastDeliveryAt: string | null;
   linkedIssues: number;
+  /** Status changes waiting for, or retrying, their send to Sentry. */
+  pending: number;
   /** Status changes that could not be sent to Sentry after retrying. */
   failed: { key: string; title: string; error: string }[];
   createdAt: string;

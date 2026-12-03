@@ -1,5 +1,5 @@
 {
-  "id": "c33d5bf2-4b42-46a5-8907-4908aad5a9f5",
+  "id": "6ee5f3e7-1a2d-409d-a6e7-e0ae2bac4635",
   "prevId": "4bfb391e-5cfe-4904-9653-2849549cc520",
   "version": "7",
   "dialect": "postgresql",
@@ -8062,6 +8062,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "attempts": {
           "name": "attempts",
           "type": "integer",
@@ -8071,6 +8078,12 @@
         },
         "next_attempt_at": {
           "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "locked_until": {
+          "name": "locked_until",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

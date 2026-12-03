@@ -45,9 +45,13 @@ async function fixture(t: TestContext) {
   ]);
   const calls: Call[] = [];
   const replies: Array<number> = [];
+  /** Runs while a request is "in flight", before Sentry answers. */
+  const during: { hook: ((call: Call) => Promise<void>) | null } = { hook: null };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const target = String(input);
-    calls.push({ url: target, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
+    const call = { url: target, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
+    calls.push(call);
+    if (during.hook) { const hook = during.hook; during.hook = null; await hook(call); }
     if (target.includes("/projects/acme/")) return /\/projects\/acme\/(web|api)\/$/.test(target) ? Response.json({ slug: "web" }) : new Response("{}", { status: 404 });
     if (target.includes("/organizations/acme/issues/?")) return Response.json([]);
     const status = replies.shift() ?? 200;
@@ -55,7 +59,7 @@ async function fixture(t: TestContext) {
   }) as typeof fetch;
   const sentry = createSentryService(db, secret, fakeFetch);
   const issues = createIssueService(db);
-  return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies };
+  return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies, during };
 }
 
 function delivery(action: string, issue: Record<string, unknown>, key = clientSecret, requestId: string | null = randomUUID()) {
@@ -242,5 +246,75 @@ test("failed status updates retry, then show in settings", async (t) => {
   await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
   await f.sentry.tick();
   assert.equal((await linked(f, "400"))!.link.remoteStatus, "resolved");
+  assert.deepEqual((await one(f)).failed, []);
+});
+
+test("a change made while another is being sent still reaches Sentry", async (t) => {
+  const f = await fixture(t);
+  const id = (await connect(f)).id;
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("500")));
+  const { issue } = (await linked(f, "500"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  f.during.hook = async () => {
+    // While "resolved" is on its way: the user reopens, and Sentry reports its old status.
+    await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.open });
+    await f.sentry.webhook(id, ...delivery("unresolved", sentryIssue("500")));
+    assert.equal((await linked(f, "500"))!.link.pendingStatus, "unresolved");
+  };
+  await f.sentry.tick();
+  assert.deepEqual(f.calls.filter(c => c.method === "PUT").map(c => (c.body as { status: string }).status), ["resolved", "unresolved"]);
+  const after = (await linked(f, "500"))!;
+  assert.equal(after.link.pendingStatus, null);
+  assert.equal(after.link.remoteStatus, "unresolved");
+  assert.equal(after.link.lockedUntil, null);
+  assert.equal(after.issue.stateId, f.states.open);
+});
+
+test("webhooks follow the issue's status, and archiving a resolved issue cancels it", async (t) => {
+  const f = await fixture(t);
+  const id = (await connect(f)).id;
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("600")));
+  // A late retry of "resolved", rebuilt after the issue was reopened.
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("600", { status: "unresolved" })));
+  assert.equal((await linked(f, "600"))!.issue.stateId, f.states.open);
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("600", { status: "resolved" })));
+  assert.equal((await linked(f, "600"))!.issue.stateId, f.states.done);
+  await f.sentry.webhook(id, ...delivery("archived", sentryIssue("600", { status: "ignored" })));
+  assert.equal((await linked(f, "600"))!.issue.stateId, f.states.cancelled);
+});
+
+test("saving guards against stale credentials, moved organizations and overlaps", async (t) => {
+  const f = await fixture(t);
+  const web = await connect(f, ["web"]);
+  await f.sentry.webhook(web.id, ...delivery("created", sentryIssue("700")));
+  const ref = { ...settings(f, { projects: ["web"] }), id: web.id };
+  await assert.rejects(f.sentry.save(f.owner, { ...ref, organization: "other", token: "t", clientSecret }), /organization and region stay/);
+  // Another owner disconnects while this save waits for Sentry.
+  f.during.hook = () => f.sentry.disconnect(f.owner, f.projectId, web.id);
+  await assert.rejects(f.sentry.save(f.owner, ref), /changed this Sentry integration meanwhile/);
+  assert.equal((await one(f)).connected, false);
+  // Overlapping Sentry projects in the same organization are refused.
+  await assert.rejects(f.sentry.create(f.owner, settings(f)), /already receives web from acme/);
+  await assert.rejects(f.sentry.create(f.owner, settings(f, { projects: ["web", "api"] })), /already receives web/);
+  await f.sentry.create(f.owner, settings(f, { projects: ["api"] }));
+  await f.sentry.create(f.owner, settings(f, { organization: "other" }));
+});
+
+test("reconnecting retries changes that gave up, and pending ones are counted", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("800")));
+  const { issue } = (await linked(f, "800"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  assert.equal((await one(f)).pending, 1);
+  f.replies.push(401);
+  await f.sentry.tick();
+  assert.equal((await one(f)).failed.length, 1);
+  assert.equal((await one(f)).pending, 0);
+  await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "new", clientSecret });
+  await f.sentry.tick();
+  const after = (await linked(f, "800"))!.link;
+  assert.equal(after.remoteStatus, "resolved");
+  assert.equal(after.pendingStatus, null);
   assert.deepEqual((await one(f)).failed, []);
 });

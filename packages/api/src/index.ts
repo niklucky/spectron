@@ -1,4 +1,4 @@
-import { createGitWorkflow } from "@spectron/backend";
+import { createGitWorkflow, IssueInputError, ProjectAccessError } from "@spectron/backend";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getConnInfo } from "@hono/node-server/conninfo";
@@ -166,7 +166,13 @@ export function createAPI(
   });
   api.post("/api/integrations/sentry/:integrationId", async c => {
     try { await sentry.webhook(c.req.param("integrationId"), c.req.raw.headers, await c.req.text()); return c.json({ accepted: true }); }
-    catch { return c.json({ error: "Webhook rejected" }, 403); }
+    catch (error) {
+      // Sentry retries 5xx but not 4xx: only a request that will never succeed gets a 4xx.
+      if (error instanceof ProjectAccessError) return c.json({ error: "Webhook rejected" }, 403);
+      if (error instanceof IssueInputError) return c.json({ error: "Webhook rejected" }, 400);
+      console.error("Sentry webhook failed.");
+      return c.json({ error: "Try again later" }, 503);
+    }
   });
   api.get("/api/health", (c) => c.json({ status: "ok" }));
   api.get(`${profileAvatarPath}/:key`, async (c) => {

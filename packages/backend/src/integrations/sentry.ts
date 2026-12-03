@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import {
   ISSUE_TITLE_MAX_LENGTH,
@@ -26,6 +26,8 @@ export class SentryApiError extends Error {
 
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const MAX_ATTEMPTS = 8;
+/** How long a worker holds a row it is sending: well past the 15-second request timeout. */
+const LEASE_MS = 60_000;
 const WEBHOOK_MAX_BYTES = 1024 * 1024;
 
 /** sentry.io and its regional hosts only, so a project owner can't point the server elsewhere. */
@@ -41,6 +43,8 @@ export function sentryBaseUrl(value: string) {
 /** The webhook's Sentry issue, as far as Spectron reads it. Everything else is ignored. */
 type SentryIssuePayload = {
   id: string;
+  /** The issue's status when Sentry built the payload; rebuilt on every retry. */
+  status: SentryStatus | null;
   shortId: string | null;
   title: string;
   culprit: string | null;
@@ -62,8 +66,10 @@ function readIssue(value: unknown): SentryIssuePayload | null {
   if (!id || !/^\d+$/.test(id)) return null;
   const project = v.project && typeof v.project === "object" ? (v.project as Record<string, unknown>) : {};
   const metadata = v.metadata && typeof v.metadata === "object" ? (v.metadata as Record<string, unknown>) : {};
+  const status = str(v.status, 32);
   return {
     id,
+    status: status === "resolved" || status === "unresolved" || status === "ignored" ? status : null,
     shortId: str(v.shortId, 100),
     title: str(v.title, 4000) ?? "Sentry issue",
     culprit: str(v.culprit, 1000),
@@ -175,6 +181,17 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     if (projects.length > 100 || projects.some(p => !slug.test(p))) throw new IssueInputError("Enter up to 100 Sentry project slugs.");
     return { baseUrl, organization, projects };
   }
+  /** Each Sentry project comes in through one integration per Spectron project, so an issue is never imported twice. */
+  async function rejectOverlap(tx: Tx, projectId: string, organization: string, projects: string[], except?: string) {
+    const others = await tx.select().from(s.sentryIntegration)
+      .where(and(eq(s.sentryIntegration.projectId, projectId), eq(s.sentryIntegration.organization, organization)));
+    const clash = others.find(o => o.id !== except && (!o.sentryProjects.length || !projects.length || o.sentryProjects.some(p => projects.includes(p))));
+    if (!clash) return;
+    const shared = !clash.sentryProjects.length ? projects : !projects.length ? clash.sentryProjects : clash.sentryProjects.filter(p => projects.includes(p));
+    throw new IssueInputError(shared.length
+      ? `Another Sentry integration here already receives ${shared.join(", ")} from ${organization}. Each Sentry project can come in through one integration.`
+      : `Another Sentry integration here already receives every project from ${organization}. List Sentry projects so they don't overlap.`);
+  }
   async function summary(c: Integration): Promise<SentryConnection> {
     const [linked] = await db.select({ count: sql<number>`count(*)::int` }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, c.id));
     const failed = await db.select({ number: s.issue.number, title: s.issue.title, error: s.sentryIssue.error, key: s.project.key })
@@ -184,6 +201,8 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       .where(and(eq(s.sentryIssue.integrationId, c.id), isNotNull(s.sentryIssue.pendingStatus), isNull(s.sentryIssue.nextAttemptAt), isNotNull(s.sentryIssue.error)))
       .orderBy(asc(s.issue.number))
       .limit(20);
+    const [pending] = await db.select({ count: sql<number>`count(*)::int` }).from(s.sentryIssue)
+      .where(and(eq(s.sentryIssue.integrationId, c.id), isNotNull(s.sentryIssue.pendingStatus), isNotNull(s.sentryIssue.nextAttemptAt)));
     return {
       id: c.id,
       connected: !!c.encryptedToken,
@@ -193,6 +212,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       webhookPath: `/api/integrations/sentry/${c.id}`,
       lastDeliveryAt: c.lastDeliveryAt?.toISOString() ?? null,
       linkedIssues: linked?.count ?? 0,
+      pending: pending?.count ?? 0,
       failed: failed.map(row => ({ key: `${row.key}-${row.number}`, title: row.title, error: row.error! })),
       createdAt: c.createdAt.toISOString(),
     };
@@ -273,12 +293,18 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     await enqueueExport(tx, issue.projectId, issue.id, issue.id, "issue.update");
   }
 
+  const linkKey = (link: { integrationId: string; sentryIssueId: string }) =>
+    and(eq(s.sentryIssue.integrationId, link.integrationId), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId));
+
   /** Brings the Spectron issue in line with a status Sentry reports. */
   async function applyStatus(tx: Tx, c: Integration, link: typeof s.sentryIssue.$inferSelect, status: SentryStatus) {
-    const pendingStatus = link.pendingStatus === status ? null : link.pendingStatus;
+    // Sentry already has the queued change, unless an older one is still being sent:
+    // that send could land after this and change Sentry again.
+    const sending = !!link.lockedUntil && link.lockedUntil > new Date();
+    const pendingStatus = link.pendingStatus === status && !sending ? null : link.pendingStatus;
     await tx.update(s.sentryIssue)
       .set({ remoteStatus: status, pendingStatus, ...(pendingStatus ? {} : { nextAttemptAt: null, attempts: 0, error: null }), updatedAt: new Date() })
-      .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId)));
+      .where(linkKey(link));
     // A change made in Spectron is still on its way to Sentry: it wins.
     if (link.pendingStatus) return;
     const [issue] = await tx.select().from(s.issue).where(eq(s.issue.id, link.issueId));
@@ -293,58 +319,76 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       await comment(tx, c, issue, "This error is happening again in Sentry, so the issue was reopened.");
       return;
     }
-    if (status === "resolved" ? current?.trigger === "finished" : closed) return;
-    const state = await stateFor(tx, c.projectId, status === "resolved" ? ["finished"] : ["cancelled", "finished"]);
-    if (state) await moveIssue(tx, c, issue, state.id);
+    if (status === "resolved") {
+      if (current?.trigger === "finished") return;
+      const state = await stateFor(tx, c.projectId, ["finished"]);
+      if (state) await moveIssue(tx, c, issue, state.id);
+      return;
+    }
+    // Archived: the cancelled state, even from a finished one. Without one, finished will do.
+    if (current?.trigger === "cancelled") return;
+    const state = await stateFor(tx, c.projectId, ["cancelled", "finished"]);
+    if (state && state.id !== issue.stateId && !(state.trigger === "finished" && current?.trigger === "finished")) await moveIssue(tx, c, issue, state.id);
   }
 
+  /** Sends one claimed change. Only the change it carried (its generation) is cleared or failed. */
   async function push(c: Integration, link: typeof s.sentryIssue.$inferSelect) {
     const status = link.pendingStatus!;
+    const mine = and(linkKey(link), eq(s.sentryIssue.generation, link.generation));
     try {
       await request(c, open(c.encryptedToken!, c, "token"), `/organizations/${encodeURIComponent(c.organization)}/issues/${encodeURIComponent(link.sentryIssueId)}/`, { method: "PUT", body: JSON.stringify({ status }) });
-      await db.update(s.sentryIssue)
-        .set({ remoteStatus: status, pendingStatus: null, attempts: 0, error: null, nextAttemptAt: null, updatedAt: new Date() })
-        .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId), eq(s.sentryIssue.pendingStatus, status)));
+      await db.transaction(async tx => {
+        await tx.update(s.sentryIssue).set({ remoteStatus: status, lockedUntil: null, updatedAt: new Date() }).where(linkKey(link));
+        await tx.update(s.sentryIssue).set({ pendingStatus: null, attempts: 0, error: null, nextAttemptAt: null }).where(mine);
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Sending the status to Sentry failed.";
       const code = error instanceof SentryApiError ? error.status : 0;
       const attempts = link.attempts + 1;
       const retry = attempts < MAX_ATTEMPTS && (code === 0 || code === 429 || code >= 500);
-      await db.update(s.sentryIssue)
-        .set({
-          attempts,
-          error: message.slice(0, 500),
-          nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId), eq(s.sentryIssue.pendingStatus, status)));
+      await db.transaction(async tx => {
+        await tx.update(s.sentryIssue).set({ lockedUntil: null }).where(linkKey(link));
+        await tx.update(s.sentryIssue)
+          .set({
+            attempts,
+            error: message.slice(0, 500),
+            nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null,
+            updatedAt: new Date(),
+          })
+          .where(mine);
+      });
     }
   }
 
   let running = false;
   let stopped = false;
-  /** Sends Spectron's status changes to Sentry. */
+  /** Sends Spectron's status changes to Sentry, one claimed row at a time. */
   async function tick() {
     if (running || stopped) return;
     running = true;
     try {
-      // Claiming moves next_attempt_at past the request, so a second server process skips the row.
-      const claimed = await db.transaction(async tx => {
-        const rows = await tx.select({ link: s.sentryIssue, integration: s.sentryIntegration })
-          .from(s.sentryIssue)
-          .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
-          .where(and(isNotNull(s.sentryIssue.pendingStatus), lte(s.sentryIssue.nextAttemptAt, new Date()), isNotNull(s.sentryIntegration.encryptedToken)))
-          .orderBy(asc(s.sentryIssue.nextAttemptAt))
-          .limit(20)
-          .for("update", { of: s.sentryIssue, skipLocked: true });
-        for (const { link } of rows)
-          await tx.update(s.sentryIssue).set({ nextAttemptAt: new Date(Date.now() + 60_000) })
-            .where(and(eq(s.sentryIssue.integrationId, link.integrationId), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId)));
-        return rows;
-      });
-      for (const { link, integration } of claimed) {
-        if (stopped) break;
-        await push(integration, link);
+      for (let i = 0; i < 20 && !stopped; i++) {
+        // The lease outlasts the request timeout, so no other process sends this row meanwhile.
+        const claimed = await db.transaction(async tx => {
+          const now = new Date();
+          const [row] = await tx.select({ link: s.sentryIssue, integration: s.sentryIntegration })
+            .from(s.sentryIssue)
+            .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
+            .where(and(
+              isNotNull(s.sentryIssue.pendingStatus),
+              lte(s.sentryIssue.nextAttemptAt, now),
+              or(isNull(s.sentryIssue.lockedUntil), lte(s.sentryIssue.lockedUntil, now)),
+              isNotNull(s.sentryIntegration.encryptedToken),
+            ))
+            .orderBy(asc(s.sentryIssue.nextAttemptAt))
+            .limit(1)
+            .for("update", { of: s.sentryIssue, skipLocked: true });
+          if (!row) return null;
+          await tx.update(s.sentryIssue).set({ lockedUntil: new Date(now.getTime() + LEASE_MS) }).where(linkKey(row.link));
+          return row;
+        });
+        if (!claimed) break;
+        await push(claimed.integration, claimed.link);
       }
     } finally { running = false; }
   }
@@ -362,6 +406,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const { baseUrl, organization, projects } = settings(input);
       const row = await db.transaction(async tx => {
         await issueAccess(tx, actor, input.projectId, true, true);
+        await rejectOverlap(tx, input.projectId, organization, projects);
         const [row] = await tx.insert(s.sentryIntegration)
           .values({ projectId: input.projectId, actorId: actor, baseUrl, organization, sentryProjects: projects })
           .returning();
@@ -377,13 +422,26 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       await owner(actor, input.projectId, true);
       const { baseUrl, organization, projects } = settings(input);
       const current = await integrationFor(input.projectId, input.id);
+      /** Under the project lock: the integration is as read above, and the change is allowed. */
+      const check = async (tx: Tx) => {
+        await issueAccess(tx, actor, input.projectId, true, true);
+        const [fresh] = await tx.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, current.id)).for("update");
+        if (!fresh || fresh.encryptedToken !== current.encryptedToken || fresh.encryptedSecret !== current.encryptedSecret
+          || fresh.organization !== current.organization || fresh.baseUrl !== current.baseUrl || fresh.sentryProjects.join() !== current.sentryProjects.join())
+          throw new IssueInputError("Someone changed this Sentry integration meanwhile. Reload the page and try again.");
+        if (organization !== current.organization || baseUrl !== current.baseUrl) {
+          const [linked] = await tx.select({ id: s.sentryIssue.issueId }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, current.id)).limit(1);
+          if (linked) throw new IssueInputError("Issues came from this integration, so its organization and region stay. Add another integration for a different one.");
+        }
+        await rejectOverlap(tx, input.projectId, organization, projects, current.id);
+      };
       const newToken = input.token?.trim() ?? "";
       const newSecret = input.clientSecret?.trim() ?? "";
       if (!current.encryptedToken && !newToken && !newSecret) {
         await db.transaction(async tx => {
-          await issueAccess(tx, actor, input.projectId, true, true);
+          await check(tx);
           await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, updatedAt: new Date() })
-            .where(and(eq(s.sentryIntegration.id, current.id), isNull(s.sentryIntegration.encryptedToken)));
+            .where(eq(s.sentryIntegration.id, current.id));
         });
         return;
       }
@@ -391,28 +449,33 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const clientSecret = newSecret || (current.encryptedSecret ? open(current.encryptedSecret, current, "secret") : "");
       if (!token) throw new IssueInputError("Enter the token of your Sentry internal integration.");
       if (!clientSecret) throw new IssueInputError("Enter the client secret of your Sentry internal integration.");
+      // Fail fast on what doesn't need Sentry; the transaction checks again.
+      await db.transaction(check);
       // Only endpoints the integration's own permissions cover: listing an organization's
       // projects would need Organization: Read, which Spectron doesn't otherwise use.
       const org = encodeURIComponent(organization);
-      const check = (path: string) => request({ baseUrl }, token, path).catch((error: unknown) => {
+      const call = (path: string) => request({ baseUrl }, token, path).catch((error: unknown) => {
         throw error instanceof SentryApiError && error.status === 404 ? error : new IssueInputError(error instanceof Error ? error.message : "Sentry could not be reached.");
       });
-      await check(`/organizations/${org}/issues/?limit=1`).catch((error: unknown) => {
+      await call(`/organizations/${org}/issues/?limit=1`).catch((error: unknown) => {
         throw error instanceof SentryApiError ? new IssueInputError(`Sentry has no organization ${organization}, or the token belongs to another one.`) : error;
       });
       const missing: string[] = [];
       for (const project of projects)
-        await check(`/projects/${org}/${encodeURIComponent(project)}/`).catch((error: unknown) => {
+        await call(`/projects/${org}/${encodeURIComponent(project)}/`).catch((error: unknown) => {
           if (error instanceof SentryApiError) missing.push(project);
           else throw error;
         });
       if (missing.length) throw new IssueInputError(`Sentry has no project ${missing.join(", ")} in ${organization}, or the token can't see it.`);
       await db.transaction(async tx => {
-        await issueAccess(tx, actor, input.projectId, true, true);
+        await check(tx);
         await tx.update(s.sentryIntegration).set({
           actorId: actor, baseUrl, organization, sentryProjects: projects,
           encryptedToken: seal(token, current, "token"), encryptedSecret: seal(clientSecret, current, "secret"), updatedAt: new Date(),
         }).where(eq(s.sentryIntegration.id, current.id));
+        // Changes that gave up (a revoked token, missing permission) get another try with these credentials.
+        await tx.update(s.sentryIssue).set({ nextAttemptAt: new Date(), attempts: 0, error: null })
+          .where(and(eq(s.sentryIssue.integrationId, current.id), isNotNull(s.sentryIssue.pendingStatus), isNull(s.sentryIssue.nextAttemptAt)));
       });
     },
     /** Stops both directions. Issues keep their link, so reconnecting picks them up again. */
@@ -449,15 +512,21 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       if (headers.get("sentry-hook-resource") !== "issue") return;
       let payload: { action?: unknown; data?: { issue?: unknown } };
       try { payload = JSON.parse(body); } catch { throw new IssueInputError("Webhook body is not JSON."); }
-      const status = typeof payload.action === "string" ? statusOf(payload.action) : null;
+      const action = typeof payload.action === "string" ? statusOf(payload.action) : null;
       const remote = readIssue(payload.data?.issue);
-      if (!status || !remote) return;
-      if (c.sentryProjects.length && (!remote.project || !c.sentryProjects.includes(remote.project))) return;
+      if (!action || !remote) return;
+      // The issue's own status, not the action: Sentry rebuilds the payload when it retries,
+      // so a late retry of "resolved" carries the issue's status by then.
+      const status = remote.status ?? action;
       const requestId = headers.get("request-id");
       await db.transaction(async tx => {
         // The same lock as every write to the project's issues.
         const [p] = await tx.select().from(s.project).where(eq(s.project.id, c.projectId)).for("update");
         if (!p || p.state !== "active") return;
+        // Disconnected or given a new secret while this request waited: the signature no longer counts.
+        const [fresh] = await tx.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id)).for("update");
+        if (!fresh || fresh.encryptedSecret !== c.encryptedSecret) throw new ProjectAccessError("Webhook not configured.");
+        if (fresh.sentryProjects.length && (!remote.project || !fresh.sentryProjects.includes(remote.project))) return;
         if (requestId && requestId.length <= 255) {
           const [fresh] = await tx.insert(s.sentryDelivery).values({ integrationId: c.id, requestId }).onConflictDoNothing().returning();
           if (!fresh) return;
@@ -466,9 +535,9 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         const [link] = await tx.select().from(s.sentryIssue)
           .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, remote.id)))
           .for("update");
-        if (link) await applyStatus(tx, c, link, status);
+        if (link) await applyStatus(tx, fresh, link, status);
         // Every new or reopened Sentry issue becomes a Spectron issue; resolved ones Spectron never saw stay out.
-        else if (status === "unresolved") await createIssue(tx, c, remote, status);
+        else if (status === "unresolved") await createIssue(tx, fresh, remote, status);
       });
     },
     tick,

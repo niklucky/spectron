@@ -140,20 +140,22 @@ export function SentrySettings({
 }
 
 function Settings({
-  organization, setOrganization, baseUrl, setBaseUrl, projects, setProjects, busy,
+  organization, setOrganization, baseUrl, setBaseUrl, projects, setProjects, busy, fixed = false,
 }: {
   organization: string; setOrganization: (v: string) => void;
   baseUrl: string; setBaseUrl: (v: string) => void;
   projects: string; setProjects: (v: string) => void;
   busy: boolean;
+  /** Issues came in: their links belong to this organization and region. */
+  fixed?: boolean;
 }) {
   return (
     <>
-      <Field label="Organization slug" hint="acme in acme.sentry.io">
-        <Input value={organization} onChange={(e) => setOrganization(e.target.value)} disabled={busy} required maxLength={64} autoComplete="off" />
+      <Field label="Organization slug" hint={fixed ? "Fixed once issues came in. Add another integration for a different organization." : "acme in acme.sentry.io"}>
+        <Input value={organization} onChange={(e) => setOrganization(e.target.value)} disabled={busy || fixed} required maxLength={64} autoComplete="off" />
       </Field>
       <Field label="Region">
-        <Select value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} disabled={busy}>
+        <Select value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} disabled={busy || fixed}>
           {regions.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
         </Select>
       </Field>
@@ -278,7 +280,7 @@ function Integration({
           <Field label="Client secret" hint={c.connected ? "Saved. Enter a new one to replace it." : undefined}>
             <Input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} disabled={busy} required={!c.connected} placeholder={c.connected ? "••••••••" : ""} autoComplete="off" />
           </Field>
-          <Settings {...{ organization, setOrganization, baseUrl, setBaseUrl, projects, setProjects, busy }} />
+          <Settings {...{ organization, setOrganization, baseUrl, setBaseUrl, projects, setProjects, busy }} fixed={c.linkedIssues > 0} />
           <div className="flex items-center gap-2 sm:col-span-2">
             <Button type="submit" disabled={busy}>{c.connected ? "Save changes" : "Connect"}</Button>
             {c.connected ? (
@@ -308,6 +310,7 @@ function Integration({
           description="Resolving an issue in either place resolves it in the other. Done resolves it in Sentry, a cancelled state archives it, and other states reopen it. If an error comes back, Sentry reopens the issue here."
         >
           {c.failed.length ? (
+            <>
             <ul className="flex flex-col text-sm">
               {c.failed.map((f) => (
                 <li key={f.key} className="flex flex-col gap-0.5 py-2 [&+&]:hairline-t">
@@ -316,8 +319,14 @@ function Integration({
                 </li>
               ))}
             </ul>
+            <Note>These stopped retrying. Saving a token and client secret above tries them again, and so does moving the issue.</Note>
+            </>
           ) : (
-            <Note>Every status change has reached Sentry.</Note>
+            <Note>
+              {c.pending === 0
+                ? "Every status change has reached Sentry."
+                : c.pending === 1 ? "1 status change is on its way to Sentry." : `${c.pending} status changes are on their way to Sentry.`}
+            </Note>
           )}
         </SettingsSection>
       )}
