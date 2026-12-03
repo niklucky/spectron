@@ -452,7 +452,7 @@ export function JiraSettings({
           <div className="flex flex-col gap-2">
           {(["statuses", "priorities", "issueTypes", "fields", "users"] as const).map(kind => {
             const remote = kind === "users"
-              ? [...(settings.externalIdentities ?? []).map(i => ({ id: i.externalId, name: i.displayName })), ...(metadata?.users ?? []).map(u => ({ id: u.accountId, name: u.displayName }))]
+              ? [...(settings.externalIdentities ?? []).filter(i => i.source === "jira").map(i => ({ id: i.externalId, name: i.displayName })), ...(metadata?.users ?? []).map(u => ({ id: u.accountId, name: u.displayName }))]
               : kind === "issueTypes" ? (metadata?.issueTypes ?? issueTypes) : (metadata?.[kind] ?? []).filter(r => kind !== "fields" || !reserved.has(r.id));
             const rows = mappingRows([
               ...remote,

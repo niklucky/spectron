@@ -1,6 +1,7 @@
 import { recordLinkChange, visibleLinkHistory } from "./link-history";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, isOptionIcon, linkHistoryText, type IssueOptionKind } from "@spectron/shared";
 import { enqueueExport, removedLinkHash } from "./integrations/export-events";
+import { queueSentryStatus } from "./integrations/sentry-events";
 import {
   historyChanges as changes,
   normalizeHistoryChanges,
@@ -759,6 +760,7 @@ export function createIssueService(db: Database) {
           externalIdentities: await tx
             .select({
               id: schema.externalIdentity.id,
+              source: sql<"jira" | "tracker" | "sentry">`CASE WHEN ${schema.externalIdentity.integrationId} IS NOT NULL THEN 'jira' WHEN ${schema.externalIdentity.trackerIntegrationId} IS NOT NULL THEN 'tracker' ELSE 'sentry' END`,
               externalId: schema.externalIdentity.externalId,
               displayName: schema.externalIdentity.displayName,
               localUserId: schema.externalIdentity.localUserId,
@@ -998,6 +1000,7 @@ export function createIssueService(db: Database) {
           changes: diff,
         });
         if (values.tagIds !== undefined) await setIssueTags(tx, p.id, row.id, values.tagIds);
+        if (diff.stateId) await queueSentryStatus(tx, row.id, updated!.stateId);
         await enqueueExport(tx, p.id, row.id, row.id, "issue.update");
         return { ...summary(updated!, p.key), tagIds: values.tagIds ?? oldTagIds };
       });

@@ -11,6 +11,7 @@ import type { IssueActivityPage } from "@spectron/shared";
 import { useEffect, useRef, useState } from "react";
 import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import type {
+  ExternalIdentitySummary,
   IssueFields,
   IssueHistoryEntry,
   IssueSettings,
@@ -71,6 +72,13 @@ export type IssuePanelActions = {
   save: (issue: IssueSummary, fields: Partial<IssueFields>) => Promise<void>;
   setDeleted: (issue: IssueSummary, deleted: boolean) => Promise<void>;
 };
+const identitySource = { jira: "Jira", tracker: "Tracker" } as const;
+/** A mapped member's name, otherwise the imported name and where it comes from. */
+function identityName(identity: ExternalIdentitySummary, members: ProjectMemberSummary[]) {
+  if (identity.source === "sentry") return identity.displayName;
+  if (identity.localUserId) return members.find((m) => m.id === identity.localUserId)?.name ?? identity.displayName;
+  return `${identity.displayName} (${identitySource[identity.source]})`;
+}
 export function IssuePanel({
   issue,
   live,
@@ -183,9 +191,7 @@ export function IssuePanel({
   }, [issue.id, issue.projectId, issue.updatedAt, issue.readState?.activityAt, actions, reload]);
   const identityPeople = (settings.externalIdentities ?? []).map((i) => ({
     id: i.id,
-    name: i.localUserId
-      ? (members.find((m) => m.id === i.localUserId)?.name ?? i.displayName)
-      : `${i.displayName} (Jira)`,
+    name: identityName(i, members),
   }));
   const person = (id: string | null) =>
     id
@@ -685,11 +691,10 @@ function IssueEditor({
 }) {
   const people = [
     ...members,
-    ...(settings.externalIdentities ?? []).map((i) => ({
+    // Sentry is an author, never someone to assign or pick in a user field.
+    ...(settings.externalIdentities ?? []).filter((i) => i.source !== "sentry").map((i) => ({
       id: i.id,
-      name: i.localUserId
-        ? (members.find((m) => m.id === i.localUserId)?.name ?? i.displayName)
-        : `${i.displayName} (Jira)`,
+      name: identityName(i, members),
     })),
   ];
   const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>({});

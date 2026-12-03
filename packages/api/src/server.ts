@@ -10,6 +10,7 @@ import {
   createAuth,
   createAgentWorker, createDockerAgentRuntime, createGitAdapterFactory, createGitTransport,
   createExportService,
+  createSentryService,
   createTrackerService,
   createFileService,
   createJiraService,
@@ -99,6 +100,7 @@ const stopScheduler = createJiraScheduler(
     apiOptions.integrationSecret,
   ),
 ).start();
+const stopSentry = createSentryService(db, apiOptions.integrationSecret).start();
 const stopExports = createExportService(db, createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret), createTrackerService(db)).start();
 // Serving the built SPA from this process is what keeps production to a
 // single container: the same server answers /api and hands back index.html
@@ -161,7 +163,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stopFlowEvents();
     server.close(() => {
-      void Promise.all([stopScheduler(), stopExports(), stopAgents(), stopGitWorkflow()])
+      void Promise.all([stopScheduler(), stopExports(), stopSentry(), stopAgents(), stopGitWorkflow()])
         .then(() => pool.end())
         .then(() => process.exit(0));
     });

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export async function findExternalIdentity(
@@ -14,6 +14,8 @@ export async function findExternalIdentity(
         and(
           eq(s.externalIdentity.id, id),
           eq(s.externalIdentity.projectId, projectId),
+          // "Sentry" authors issues and comments; it is never an assignee, a user field value or a worker.
+          isNull(s.externalIdentity.sentryIntegrationId),
         ),
       )
   )[0];
