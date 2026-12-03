@@ -1,5 +1,6 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
 import { canLeave } from "@spectron/frontend/lib/leave-guard";
+import { historyMoves, type HistoryMoves } from "../lib/history-moves";
 import {
   defaultGanttFilters,
   defaultTaskFiltersForView,
@@ -50,24 +51,6 @@ type Route = {
 type PeekSection = "board" | "gantt";
 const isPeekSection = (section: ProjectSection): section is PeekSection => section === "board" || section === "gantt";
 
-/**
- * The app numbers the history entries it makes, in order. When Back or Forward
- * lands on one, the difference says how far the browser moved, so the move can
- * be undone exactly (a form with unsaved changes objected) or repeated (the
- * person chose to discard them). An entry without a number was made by the
- * browser: a typed address, a plain link.
- */
-const entryStamp = (state: unknown): number | null => {
-  const stamp = state && typeof state === "object" ? (state as { spectron?: unknown }).spectron : null;
-  return typeof stamp === "number" ? stamp : null;
-};
-
-/** The current entry's place in the browser's history list, where the Navigation API is there to tell it. */
-const entryIndex = (): number | null => {
-  const at = (window as { navigation?: { currentEntry?: { index?: number } | null } }).navigation?.currentEntry?.index;
-  return typeof at === "number" && at >= 0 ? at : null;
-};
-
 function readRoute(projects: Project[]): Route {
   const parts = window.location.hash.slice(1).split("/");
   const project =
@@ -112,22 +95,10 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => media.removeEventListener("change", update);
   }, []);
   const [route, setRoute] = useState(() => readRoute(projects));
-  // The number of the history entry the app is on; the entry it starts on gets one if it has none.
-  const position = useRef(-1);
-  if (position.current < 0) {
-    const stamp = entryStamp(history.state);
-    if (stamp === null) history.replaceState({ spectron: 0 }, "");
-    position.current = stamp ?? 0;
-  }
-  /** A move through history the app itself asked for: back to a form that objected, or the same move again after "Discard". */
-  const stepping = useRef<{ kind: "back"; url: string } | { kind: "again" } | null>(null);
-  // Where that entry is in the browser's own list, in browsers that tell.
-  const index = useRef(entryIndex());
-  const push = (url: string) => {
-    position.current += 1;
-    history.pushState({ spectron: position.current }, "", url);
-    index.current = entryIndex();
-  };
+  // Back and Forward can be refused by a form with unsaved changes; this keeps track of where the app is in history.
+  const moves = useRef<HistoryMoves | null>(null);
+  moves.current ??= historyMoves();
+  const push = moves.current.push;
   const [mobileChat, setMobileChat] = useState(() => !!route.id);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
   const [settings, setSettings] = useState<Record<string, IssueSettings>>({});
@@ -297,42 +268,18 @@ export function useWorkspace(projects: Project[], userId: string) {
         setQuery("");
         setMobileChat(!!next.id);
       };
-      const stamp = entryStamp(history.state);
-      const step = stepping.current;
-      stepping.current = null;
-      if (step?.kind === "back") {
-        // Our own step back to the form that objected: nothing changed for the app.
-        if (stamp === position.current) return;
-        // It landed somewhere else: the distance was a guess that was wrong. The form's address is put back as a new entry.
-        push(step.url);
-        return;
-      }
-      // How far the browser moved. Entries the app made say so themselves. Any other entry (a typed address,
-      // a plain link) is placed by the browser's own count where it has one, and else taken for a new entry
-      // right after this one, which is what it is unless it was made before the app started.
-      const at = entryIndex();
-      const delta = stamp !== null ? stamp - position.current : at !== null && index.current !== null ? at - index.current : 1;
-      const arrive = () => {
-        position.current += delta;
-        index.current = at;
-        if (stamp === null) history.replaceState({ spectron: position.current }, "");
-        apply();
-      };
       // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
       // moved, so it is moved back to where the form is while the form asks; "Discard" repeats the move.
-      const again = () => {
-        stepping.current = { kind: "again" };
-        history.go(delta);
-      };
-      if (step?.kind === "again" || !delta || canLeave(again)) arrive();
-      else {
-        stepping.current = { kind: "back", url: event.oldURL };
-        history.go(-delta);
-      }
+      moves.current!.hashChanged(event, canLeave, apply);
     };
+    const onPopState = () => moves.current!.popped();
     setRoute(readRoute(projects));
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onPopState);
+    };
   }, [projects]);
   useEffect(() => {
     if (!notice) return;
@@ -373,6 +320,8 @@ export function useWorkspace(projects: Project[], userId: string) {
   /** Where an issue of `project` opens: over the current view when that view shows this project. */
   const over = (project: string) => (project === route.project ? peekSection : null);
   const navigateSection = (project: string, section: ProjectSection) => {
+    // The tab that is already showing, with nothing open over it: no second history entry for the same place.
+    if (route.view === "project" && route.project === project && route.section === section && !route.id) return true;
     if (!canLeave()) return false;
     push(sectionHash(project, section));
     setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
@@ -484,7 +433,7 @@ export function useWorkspace(projects: Project[], userId: string) {
           current.project === row.projectId &&
           (current.id === row.id || current.id === row.key)
         ) {
-          history.replaceState(history.state, "", peekHash(current.project, current.section, ""));
+          moves.current!.replace(peekHash(current.project, current.section, ""));
           setRoute({ ...current, id: "" });
           setMobileChat(false);
         }

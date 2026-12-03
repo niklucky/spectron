@@ -31,6 +31,28 @@ function messageOf(title: string, description: string) {
   return firstMessageFields(description).title === title.trim() ? description : `${title}${title ? "\n\n" : ""}${description}`;
 }
 
+/** The form's draft, the project it was written for, and the message it was turned into for the Chat view. */
+type HeldDraft = {
+  projectId: string;
+  draft: IssueFormDraft;
+  message: string | null;
+  /** The title line that message opens with, when the form's description didn't already carry it. */
+  lead: string;
+};
+
+/**
+ * The title and description a Chat message stands for, given the form draft
+ * it was made from. Left as it was, it is the form's own text. Edited but
+ * still opening with the form's title, the rest is the description. Anything
+ * else is read as a first message, whose first line is the title.
+ */
+function textOf(message: string, held: HeldDraft) {
+  const { title = "", description = "" } = held.draft.fields;
+  if (title.trim() && held.message !== null && message.trim() === held.message.trim()) return { title: title.trim(), description };
+  if (held.lead && message.startsWith(held.lead)) return { title: title.trim(), description: message.slice(held.lead.length) };
+  return firstMessageFields(message);
+}
+
 const noSettings: IssueSettings = { states: [], priorities: [] };
 
 /**
@@ -84,8 +106,7 @@ export function NewIssue({
   const files = useDraftFiles(fileActions);
   const [message, setMessage] = useState("");
   // The form as last written, the project it was written for, and the message it was turned into for the Chat view.
-  // `lead` is the title line that message opens with when the form's description didn't already carry it.
-  const formDraft = useRef<{ projectId: string; draft: IssueFormDraft; message: string | null; lead: string } | null>(null);
+  const formDraft = useRef<HeldDraft | null>(null);
   // What the form starts from when it is shown.
   const [formStart, setFormStart] = useState<Partial<IssueFormDraft>>({});
   const [status, setStatus] = useState("");
@@ -158,9 +179,8 @@ export function NewIssue({
       // Nothing was changed in the Chat view: the form comes back as it was left.
       setFormStart(last.draft);
     } else if (last && last.projectId === destination.id) {
-      // The text was edited as a message. While it still opens with the form's title, the rest is the description.
-      const text = last.lead && message.startsWith(last.lead) ? { title: last.draft.fields.title ?? "", description: message.slice(last.lead.length) } : firstMessageFields(message);
-      setFormStart({ ...last.draft, fields: { ...last.draft.fields, ...text } });
+      // The text was edited as a message.
+      setFormStart({ ...last.draft, fields: { ...last.draft.fields, ...textOf(message, last) } });
     } else {
       // Fields set for another project mean nothing here; only the text comes along.
       setFormStart({ fields: firstMessageFields(message) });
@@ -212,11 +232,13 @@ export function NewIssue({
         onCreate={(text, onProgress) =>
           once(async () => {
             // What the form set for this project goes with the message. Read first: it may ask for a correction.
-            const kept = formDraft.current;
-            const fields = kept && kept.projectId === destination.id ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : {};
+            // Its text too: the message made from the form is not read as a first message, which would
+            // put the title into the description a second time.
+            const kept = formDraft.current?.projectId === destination.id ? formDraft.current : null;
+            const fields = kept ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : {};
             const ids = await files.upload(destination.id, onProgress);
             onProgress("Creating issue…");
-            await onCreate(destination.id, { ...fields, ...firstMessageFields(text) }, ids);
+            await onCreate(destination.id, { ...fields, ...(kept ? textOf(text, kept) : firstMessageFields(text)) }, ids);
           })
         }
       />
