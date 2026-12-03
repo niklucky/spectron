@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import type { IssueTrigger, SentryStatus } from "@spectron/shared";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -17,12 +17,13 @@ export function sentryStatusFor(trigger: IssueTrigger): SentryStatus {
  * so a status never echoes back.
  */
 export async function queueSentryStatus(tx: Tx, issueId: string, stateId: string) {
+  // Also while disconnected: the newest local status replaces an older queued one,
+  // and goes out once the integration is connected again.
   const [link] = await tx
     .select({ link: s.sentryIssue })
     .from(s.sentryIssue)
-    .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
-    .where(and(eq(s.sentryIssue.issueId, issueId), isNotNull(s.sentryIntegration.encryptedToken)))
-    .for("update", { of: s.sentryIssue });
+    .where(eq(s.sentryIssue.issueId, issueId))
+    .for("update");
   if (!link) return;
   const [state] = await tx.select({ trigger: s.issueState.trigger }).from(s.issueState).where(eq(s.issueState.id, stateId));
   if (!state) return;

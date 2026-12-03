@@ -343,3 +343,64 @@ test("a new organization or region needs a new client secret", async (t) => {
   const c = await connect(f);
   await assert.rejects(f.sentry.save(f.owner, { ...settings(f, { organization: "other" }), id: c.id, token: "t" }), /client secret/);
 });
+
+test("a worker that outlived its lease changes nothing", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("1000")));
+  const { issue } = (await linked(f, "1000"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  const other = new Date(Date.now() + 120_000);
+  // Another worker took the row over while this one was stuck.
+  f.during.hook = async () => { await f.db.update(schema.sentryIssue).set({ lockedUntil: other }).where(eq(schema.sentryIssue.sentryIssueId, "1000")); };
+  await f.sentry.tick();
+  const link = (await linked(f, "1000"))!.link;
+  assert.equal(link.lockedUntil?.getTime(), other.getTime());
+  assert.equal(link.pendingStatus, "resolved");
+});
+
+test("credentials replaced during a send, and edits while disconnected, are what reach Sentry", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("1100")));
+  const { issue } = (await linked(f, "1100"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  // The old token is revoked; a new one is saved while the send with the old one is on its way.
+  f.replies.push(401);
+  f.during.hook = () => f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "new", clientSecret });
+  await f.sentry.tick();
+  assert.equal((await linked(f, "1100"))!.link.remoteStatus, "resolved");
+  // Gives up on a revoked token, then the integration is disconnected and the issue reopened here.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.progress });
+  f.replies.push(401);
+  await f.sentry.tick();
+  assert.equal((await one(f)).failed.length, 1);
+  await f.sentry.disconnect(f.owner, f.projectId, c.id);
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.cancelled });
+  await f.sentry.tick();
+  const puts = () => f.calls.filter(call => call.method === "PUT").map(call => (call.body as { status: string }).status);
+  assert.deepEqual(puts(), ["resolved", "resolved", "unresolved"]);
+  await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "newer", clientSecret });
+  await f.sentry.tick();
+  assert.deepEqual(puts().at(-1), "ignored");
+  assert.equal((await linked(f, "1100"))!.link.pendingStatus, null);
+});
+
+test("moving a Sentry project between integrations keeps its issues, and late creations still import", async (t) => {
+  const f = await fixture(t);
+  const a = await connect(f, ["web"]);
+  await f.sentry.webhook(a.id, ...delivery("created", sentryIssue("1200")));
+  await f.sentry.save(f.owner, { ...settings(f, { projects: ["api"] }), id: a.id });
+  const b = await connect(f, ["web"]);
+  await f.sentry.webhook(b.id, ...delivery("resolved", sentryIssue("1200", { status: "resolved" })));
+  const moved = (await linked(f, "1200"))!;
+  assert.equal(moved.link.integrationId, b.id);
+  assert.equal(moved.issue.stateId, f.states.done);
+  assert.equal((await f.db.select().from(schema.issue).where(eq(schema.issue.projectId, f.projectId))).length, 1);
+  // "created" delivered after the issue was already resolved in Sentry.
+  await f.sentry.webhook(b.id, ...delivery("created", sentryIssue("1201", { status: "resolved" })));
+  const late = (await linked(f, "1201"))!;
+  assert.equal(late.issue.stateId, f.states.done);
+  assert.equal(late.link.remoteStatus, "resolved");
+});

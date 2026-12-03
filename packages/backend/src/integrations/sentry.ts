@@ -241,7 +241,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
 
   async function createIssue(tx: Tx, c: Integration, remote: SentryIssuePayload, status: SentryStatus) {
     const p = (await tx.select().from(s.project).where(eq(s.project.id, c.projectId)))[0]!;
-    const state = await stateFor(tx, c.projectId, [], true);
+    // A late "created" can find the issue already resolved or archived: start it there.
+    const state = (status === "resolved" ? await stateFor(tx, c.projectId, ["finished"])
+      : status === "ignored" ? await stateFor(tx, c.projectId, ["cancelled", "finished"])
+      : undefined) ?? await stateFor(tx, c.projectId, [], true);
     if (!state) throw new IssueInputError("Select a default Opened state in project settings.");
     const types = await tx.select().from(s.issueType)
       .where(and(eq(s.issueType.projectId, c.projectId), isNull(s.issueType.deletedAt)));
@@ -331,15 +334,19 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     if (state && state.id !== issue.stateId && !(state.trigger === "finished" && current?.trigger === "finished")) await moveIssue(tx, c, issue, state.id);
   }
 
-  /** Sends one claimed change. Only the change it carried (its generation) is cleared or failed. */
+  /**
+   * Sends one claimed change. Every write afterwards is fenced to this claim's lease
+   * (a worker that outlived it changes nothing) and only clears the generation it carried.
+   */
   async function push(c: Integration, link: typeof s.sentryIssue.$inferSelect) {
     const status = link.pendingStatus!;
-    const mine = and(linkKey(link), eq(s.sentryIssue.generation, link.generation));
+    const claim = and(linkKey(link), eq(s.sentryIssue.lockedUntil, link.lockedUntil!));
+    const mine = and(claim, eq(s.sentryIssue.generation, link.generation));
     try {
       await request(c, open(c.encryptedToken!, c, "token"), `/organizations/${encodeURIComponent(c.organization)}/issues/${encodeURIComponent(link.sentryIssueId)}/`, { method: "PUT", body: JSON.stringify({ status }) });
       await db.transaction(async tx => {
-        await tx.update(s.sentryIssue).set({ remoteStatus: status, lockedUntil: null, updatedAt: new Date() }).where(linkKey(link));
         await tx.update(s.sentryIssue).set({ pendingStatus: null, attempts: 0, error: null, nextAttemptAt: null }).where(mine);
+        await tx.update(s.sentryIssue).set({ remoteStatus: status, lockedUntil: null, updatedAt: new Date() }).where(claim);
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Sending the status to Sentry failed.";
@@ -347,15 +354,20 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const attempts = link.attempts + 1;
       const retry = attempts < MAX_ATTEMPTS && (code === 0 || code === 429 || code >= 500);
       await db.transaction(async tx => {
-        await tx.update(s.sentryIssue).set({ lockedUntil: null }).where(linkKey(link));
-        await tx.update(s.sentryIssue)
-          .set({
-            attempts,
-            error: message.slice(0, 500),
-            nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null,
-            updatedAt: new Date(),
-          })
-          .where(mine);
+        // New credentials were saved while this send used the old ones: try again with them.
+        const [now] = await tx.select({ token: s.sentryIntegration.encryptedToken }).from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id));
+        if (now?.token && now.token !== c.encryptedToken)
+          await tx.update(s.sentryIssue).set({ nextAttemptAt: new Date(), updatedAt: new Date() }).where(mine);
+        else
+          await tx.update(s.sentryIssue)
+            .set({
+              attempts,
+              error: message.slice(0, 500),
+              nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null,
+              updatedAt: new Date(),
+            })
+            .where(mine);
+        await tx.update(s.sentryIssue).set({ lockedUntil: null }).where(claim);
       });
     }
   }
@@ -386,8 +398,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
             .limit(1)
             .for("update", { of: s.sentryIssue, skipLocked: true });
           if (!row) return null;
-          await tx.update(s.sentryIssue).set({ lockedUntil: new Date(now.getTime() + LEASE_MS) }).where(linkKey(row.link));
-          return row;
+          // The lease's value is also this claim's token.
+          const lockedUntil = new Date(now.getTime() + LEASE_MS);
+          await tx.update(s.sentryIssue).set({ lockedUntil }).where(linkKey(row.link));
+          return { ...row, link: { ...row.link, lockedUntil } };
         });
         if (!claimed) break;
         await push(claimed.integration, claimed.link);
@@ -509,7 +523,8 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       if (Buffer.byteLength(body) > WEBHOOK_MAX_BYTES) throw new IssueInputError("Webhook too large.");
       const [c] = await db.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, integrationId));
       if (!c?.encryptedSecret) throw new ProjectAccessError("Webhook not configured.");
-      const expected = createHmac("sha256", open(c.encryptedSecret, c, "secret")).update(body, "utf8").digest();
+      const key = open(c.encryptedSecret, c, "secret");
+      const expected = createHmac("sha256", key).update(body, "utf8").digest();
       const received = Buffer.from(headers.get("sentry-hook-signature") ?? "", "utf8");
       const hex = Buffer.from(expected.toString("hex"), "utf8");
       if (hex.length !== received.length || !timingSafeEqual(hex, received))
@@ -530,19 +545,36 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         if (!p || p.state !== "active") return;
         // Disconnected or given a new secret while this request waited: the signature no longer counts.
         const [fresh] = await tx.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id)).for("update");
-        if (!fresh || fresh.encryptedSecret !== c.encryptedSecret) throw new ProjectAccessError("Webhook not configured.");
+        // Compared by value: saving settings re-encrypts the same secret.
+        if (!fresh?.encryptedSecret || (fresh.encryptedSecret !== c.encryptedSecret && open(fresh.encryptedSecret, fresh, "secret") !== key))
+          throw new ProjectAccessError("Webhook not configured.");
         if (fresh.sentryProjects.length && (!remote.project || !fresh.sentryProjects.includes(remote.project))) return;
         if (requestId && requestId.length <= 255) {
           const [fresh] = await tx.insert(s.sentryDelivery).values({ integrationId: c.id, requestId }).onConflictDoNothing().returning();
           if (!fresh) return;
         }
         await tx.update(s.sentryIntegration).set({ lastDeliveryAt: new Date() }).where(eq(s.sentryIntegration.id, c.id));
-        const [link] = await tx.select().from(s.sentryIssue)
-          .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, remote.id)))
-          .for("update");
+        // Any link to this Sentry issue in the Spectron project, so moving a Sentry
+        // project between integrations doesn't import its issues again.
+        const [found] = await tx.select({ link: s.sentryIssue }).from(s.sentryIssue)
+          .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
+          .where(and(
+            eq(s.sentryIssue.sentryIssueId, remote.id),
+            eq(s.sentryIntegration.projectId, fresh.projectId),
+            eq(s.sentryIntegration.organization, fresh.organization),
+          ))
+          .orderBy(sql`${s.sentryIssue.integrationId} = ${fresh.id} desc`)
+          .limit(1)
+          .for("update", { of: s.sentryIssue });
+        let link = found?.link;
+        // The link follows its Sentry project to this integration, and status sync goes through it.
+        // A send in progress under the old integration then changes nothing; its change is sent again.
+        if (link && link.integrationId !== fresh.id)
+          [link] = await tx.update(s.sentryIssue).set({ integrationId: fresh.id, lockedUntil: null, updatedAt: new Date() }).where(linkKey(link)).returning();
         if (link) await applyStatus(tx, fresh, link, status);
-        // Every new or reopened Sentry issue becomes a Spectron issue; resolved ones Spectron never saw stay out.
-        else if (status === "unresolved") await createIssue(tx, fresh, remote, status);
+        // Every new or reopened Sentry issue becomes a Spectron issue; resolved ones Spectron never saw stay out,
+        // unless this is the (possibly late) delivery about its creation.
+        else if (status === "unresolved" || payload.action === "created") await createIssue(tx, fresh, remote, status);
       });
     },
     tick,
