@@ -1,5 +1,5 @@
 {
-  "id": "e7ad4c39-2b06-4d7f-a0f1-c5c9ffbf47a6",
+  "id": "66699ade-9183-46a0-830c-aeead3d9e80d",
   "prevId": "4bfb391e-5cfe-4904-9653-2849549cc520",
   "version": "7",
   "dialect": "postgresql",
@@ -7945,6 +7945,13 @@
           "notNull": true,
           "default": "'{}'::text[]"
         },
+        "sentry_project_ids": {
+          "name": "sentry_project_ids",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
         "last_delivery_at": {
           "name": "last_delivery_at",
           "type": "timestamp with time zone",
@@ -8044,8 +8051,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "sentry_project": {
-          "name": "sentry_project",
+        "sentry_project_id": {
+          "name": "sentry_project_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false

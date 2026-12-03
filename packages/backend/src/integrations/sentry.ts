@@ -51,6 +51,7 @@ type SentryIssuePayload = {
   level: string | null;
   platform: string | null;
   project: string | null;
+  projectId: string | null;
   firstSeen: string | null;
   count: string | null;
   userCount: number | null;
@@ -76,6 +77,7 @@ function readIssue(value: unknown): SentryIssuePayload | null {
     level: str(v.level, 32),
     platform: str(v.platform, 64),
     project: str(project.slug, 100),
+    projectId: typeof project.id === "number" ? String(project.id) : str(project.id, 64),
     firstSeen: str(v.firstSeen, 64),
     count: typeof v.count === "number" ? String(v.count) : str(v.count, 32),
     userCount: typeof v.userCount === "number" ? v.userCount : null,
@@ -182,10 +184,12 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     return { baseUrl, organization, projects };
   }
   /** Each Sentry project comes in through one integration per Spectron project, so an issue is never imported twice. */
-  async function rejectOverlap(tx: Tx, projectId: string, organization: string, projects: string[], except?: string) {
+  async function rejectOverlap(tx: Tx, projectId: string, organization: string, projects: string[], except?: string, ids: string[] = []) {
     const others = await tx.select().from(s.sentryIntegration)
       .where(and(eq(s.sentryIntegration.projectId, projectId), eq(s.sentryIntegration.organization, organization)));
-    const clash = others.find(o => o.id !== except && (!o.sentryProjects.length || !projects.length || o.sentryProjects.some(p => projects.includes(p))));
+    // By slug, and by ID where both are known: a renamed project keeps its ID.
+    const clash = others.find(o => o.id !== except && (!o.sentryProjects.length || !projects.length
+      || o.sentryProjects.some(p => projects.includes(p)) || o.sentryProjectIds.some(id => ids.includes(id))));
     if (!clash) return;
     const shared = !clash.sentryProjects.length ? projects : !projects.length ? clash.sentryProjects : clash.sentryProjects.filter(p => projects.includes(p));
     throw new IssueInputError(shared.length
@@ -194,11 +198,17 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
   }
   const linkKey = (link: { integrationId: string; sentryIssueId: string }) =>
     and(eq(s.sentryIssue.integrationId, link.integrationId), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId));
+  /**
+   * Whether the integration receives this Sentry project: all of them without a filter,
+   * else by ID once connecting looked the IDs up, else by slug.
+   */
+  const covers = (c: Pick<Integration, "sentryProjects" | "sentryProjectIds">, id: string | null, slug: string | null) =>
+    !c.sentryProjects.length || (id && c.sentryProjectIds.length ? c.sentryProjectIds.includes(id) : !!slug && c.sentryProjects.includes(slug));
   /** A link moves to `to`, keeping any send in progress; a change that gave up gets a fresh try. */
-  async function moveLink(tx: Tx, link: typeof s.sentryIssue.$inferSelect, to: string, sentryProject = link.sentryProject) {
+  async function moveLink(tx: Tx, link: typeof s.sentryIssue.$inferSelect, to: string, sentryProjectId = link.sentryProjectId) {
     const [moved] = await tx.update(s.sentryIssue).set({
       integrationId: to,
-      sentryProject,
+      sentryProjectId,
       ...(link.pendingStatus && !link.nextAttemptAt ? { nextAttemptAt: new Date(), attempts: 0, error: null } : {}),
       updatedAt: new Date(),
     }).where(linkKey(link)).returning();
@@ -208,20 +218,18 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
    * When `c` is connected or its filter changes while connected: it takes over the links in its
    * Spectron project whose Sentry project it now receives and their own integration no longer does.
    */
-  async function adoptLinks(tx: Tx, c: Pick<Integration, "id" | "projectId" | "organization" | "sentryProjects">) {
-    const rows = await tx.select({ link: s.sentryIssue, own: s.sentryIntegration.sentryProjects }).from(s.sentryIssue)
+  async function adoptLinks(tx: Tx, c: Pick<Integration, "id" | "projectId" | "organization" | "sentryProjects" | "sentryProjectIds">) {
+    const rows = await tx.select({ link: s.sentryIssue, own: s.sentryIntegration }).from(s.sentryIssue)
       .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
       .where(and(
         eq(s.sentryIntegration.projectId, c.projectId),
         eq(s.sentryIntegration.organization, c.organization),
         sql`${s.sentryIssue.integrationId} <> ${c.id}`,
-        isNotNull(s.sentryIssue.sentryProject),
+        isNotNull(s.sentryIssue.sentryProjectId),
       ))
       .for("update", { of: s.sentryIssue });
     for (const { link, own } of rows) {
-      const project = link.sentryProject!;
-      if (!own.length || own.includes(project)) continue;
-      if (c.sentryProjects.length && !c.sentryProjects.includes(project)) continue;
+      if (covers(own, link.sentryProjectId, null) || !covers(c, link.sentryProjectId, null)) continue;
       await moveLink(tx, link, c.id);
     }
   }
@@ -302,7 +310,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       createdAt: row!.createdAt,
       changes: historyChanges({}, { title, description: row!.description, stateId: state.id, issueTypeId: row!.issueTypeId }),
     });
-    await tx.insert(s.sentryIssue).values({ integrationId: c.id, sentryIssueId: remote.id, shortId: remote.shortId, sentryProject: remote.project, issueId: row!.id, remoteStatus: status });
+    await tx.insert(s.sentryIssue).values({ integrationId: c.id, sentryIssueId: remote.id, shortId: remote.shortId, sentryProjectId: remote.projectId, issueId: row!.id, remoteStatus: status });
     await enqueueExport(tx, p.id, row!.id, row!.id, "issue.create");
   }
 
@@ -471,7 +479,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const { baseUrl, organization, projects } = settings(input);
       const current = await integrationFor(input.projectId, input.id);
       /** Under the project lock: the integration is as read above, and the change is allowed. */
-      const check = async (tx: Tx) => {
+      const check = async (tx: Tx, ids: string[] = []) => {
         await issueAccess(tx, actor, input.projectId, true, true);
         const [fresh] = await tx.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, current.id)).for("update");
         if (!fresh || fresh.encryptedToken !== current.encryptedToken || fresh.encryptedSecret !== current.encryptedSecret
@@ -481,14 +489,15 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           const [linked] = await tx.select({ id: s.sentryIssue.issueId }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, current.id)).limit(1);
           if (linked) throw new IssueInputError("Issues came from this integration, so its organization and region stay. Add another integration for a different one.");
         }
-        await rejectOverlap(tx, input.projectId, organization, projects, current.id);
+        await rejectOverlap(tx, input.projectId, organization, projects, current.id, ids);
       };
       const newToken = input.token?.trim() ?? "";
       const newSecret = input.clientSecret?.trim() ?? "";
       if (!current.encryptedToken && !newToken && !newSecret) {
         await db.transaction(async tx => {
           await check(tx);
-          await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, updatedAt: new Date() })
+          // IDs are looked up again when connecting.
+          await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, sentryProjectIds: [], updatedAt: new Date() })
             .where(eq(s.sentryIntegration.id, current.id));
         });
         return;
@@ -511,20 +520,24 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         throw error instanceof SentryApiError ? new IssueInputError(`Sentry has no organization ${organization}, or the token belongs to another one.`) : error;
       });
       const missing: string[] = [];
-      for (const project of projects)
-        await call(`/projects/${org}/${encodeURIComponent(project)}/`).catch((error: unknown) => {
-          if (error instanceof SentryApiError) missing.push(project);
-          else throw error;
+      const ids: string[] = [];
+      for (const project of projects) {
+        const found = await call(`/projects/${org}/${encodeURIComponent(project)}/`).catch((error: unknown) => {
+          if (error instanceof SentryApiError) { missing.push(project); return null; }
+          throw error;
         });
+        const id = found && typeof found === "object" ? (found as { id?: unknown }).id : undefined;
+        if (typeof id === "string" || typeof id === "number") ids.push(String(id));
+      }
       if (missing.length) throw new IssueInputError(`Sentry has no project ${missing.join(", ")} in ${organization}, or the token can't see it.`);
       await db.transaction(async tx => {
-        await check(tx);
+        await check(tx, ids);
         await tx.update(s.sentryIntegration).set({
-          actorId: actor, baseUrl, organization, sentryProjects: projects,
+          actorId: actor, baseUrl, organization, sentryProjects: projects, sentryProjectIds: ids,
           encryptedToken: seal(token, current, "token"), encryptedSecret: seal(clientSecret, current, "secret"), updatedAt: new Date(),
         }).where(eq(s.sentryIntegration.id, current.id));
         // Only a connected integration takes links over, so their sync never waits on one that isn't.
-        await adoptLinks(tx, { ...current, organization, sentryProjects: projects });
+        await adoptLinks(tx, { ...current, organization, sentryProjects: projects, sentryProjectIds: ids });
         // Changes that gave up (a revoked token, missing permission) get another try with these credentials.
         await tx.update(s.sentryIssue).set({ nextAttemptAt: new Date(), attempts: 0, error: null })
           .where(and(eq(s.sentryIssue.integrationId, current.id), isNotNull(s.sentryIssue.pendingStatus), isNull(s.sentryIssue.nextAttemptAt)));
@@ -592,7 +605,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         // Compared by value: saving settings re-encrypts the same secret.
         if (!fresh?.encryptedSecret || (fresh.encryptedSecret !== c.encryptedSecret && open(fresh.encryptedSecret, fresh, "secret") !== key))
           throw new ProjectAccessError("Webhook not configured.");
-        if (fresh.sentryProjects.length && (!remote.project || !fresh.sentryProjects.includes(remote.project))) return;
+        if (!covers(fresh, remote.projectId, remote.project)) return;
         if (requestId && requestId.length <= 255) {
           const [fresh] = await tx.insert(s.sentryDelivery).values({ integrationId: c.id, requestId }).onConflictDoNothing().returning();
           if (!fresh) return;
@@ -614,8 +627,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         // The link follows its Sentry project to this integration, and status sync goes through it.
         // A send in progress keeps its lease, so it isn't overlapped; its writes no longer match and change nothing.
         // A change that gave up gets a fresh try under this integration.
-        if (link && link.integrationId !== fresh.id) link = await moveLink(tx, link, fresh.id, remote.project);
-        if (link) await applyStatus(tx, fresh, link, status);
+        if (link && link.integrationId !== fresh.id) link = await moveLink(tx, link, fresh.id, remote.projectId ?? link.sentryProjectId);
+        // "created" only ever imports: a retry of it carries the snapshot from creation time,
+        // and the workflow webhooks own the status of an issue that is already here.
+        if (link) { if (payload.action !== "created") await applyStatus(tx, fresh, link, status); }
         // Every new or reopened Sentry issue becomes a Spectron issue; resolved ones Spectron never saw stay out,
         // unless this is the (possibly late) delivery about its creation.
         else if (status === "unresolved" || payload.action === "created") await createIssue(tx, fresh, remote, status);

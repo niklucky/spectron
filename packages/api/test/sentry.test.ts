@@ -44,6 +44,8 @@ async function fixture(t: TestContext) {
     { id: bug, projectId, name: "Bug", position: 1 },
   ]);
   const calls: Call[] = [];
+  /** Sentry's project IDs by slug; a rename changes the key, not the ID. */
+  const projectIds: Record<string, string> = { web: "11", api: "12" };
   const replies: Array<number> = [];
   /** Runs while a request is "in flight", before Sentry answers. */
   const during: { hook: ((call: Call) => Promise<void>) | null } = { hook: null };
@@ -52,14 +54,15 @@ async function fixture(t: TestContext) {
     const call = { url: target, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
     calls.push(call);
     if (during.hook) { const hook = during.hook; during.hook = null; await hook(call); }
-    if (target.includes("/projects/acme/")) return /\/projects\/acme\/(web|api)\/$/.test(target) ? Response.json({ slug: "web" }) : new Response("{}", { status: 404 });
+    const project = /\/projects\/acme\/([a-z]+)\/$/.exec(target)?.[1];
+    if (project) return projectIds[project] ? Response.json({ id: projectIds[project], slug: project }) : new Response("{}", { status: 404 });
     if (target.includes("/organizations/acme/issues/?")) return Response.json([]);
     const status = replies.shift() ?? 200;
     return status === 200 ? Response.json({ status: "ok" }) : new Response("{}", { status });
   }) as typeof fetch;
   const sentry = createSentryService(db, secret, fakeFetch);
   const issues = createIssueService(db);
-  return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies, during };
+  return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies, during, projectIds };
 }
 
 function delivery(action: string, issue: Record<string, unknown>, key = clientSecret, requestId: string | null = randomUUID()) {
@@ -78,7 +81,7 @@ const sentryIssue = (id: string, extra: Record<string, unknown> = {}) => ({
   culprit: "app/cart.ts in total",
   level: "error",
   platform: "javascript",
-  project: { slug: "web", name: "Web" },
+  project: { id: "11", slug: "web", name: "Web" },
   firstSeen: "2026-12-01T10:00:00.000000Z",
   count: "42",
   userCount: 7,
@@ -157,7 +160,7 @@ test("new Sentry issues become Spectron issues once", async (t) => {
   await f.sentry.webhook(id, headers, body);
   await f.sentry.webhook(id, headers, body); // Sentry retried the same delivery.
   await f.sentry.webhook(id, ...delivery("created", sentryIssue("100"))); // A second delivery about it.
-  await f.sentry.webhook(id, ...delivery("created", sentryIssue("101", { project: { slug: "api" } }))); // Filtered out.
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("101", { project: { id: "12", slug: "api" } }))); // Filtered out.
   await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("102"))); // Never seen while open.
   const issues = await f.db.select().from(schema.issue).where(eq(schema.issue.projectId, f.projectId));
   assert.equal(issues.length, 1);
@@ -440,4 +443,32 @@ test("an integration that takes over a Sentry project takes over its quiet issue
   await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
   await f.sentry.tick();
   assert.equal((await linked(f, "1400"))!.link.remoteStatus, "resolved");
+});
+
+test("a renamed Sentry project still hands its issues over, by ID", async (t) => {
+  const f = await fixture(t);
+  const a = await connect(f, ["web"]);
+  await f.sentry.webhook(a.id, ...delivery("created", sentryIssue("1500")));
+  // Renamed in Sentry: same ID, new slug. Webhooks still match A's filter.
+  f.projectIds.frontend = "11";
+  delete f.projectIds.web;
+  await f.sentry.webhook(a.id, ...delivery("resolved", sentryIssue("1500", { status: "resolved", project: { id: "11", slug: "frontend" } })));
+  assert.equal((await linked(f, "1500"))!.issue.stateId, f.states.done);
+  await f.sentry.disconnect(f.owner, f.projectId, a.id);
+  await f.sentry.save(f.owner, { ...settings(f, { projects: ["api"] }), id: a.id });
+  const b = await connect(f, ["frontend"]);
+  assert.equal((await linked(f, "1500"))!.link.integrationId, b.id);
+});
+
+test("a retried creation doesn't reopen an issue resolved since", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  const created = delivery("created", sentryIssue("1600", { status: "unresolved" }));
+  await f.sentry.webhook(c.id, ...created);
+  await f.sentry.webhook(c.id, ...delivery("resolved", sentryIssue("1600", { status: "resolved" })));
+  // Sentry timed out on the first delivery and retries it with a new Request-ID.
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("1600", { status: "unresolved" })));
+  const { issue } = (await linked(f, "1600"))!;
+  assert.equal(issue.stateId, f.states.done);
+  assert.equal((await f.db.select().from(schema.issueComment).where(eq(schema.issueComment.issueId, issue.id))).length, 0);
 });

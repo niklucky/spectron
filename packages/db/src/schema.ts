@@ -1351,6 +1351,8 @@ export const sentryIntegration = pgTable("sentry_integrations", {
   encryptedSecret: text("encrypted_secret"),
   /** Sentry project slugs whose issues come in; empty means every project. */
   sentryProjects: text("sentry_projects").array().default(sql`'{}'::text[]`).notNull(),
+  /** Sentry's IDs for those projects, looked up when connecting; slugs can be renamed. */
+  sentryProjectIds: text("sentry_project_ids").array().default(sql`'{}'::text[]`).notNull(),
   lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
   ...dates(),
 }, t => [
@@ -1366,8 +1368,8 @@ export const sentryIssue = pgTable("sentry_issues", {
   integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "restrict" }),
   sentryIssueId: text("sentry_issue_id").notNull(),
   shortId: text("short_id"),
-  /** The Sentry project's slug: which integration's filter the link belongs to. */
-  sentryProject: text("sentry_project"),
+  /** The Sentry project's ID (stable, unlike its slug): which integration's filter the link belongs to. */
+  sentryProjectId: text("sentry_project_id"),
   issueId: text("issue_id").notNull().unique().references(() => issue.id, { onDelete: "restrict" }),
   remoteStatus: text("remote_status").$type<import("@spectron/shared").SentryStatus>().notNull(),
   pendingStatus: text("pending_status").$type<import("@spectron/shared").SentryStatus>(),
