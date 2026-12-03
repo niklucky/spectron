@@ -864,7 +864,8 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  *
  * It also reads an id that starts with a dash (`issue view -_x…`) as options
  * and fails on the first letter it does not know. An argument of the shape of
- * an id that has no reading as this command's options is held back in `ids`,
+ * an id that has no reading as this command's options, and is not an option of
+ * another command, is held back in `ids`,
  * and a placeholder takes its place among the arguments; `run` puts it back
  * where the command takes an id (`idArgs`) and refuses it as an unknown option
  * anywhere else, so a mistyped option never becomes comment text. NUL cannot
@@ -928,7 +929,8 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else if (dashId.test(arg) && !readsAsOptions(arg) && !awaitsValue(out.at(-1))) out.push(`\0${ids.push(arg) - 1}`);
+    } else if (dashId.test(arg) && !readsAsOptions(arg) && !everyFlag.has(arg) && !awaitsValue(out.at(-1)))
+      out.push(`\0${ids.push(arg) - 1}`);
     else out.push(arg);
   }
   return { args: out, ids };
@@ -942,6 +944,11 @@ const globalOptions: Record<string, OptionSpec> = {
   json: { type: "boolean", help: "Print the API's JSON response" },
   help: { type: "boolean", short: "h", help: "Show help" },
 };
+
+/** The long name of every option of every command: one given to the wrong command is a mistake, never an id. */
+const everyFlag = new Set(
+  [globalOptions, ...commands.map((command) => command.options ?? {})].flatMap((specs) => Object.keys(specs).map((name) => `--${name}`)),
+);
 
 function commandHelp(command: Command) {
   const options = { ...command.options, ...globalOptions };

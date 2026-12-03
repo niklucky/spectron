@@ -456,6 +456,10 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
     ["issue", "comment", "SP-2", "Looks", "good", "--expected-updated-at", "2026-12-03T00:00:00Z", "--json"],
     ["issue", "status", "SP-2", "In", dashed],
     ["issue", "status", "SP-2", "--expected-updated-at", "2026-12-03T00:00:00Z"],
+    // An option of another command is a mistake wherever it stands, also where an id fits.
+    ["issue", "status", "SP-2", "--expected-updated-at", "--json"],
+    ["issue", "assign", "SP-2", "--expected-updated-at"],
+    ["issue", "view", "--expected-updated-at"],
     ["issue", "attach", "SP-2", dashed],
   ]) {
     const refused = await cli(args, { fetch: stub });
