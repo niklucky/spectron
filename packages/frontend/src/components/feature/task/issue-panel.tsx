@@ -425,11 +425,6 @@ export function IssuePanel({
             <Menu compact label="Issue actions" items={menuItems} align="end" disabled={busy} />
           </div>
         </header>
-        {(bannerError || jiraFeedback) && (
-          <div className="absolute inset-x-0 top-14 z-10 flex justify-center px-5 pt-2">
-            <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
-          </div>
-        )}
         <IssueChat
           issue={issue}
           settings={settings}
@@ -445,6 +440,9 @@ export function IssuePanel({
           onChange={() => { setReload((n) => n + 1); onActivityChange?.(); }}
           onSelect={onSelect}
           valueLabel={valueLabel}
+          notice={(bannerError || jiraFeedback) && (
+            <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
+          )}
         />
       </div>
       {drawer && (
