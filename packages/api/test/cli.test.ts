@@ -407,17 +407,18 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal((await json<Issue>(["issue", "edit", "SP-2", "-tABCDEFGHIJKLMNOPQRS"])).title, "ABCDEFGHIJKLMNOPQRS");
   assert.equal((await json<Issue>(["issue", "edit", "-tSRQPONMLKJIHGFEDCBA", "SP-2"])).title, "SRQPONMLKJIHGFEDCBA");
   // …and is the issue or project when that argument is missing otherwise: both take an id.
-  const answering: Fetch = async (url, init) => (asked.push(`${init.method} ${new URL(url).pathname}`), Response.json({}));
+  const seen: string[] = [];
+  const answering: Fetch = async (url, init) => (seen.push(`${init.method} ${new URL(url).pathname}`), Response.json({}));
   for (const id of ["-_3456789012345678901", "-t3456789012345678901", "--3456789012345678901"]) {
     assert.equal((await cli(["issue", "view", id, "--json"], { fetch: answering })).code, 0, id);
     assert.equal((await cli(["project", "view", "--json", id], { fetch: answering })).code, 0, id);
     assert.equal((await cli(["issue", "edit", id, "-d", "Text", "--json"], { fetch: answering })).code, 0, id);
-    assert.deepEqual(asked.splice(0), [`GET /api/v1/issues/${id}`, `GET /api/v1/projects/${id}`, `PATCH /api/v1/issues/${id}`]);
+    assert.deepEqual(seen.splice(0), [`GET /api/v1/issues/${id}`, `GET /api/v1/projects/${id}`, `PATCH /api/v1/issues/${id}`]);
   }
   // Not an id and not an option: the usual error.
   assert.match((await cli(["issue", "view", "-_short"], { fetch: answering })).err, /Unknown option/);
   assert.match((await cli(["issue", "list", "-_3456789012345678901"], { fetch: answering })).err, /Unknown option/);
-  assert.deepEqual(asked, []);
+  assert.equal(seen.length, 0);
   // A member id as an argument.
   const assigned: unknown[] = [];
   const assigning: Fetch = async (_url, init) => (assigned.push(JSON.parse(String(init.body))), Response.json({ key: "SP-2", assignee: null }));
