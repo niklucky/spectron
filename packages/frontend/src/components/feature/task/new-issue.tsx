@@ -133,6 +133,8 @@ export function NewIssue({
     if (!asking) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      // A dialog, the command palette or a menu opened above the draft takes the key first.
+      if (document.querySelector("dialog[open], [aria-modal='true']:not([data-peek-panel]), :popover-open")) return;
       // Handled here, so the window around the draft doesn't take it as "close".
       event.preventDefault();
       keepDraft();
