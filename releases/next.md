@@ -2,6 +2,10 @@
 
 The Yandex Tracker page now works like the Jira one. Statuses, priorities, users and fields load on their own and show what is already mapped; pick a match from a searchable list, or create a state, priority or field right in the row. The page warns about statuses that would make issues skip on import, lists what went wrong after a sync, and asks before it pushes to your queue. Both the Yandex Tracker and Jira pages have a new **Enabled** switch that pauses the whole integration, keeping the connection, mapping and issue links.
 
+## The issue description stays in sight
+
+In a long issue chat, the description now stays pinned under the header as two lines once you scroll past it. Click it to read the whole description without losing your place in the conversation.
+
 ## Smaller improvements
 
 - The issue board now scrolls vertically as one view, with column headings staying visible.
