@@ -77,7 +77,11 @@ type Command = {
   args?: string;
   /** Most positional arguments accepted; defaults to the count in `args` (unlimited with `...`). */
   maxArgs?: number;
-  /** An argument may be an application id (a file, a member), which can start with a dash. */
+  /**
+   * An argument of the shape of an id that starts with a dash is read as an id
+   * first. Without it, as an id only if reading it as options gives no valid
+   * command line. See `prepareArgs`.
+   */
   ids?: boolean;
   summary: string;
   group: string;
@@ -535,7 +539,6 @@ const commands: Command[] = [
   {
     name: "issue assign",
     args: "<issue> <person>",
-    ids: true,
     group: "Issues",
     summary: "Assign an issue: me, an email, a member id, or none",
     async run(ctx) {
@@ -853,12 +856,15 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  * parseArgs refuses a value that starts with a dash (`--sort -updated`).
  * Glue such a value to its option unless it is itself a known flag.
  *
- * It also reads an id that starts with a dash (`file download SP -_x…`) as
- * options. With `withIds`, for a command that takes an id as an argument,
- * such an id is held back in `ids` and a placeholder takes its place among
- * the arguments; `run` puts it back. NUL cannot occur in a real argument, so
- * the placeholder never collides with one. In those commands a glued short
- * option of exactly that shape (`-o` plus 19 letters) is taken for an id too.
+ * It also reads an id that starts with a dash (`issue view -_x…`) as options.
+ * With `withIds` such an id is held back in `ids` and a placeholder takes its
+ * place among the arguments; `run` puts it back. NUL cannot occur in a real
+ * argument, so the placeholder never collides with one.
+ *
+ * An id that starts with a short option's letter (`-t…`) is ambiguous with a
+ * glued value, so `run` tries both readings and takes the first that has the
+ * arguments the command needs: options first, except in a command marked
+ * `ids`, where `-o` plus 19 letters after the project is the file's id.
  */
 function prepareArgs(args: string[], specs: Record<string, OptionSpec>, withIds = false) {
   const flags = new Set(
@@ -969,23 +975,36 @@ export async function run(argv: string[], io: IO): Promise<number> {
   }
   const rest = words.slice(command.name.split(" ").length);
   const specs = { ...command.options, ...globalOptions };
-  const prepared = prepareArgs(rest, specs, command.ids);
-  let parsed;
-  try {
-    parsed = parseArgs({
-      args: prepared.args,
-      allowPositionals: true,
-      strict: true,
-      options: Object.fromEntries(
-        Object.entries(specs).map(([name, { type, short, multiple }]) => [
-          name,
-          { type, ...(short ? { short } : {}), ...(multiple ? { multiple } : {}) },
-        ]),
-      ),
-    });
-  } catch (error) {
-    return fail(2, `${(error as Error).message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
-  }
+  const maxArgs =
+    command.maxArgs ?? (command.args?.includes("...") ? Infinity : (command.args?.match(/[<[]/g) ?? []).length);
+  const minArgs = (command.args?.replace(/\[[^\]]*\]/g, "").match(/</g) ?? []).length;
+  const read = (withIds: boolean) => {
+    const prepared = prepareArgs(rest, specs, withIds);
+    try {
+      const parsed = parseArgs({
+        args: prepared.args,
+        allowPositionals: true,
+        strict: true,
+        options: Object.fromEntries(
+          Object.entries(specs).map(([name, { type, short, multiple }]) => [
+            name,
+            { type, ...(short ? { short } : {}), ...(multiple ? { multiple } : {}) },
+          ]),
+        ),
+      });
+      const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
+      return { values: parsed.values, positionals, fits: positionals.length >= minArgs && positionals.length <= maxArgs };
+    } catch (error) {
+      return { error: error as Error };
+    }
+  };
+  // Both readings of an id that starts with a dash; the first that fits the
+  // command wins, and without one the first decides the error.
+  const readings = (command.ids ? [true, false] : [false, true]).map(read);
+  const parsed = readings.find((reading) => "fits" in reading && reading.fits) ?? readings[0]!;
+  if ("error" in parsed)
+    return fail(2, `${parsed.error.message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
+  const { positionals } = parsed;
   json = parsed.values.json === true;
   if (parsed.values.help) {
     io.stdout.write(`${commandHelp(command)}\n`);
@@ -996,9 +1015,6 @@ export async function run(argv: string[], io: IO): Promise<number> {
   for (const [name, value] of Object.entries(parsed.values))
     if ((value === "" || (Array.isArray(value) && value.includes(""))) && !ALLOW_EMPTY.has(name))
       return fail(2, `--${name} needs a value.`);
-  const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
-  const maxArgs =
-    command.maxArgs ?? (command.args?.includes("...") ? Infinity : (command.args?.match(/[<[]/g) ?? []).length);
   if (positionals.length > maxArgs)
     return fail(
       2,

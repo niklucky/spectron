@@ -284,6 +284,17 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   assert.equal(issueCreates, createdBefore);
   await worker.reconcile("owner", p.id, provider, lost.id, String(logs.get(remotes[0].id)!.at(-1).id));
   assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.reconcile, undefined);
+  // The worklog was deleted while its create was unconfirmed: the delete is
+  // the entry that links it, also after the switch cancelled it.
+  failWorklog = "lost"; const removed = await newLog(); await worker.tick();
+  await deleteLog(removed.id);
+  await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.status, "pending")); await worker.tick();
+  const removal = async () => (await status()).entries.find(e => e.entityId === removed.id && e.action === "worklog.delete")!;
+  assert.equal((await removal()).status, "failed", JSON.stringify(await status()));
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  assert.deepEqual([(await removal()).status, (await removal()).reconcile], ["cancelled", true]);
+  await worker.reconcile("owner", p.id, provider, (await removal()).id, String(logs.get(remotes[0].id)!.at(-1).id));
+  assert.equal((await removal()).reconcile, undefined);
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");
   await db.delete(s.projectMember).where(and(eq(s.projectMember.projectId, p.id), eq(s.projectMember.userId, "owner")));
