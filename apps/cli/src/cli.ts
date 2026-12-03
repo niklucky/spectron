@@ -77,12 +77,6 @@ type Command = {
   args?: string;
   /** Most positional arguments accepted; defaults to the count in `args` (unlimited with `...`). */
   maxArgs?: number;
-  /**
-   * An argument of the shape of an id that starts with a dash is read as an id
-   * first. Without it, as an id only if reading it as options gives no valid
-   * command line. See `prepareArgs`.
-   */
-  ids?: boolean;
   summary: string;
   group: string;
   options?: Record<string, OptionSpec>;
@@ -689,7 +683,6 @@ const commands: Command[] = [
     name: "file download",
     args: "<file-url | project file-id>",
     maxArgs: 2,
-    ids: true,
     group: "Files",
     summary: "Download a file",
     options: {
@@ -862,9 +855,10 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  * argument, so the placeholder never collides with one.
  *
  * An id that starts with a short option's letter (`-t…`) is ambiguous with a
- * glued value, so `run` tries both readings and takes the first that has the
- * arguments the command needs: options first, except in a command marked
- * `ids`, where `-o` plus 19 letters after the project is the file's id.
+ * glued value, so `run` takes the reading with ids only if it gives a valid
+ * command line: the number of arguments the command takes, and each id where
+ * one can stand, not in free text or a list of files. Otherwise the arguments
+ * are read as they always were.
  */
 function prepareArgs(args: string[], specs: Record<string, OptionSpec>, withIds = false) {
   const flags = new Set(
@@ -977,33 +971,47 @@ export async function run(argv: string[], io: IO): Promise<number> {
   const specs = { ...command.options, ...globalOptions };
   const maxArgs =
     command.maxArgs ?? (command.args?.includes("...") ? Infinity : (command.args?.match(/[<[]/g) ?? []).length);
-  const minArgs = (command.args?.replace(/\[[^\]]*\]/g, "").match(/</g) ?? []).length;
+  const slots = command.args?.match(/[<[][^>\]]*[>\]](\.\.\.)?/g) ?? [];
+  const minArgs = slots.filter((slot) => slot.startsWith("<")).length;
+  // Arguments before a list (`[text...]`, `<file>...`) name one thing each, and may be an id.
+  const list = slots.findIndex((slot) => slot.includes("..."));
+  const idSlots = list === -1 ? maxArgs : list;
   const read = (withIds: boolean) => {
     const prepared = prepareArgs(rest, specs, withIds);
-    try {
-      const parsed = parseArgs({
-        args: prepared.args,
-        allowPositionals: true,
-        strict: true,
-        options: Object.fromEntries(
-          Object.entries(specs).map(([name, { type, short, multiple }]) => [
-            name,
-            { type, ...(short ? { short } : {}), ...(multiple ? { multiple } : {}) },
-          ]),
-        ),
-      });
-      const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
-      return { values: parsed.values, positionals, fits: positionals.length >= minArgs && positionals.length <= maxArgs };
-    } catch (error) {
-      return { error: error as Error };
-    }
+    const parsed = parseArgs({
+      args: prepared.args,
+      allowPositionals: true,
+      strict: true,
+      options: Object.fromEntries(
+        Object.entries(specs).map(([name, { type, short, multiple }]) => [
+          name,
+          { type, ...(short ? { short } : {}), ...(multiple ? { multiple } : {}) },
+        ]),
+      ),
+    });
+    const held = (arg: string) => arg.startsWith("\0") && prepared.ids[Number(arg.slice(1))] !== undefined;
+    return {
+      values: parsed.values,
+      positionals: parsed.positionals.map((arg) => (held(arg) ? prepared.ids[Number(arg.slice(1))]! : arg)),
+      valid:
+        parsed.positionals.length >= minArgs &&
+        parsed.positionals.length <= maxArgs &&
+        parsed.positionals.every((arg, slot) => !held(arg) || slot < idSlots),
+    };
   };
-  // Both readings of an id that starts with a dash; the first that fits the
-  // command wins, and without one the first decides the error.
-  const readings = (command.ids ? [true, false] : [false, true]).map(read);
-  const parsed = readings.find((reading) => "fits" in reading && reading.fits) ?? readings[0]!;
-  if ("error" in parsed)
-    return fail(2, `${parsed.error.message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
+  let parsed: ReturnType<typeof read> | undefined;
+  try {
+    // An id that starts with a dash, where that gives a valid command line.
+    const withIds = read(true);
+    if (withIds.valid) parsed = withIds;
+  } catch {
+    // Not that reading, then.
+  }
+  try {
+    parsed ??= read(false);
+  } catch (error) {
+    return fail(2, `${(error as Error).message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
+  }
   const { positionals } = parsed;
   json = parsed.values.json === true;
   if (parsed.values.help) {

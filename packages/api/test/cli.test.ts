@@ -415,6 +415,16 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
     assert.equal((await cli(["issue", "edit", id, "-d", "Text", "--json"], { fetch: answering })).code, 0, id);
     assert.deepEqual(seen.splice(0), [`GET /api/v1/issues/${id}`, `GET /api/v1/projects/${id}`, `PATCH /api/v1/issues/${id}`]);
   }
+  // Before free text the id is the issue; in the text's place the same shape is a glued file name.
+  const commented: unknown[] = [];
+  const commenting: Fetch = async (url, init) => (commented.push([new URL(url).pathname, JSON.parse(String(init.body)).body]), Response.json({ id: "c" }));
+  await writeFile(join(work, "ABCDEFGHIJKLMNOPQRS"), "From a file");
+  assert.equal((await cli(["issue", "comment", "-F3456789012345678901", "Looks", "good"], { fetch: commenting })).code, 0);
+  assert.equal((await cli(["issue", "comment", "SP-2", "-FABCDEFGHIJKLMNOPQRS"], { fetch: commenting })).code, 0);
+  assert.deepEqual(commented, [
+    ["/api/v1/issues/-F3456789012345678901/comments", "Looks good"],
+    ["/api/v1/issues/SP-2/comments", "From a file"],
+  ]);
   // Not an id and not an option: the usual error.
   assert.match((await cli(["issue", "view", "-_short"], { fetch: answering })).err, /Unknown option/);
   assert.match((await cli(["issue", "list", "-_3456789012345678901"], { fetch: answering })).err, /Unknown option/);

@@ -124,7 +124,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const [log] = await db.select().from(s.issueWorklog).where(and(eq(s.issueWorklog.id, job.entityId), eq(s.issueWorklog.issueId, job.issueId)));
       if (!log || (!reconcileId && (job.action === "worklog.create" ? !!log.deletedAt : !log.deletedAt))) return;
       // A worklog created and deleted before export needs no remote parent.
-      if (job.action === "worklog.delete" && !(await entityLinked(c, job.issueId))) return;
+      if (!reconcileId && job.action === "worklog.delete" && !(await entityLinked(c, job.issueId))) return;
     }
     if (!(await entityLinked(c, job.issueId))) {
       // Linking a remote worklog sends nothing new: it never exports its issue.

@@ -280,6 +280,9 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   // Also when a marker exists but the issue has no link (a stale entry): the issue is not created.
   await db.insert(s.exportWorklog).values({ projectId: p.id, provider, localId: unsentLog.id, pendingCreate: true });
   await assert.rejects(worker.reconcile("owner", p.id, provider, neverSent.id, "1"), /issue is not linked/);
+  const [staleDelete] = await db.insert(s.exportJob).values({ settingId: settings!.id, issueId: unsentIssue.id, entityId: unsentLog.id, action: "worklog.delete", status: "cancelled" }).returning();
+  await assert.rejects(worker.reconcile("owner", p.id, provider, staleDelete!.id, "1"), /issue is not linked/);
+  await db.delete(s.exportJob).where(eq(s.exportJob.id, staleDelete!.id));
   await db.delete(s.exportWorklog).where(eq(s.exportWorklog.localId, unsentLog.id));
   assert.equal(issueCreates, createdBefore);
   await worker.reconcile("owner", p.id, provider, lost.id, String(logs.get(remotes[0].id)!.at(-1).id));
