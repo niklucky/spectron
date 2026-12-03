@@ -194,7 +194,9 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     const shared = !clash.sentryProjects.length ? projects : !projects.length ? clash.sentryProjects : clash.sentryProjects.filter(p => projects.includes(p));
     throw new IssueInputError(shared.length
       ? `Another Sentry integration here already receives ${shared.join(", ")} from ${organization}. Each Sentry project can come in through one integration.`
-      : `Another Sentry integration here already receives every project from ${organization}. List Sentry projects so they don't overlap.`);
+      : clash.sentryProjects.length && projects.length
+        ? `Another Sentry integration here (${clash.sentryProjects.join(", ")}) already receives one of these projects from ${organization} under its former name. Each Sentry project can come in through one integration.`
+        : `Another Sentry integration here already receives every project from ${organization}. List Sentry projects so they don't overlap.`);
   }
   const linkKey = (link: { integrationId: string; sentryIssueId: string }) =>
     and(eq(s.sentryIssue.integrationId, link.integrationId), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId));

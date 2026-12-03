@@ -458,6 +458,10 @@ test("a renamed Sentry project still hands its issues over, by ID", async (t) =>
   await f.sentry.save(f.owner, { ...settings(f, { projects: ["api"] }), id: a.id });
   const b = await connect(f, ["frontend"]);
   assert.equal((await linked(f, "1500"))!.link.integrationId, b.id);
+  // A third one for the same project under its old ID: caught by ID, named as a rename.
+  const c = await f.sentry.create(f.owner, settings(f, { projects: ["mobile"] }));
+  f.projectIds.mobile = "11";
+  await assert.rejects(f.sentry.save(f.owner, { ...settings(f, { projects: ["mobile"] }), id: c.id, token: "t", clientSecret }), /\(frontend\) already receives one of these projects .* former name/);
 });
 
 test("a retried creation doesn't reopen an issue resolved since", async (t) => {
