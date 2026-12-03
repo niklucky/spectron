@@ -2,7 +2,7 @@
 
 Project settings → Integrations → Jira Cloud or Yandex Tracker → Sync → Export.
 
-Click **Edit**, choose **Off**, **On save**, or **By schedule**, select the actions and save. Saving locks the form. Scheduled export supports every 15 minutes, hour, or day; its first run is one interval after saving. Import and export settings are independent. Export is off until an owner enables it.
+Choose **Off**, **On save**, or **By schedule** and select the actions; **Save** and **Discard** appear once something changed. Scheduled export supports every 15 minutes, hour, or day; its first run is one interval after saving. Import and export settings are independent. Export is off until an owner enables it. An integration whose **Enabled** switch (top of its settings page) is off exports nothing whatever is set here: changes are not queued, turning it off cancels queued jobs, and for Jira it also stops the running import and holds scheduled ones. The connection, mapping, schedule and export settings are kept; after turning it back on, send what changed meanwhile manually.
 
 Supported actions:
 

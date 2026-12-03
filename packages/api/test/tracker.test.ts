@@ -374,11 +374,15 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   await tracker.save("owner", { ...input, queue: "OTHER", token: undefined });
   assert.equal((await tracker.get("owner", p.id))!.queue, "OTHER");
   await tracker.save("owner", input);
+  const unsynced = (await tracker.get("owner", p.id))!;
+  assert.deepEqual([unsynced.synced, unsynced.linkedIssues], [false, 0], "Nothing has synced yet, so the queue can still change");
   for (let i = 0; i < 2; i++)
     assert.deepEqual(await tracker.run("owner", p.id, "import"), {
       processed: 1,
       errors: [],
     });
+  const synced = (await tracker.get("owner", p.id))!;
+  assert.deepEqual([synced.synced, synced.linkedIssues], [true, 1], "The settings page shows the queue as fixed once an issue is linked");
   await assert.rejects(
     tracker.save("owner", { ...input, queue: "OTHER" }),
     /synced records/,
@@ -622,6 +626,28 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     release();
     await running;
   }
+  assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
+
+  // Turned off while a run is fetching: it stops before the next page, and
+  // stays stopped although the switch is back on by the time it looks.
+  let pages = 0;
+  class Switched extends Fake {
+    override async getIssuesPaginated() {
+      pages++;
+      await tracker.setEnabled("owner", p.id, false);
+      await tracker.setEnabled("owner", p.id, true);
+      return { ...(await super.getIssuesPaginated()), hasMore: true };
+    }
+  }
+  const switched = await createTrackerService(
+    db,
+    Buffer.alloc(32).toString("base64"),
+    () => new Switched("unused"),
+  ).run("owner", p.id, "import");
+  assert.equal(pages, 1);
+  assert.equal(switched.processed, 0);
+  assert.match(switched.errors.join(), /Stopped: Yandex Tracker was turned off/);
+  assert.equal((await tracker.get("owner", p.id))!.enabled, true);
   assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
 
   remote.updatedAt = "deleted-field-race";

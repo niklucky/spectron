@@ -218,6 +218,10 @@ const mapping = z.record(
   z.string().min(1).max(255),
   z.string().min(1).max(128),
 );
+const mappingChange = z.record(
+  z.string().min(1).max(255),
+  z.string().max(128),
+);
 const trackerMapping = z.record(
   z.string().min(1).max(255),
   applicationId.nullable(),
@@ -381,6 +385,11 @@ export const appRouter = t.router({
         }),
       )
       .mutation(({ ctx, input }) => ctx.tracker.save(ctx.userId, input)),
+    setEnabled: authenticated
+      .input(issueScope.extend({ enabled: z.boolean() }))
+      .mutation(({ ctx, input }) =>
+        ctx.exports.setEnabled(ctx.userId, input.projectId, "tracker", input.enabled),
+      ),
     metadata: authenticated
       .input(issueScope)
       .mutation(({ ctx, input }) =>
@@ -424,30 +433,36 @@ export const appRouter = t.router({
       .mutation(({ ctx, input }) =>
         ctx.jira.save(ctx.userId, input.projectId, input.config),
       ),
+    setEnabled: authenticated
+      .input(issueScope.extend({ enabled: z.boolean() }))
+      .mutation(({ ctx, input }) =>
+        ctx.exports.setEnabled(ctx.userId, input.projectId, "jira", input.enabled),
+      ),
     discover: authenticated
       .input(issueScope.extend({ config: jiraConfig.optional() }))
       .mutation(({ ctx, input }) =>
         ctx.jira.discover(ctx.userId, input.projectId, input.config),
       ),
+    // Rows to change, not the whole mapping: the server applies them to what
+    // is saved at that moment. "" removes a row's entry.
     mappings: authenticated
       .input(
         issueScope.extend({
-          mappings: z
+          changes: z
             .object({
-              issueTypes: mapping.optional(),
-              statuses: mapping,
-              priorities: mapping,
-              users: mapping,
-              fields: z.record(
-                z.string().min(1).max(255),
-                z.string().min(1).max(128).nullable(),
-              ),
+              issueTypes: mappingChange.optional(),
+              statuses: mappingChange.optional(),
+              priorities: mappingChange.optional(),
+              users: mappingChange.optional(),
+              fields: z
+                .record(z.string().min(1).max(255), z.string().max(128).nullable())
+                .optional(),
             })
             .strict(),
         }),
       )
       .mutation(({ ctx, input }) =>
-        ctx.jira.mappings(ctx.userId, input.projectId, input.mappings),
+        ctx.jira.mappings(ctx.userId, input.projectId, { changes: input.changes }),
       ),
     schedule: authenticated
       .input(

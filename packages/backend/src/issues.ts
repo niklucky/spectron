@@ -744,15 +744,17 @@ export function createIssueService(db: Database) {
           )
           .orderBy(asc(schema.projectField.createdAt));
         const [integration] = await tx
-          .select({ id: schema.jiraIntegration.id, baseUrl: schema.jiraIntegration.baseUrl })
+          .select({ id: schema.jiraIntegration.id, baseUrl: schema.jiraIntegration.baseUrl, enabled: schema.jiraIntegration.enabled })
           .from(schema.jiraIntegration)
           .where(eq(schema.jiraIntegration.projectId, projectId));
+        // Switched off counts as not connected: issues offer no push to Tracker.
         const [tracker] = await tx.select({ id: schema.projectIntegration.id })
-          .from(schema.projectIntegration).where(eq(schema.projectIntegration.projectId, projectId));
+          .from(schema.projectIntegration).where(and(eq(schema.projectIntegration.projectId, projectId), eq(schema.projectIntegration.enabled, true)));
         return {
           issueTypes: (await tx.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(...optionOrder(issueType))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
           tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(...optionOrder(tag))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
-          jiraConnected: !!integration,
+          // Switched off counts as not connected: issues offer no push. Links to Jira stay.
+          jiraConnected: !!integration?.enabled,
           trackerConnected: !!tracker,
           jiraBaseUrl: integration?.baseUrl ?? null,
           externalIdentities: await tx

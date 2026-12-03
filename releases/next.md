@@ -1,20 +1,10 @@
-## What’s new, in the app
+## Yandex Tracker settings, rebuilt
 
-After an update Spectron opens this window with what changed. The version you are running sits at the bottom of the sidebar: click it for every release. When a newer version is deployed while Spectron is open, the same spot offers to reload.
+The Yandex Tracker page now works like the Jira one. Statuses, priorities, users and fields load on their own and show what is already mapped; pick a match from a searchable list, or create a state, priority or field right in the row. The page warns about statuses that would make issues skip on import, lists what went wrong after a sync, and asks before it pushes to your queue. Both the Yandex Tracker and Jira pages have a new **Enabled** switch that pauses the whole integration, keeping the connection, mapping and issue links.
 
-## Choose a parent issue by searching
+## The issue description stays in sight
 
-The Parent field in an issue opens a search. Type a key, a word from the title or the description, and pick with Enter. With nothing typed it lists the issues you worked on last.
-
-![The parent picker with recent issues](next/parent-picker.png)
-
-## Long issue lists open fast
-
-The issue list shows 50 rows and loads more as you scroll, so projects with hundreds of issues open at once.
-
-## Arrange states, priorities, types and tags
-
-In project settings, drag options into the order you want, and give each one a color, an urgency icon or an emoji. The icons show on board cards and in the issue panel.
+In a long issue chat, the description now stays pinned under the header as two lines once you scroll past it. Click it to read the whole description without losing your place in the conversation.
 
 ## Sentry errors arrive as issues
 
@@ -22,9 +12,9 @@ Connect Sentry in Project settings → Integrations, and every new Sentry issue 
 
 ## Smaller improvements
 
-- Set a default type for issues created from chat (Project settings → Types).
-- The sidebar toggle moved into the page header, and narrow windows switch to the icon rail on their own.
-- Deleting an issue from the board closes its details sidebar.
-- Invitation links open a proper landing page.
+- The issue board now scrolls vertically as one view, with column headings staying visible.
+- Field mapping, import schedule and export settings for Jira and Yandex Tracker no longer need an Edit click: change something and Save appears.
+- Stopping a Jira full import that is still queued takes effect at once.
+- A worklog export whose answer from Jira or Yandex Tracker was lost can be linked from the export log even after its entry was cancelled.
+- New issues, files and other records no longer get an ID that starts with a dash. The CLI accepts an older ID that does, for example `spectron file download SP -_x…`; it used to be read as an option. An ID that starts like one of the command's own options goes after `--`.
 - People imported from Yandex Tracker are labelled “(Tracker)” instead of “(Jira)”.
-- Muted and error text meet AA contrast.

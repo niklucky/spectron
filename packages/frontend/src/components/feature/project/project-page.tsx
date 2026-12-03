@@ -14,15 +14,15 @@ export const defaultProjectSection: ProjectSection = "board";
 export const projectTabs: PageTab<ProjectSection>[] = [
   { value: "board", label: "Board", icon: "board" },
   { value: "issues", label: "Issues", icon: "issues" },
+  { value: "gantt", label: "Gantt", icon: "gantt" },
   { value: "settings", label: "Settings", icon: "settings" },
   { value: "overview", label: "Overview", icon: "overview", soon: true },
   { value: "wiki", label: "Wiki", icon: "book", soon: true },
-  { value: "gantt", label: "Gantt", icon: "gantt", soon: true },
 ];
 
 /**
  * Project shell: breadcrumbs, section tabs, and the section body. Issues,
- * Board and Settings are supplied by the app; the other sections start empty.
+ * Board, Gantt and Settings are supplied by the app; the other sections start empty.
  */
 export function ProjectPage({
   project,
@@ -40,7 +40,7 @@ export function ProjectPage({
   headerLeading?: ReactNode;
   /** Header actions for the current section, e.g. search and new issue. */
   actions?: ReactNode;
-  /** Body of sections the app owns (issues, board, settings). */
+  /** Body of sections the app owns (issues, board, gantt, settings). */
   children?: ReactNode;
 }) {
   const current = projectTabs.find((tab) => tab.value === section)!;
@@ -80,12 +80,6 @@ function ProjectSectionBody({ section, project }: { section: ProjectSection; pro
     return (
       <PageBody>
         <EmptyState icon="book" title="No pages yet" description="The project wiki will hold specs, notes, and decisions in a simple block editor." />
-      </PageBody>
-    );
-  if (section === "gantt")
-    return (
-      <PageBody>
-        <EmptyState icon="gantt" title="Gantt" description="Issues on a timeline with dependencies. Coming next." />
       </PageBody>
     );
   return null;

@@ -1,5 +1,5 @@
 {
-  "id": "c9fc1bc9-5a0f-464b-84a2-0d7f550b4675",
+  "id": "c4783e89-2a59-4075-acd4-3863c20bc21c",
   "prevId": "f2225e3c-1e2c-44df-93ea-5d33bf0124fa",
   "version": "7",
   "dialect": "postgresql",
@@ -2312,12 +2312,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "sentry_integration_id": {
-          "name": "sentry_integration_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "external_id": {
           "name": "external_id",
           "type": "text",
@@ -2399,27 +2393,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "external_identities_sentry_unique": {
-          "name": "external_identities_sentry_unique",
-          "columns": [
-            {
-              "expression": "sentry_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "external_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -2462,19 +2435,6 @@
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
-        "external_identities_sentry_integration_id_sentry_integrations_id_fk": {
-          "name": "external_identities_sentry_integration_id_sentry_integrations_id_fk",
-          "tableFrom": "external_identities",
-          "tableTo": "sentry_integrations",
-          "columnsFrom": [
-            "sentry_integration_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
         "external_identities_local_user_id_users_id_fk": {
           "name": "external_identities_local_user_id_users_id_fk",
           "tableFrom": "external_identities",
@@ -2495,7 +2455,7 @@
       "checkConstraints": {
         "external_identities_one_source": {
           "name": "external_identities_one_source",
-          "value": "num_nonnulls(\"external_identities\".\"integration_id\", \"external_identities\".\"tracker_integration_id\", \"external_identities\".\"sentry_integration_id\") = 1"
+          "value": "num_nonnulls(\"external_identities\".\"integration_id\", \"external_identities\".\"tracker_integration_id\") = 1"
         }
       },
       "isRLSEnabled": false
@@ -7479,6 +7439,13 @@
           "notNull": true,
           "default": "'{\"statuses\":{},\"priorities\":{},\"users\":{},\"fields\":{}}'::jsonb"
         },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -7803,332 +7770,6 @@
           "nullsNotDistinct": false,
           "columns": [
             "key"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.sentry_deliveries": {
-      "name": "sentry_deliveries",
-      "schema": "",
-      "columns": {
-        "integration_id": {
-          "name": "integration_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_id": {
-          "name": "request_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "sentry_deliveries_integration_id_sentry_integrations_id_fk": {
-          "name": "sentry_deliveries_integration_id_sentry_integrations_id_fk",
-          "tableFrom": "sentry_deliveries",
-          "tableTo": "sentry_integrations",
-          "columnsFrom": [
-            "integration_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "sentry_deliveries_integration_id_request_id_pk": {
-          "name": "sentry_deliveries_integration_id_request_id_pk",
-          "columns": [
-            "integration_id",
-            "request_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.sentry_integrations": {
-      "name": "sentry_integrations",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_id": {
-          "name": "actor_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "base_url": {
-          "name": "base_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "organization": {
-          "name": "organization",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "encrypted_token": {
-          "name": "encrypted_token",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "encrypted_secret": {
-          "name": "encrypted_secret",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sentry_projects": {
-          "name": "sentry_projects",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::text[]"
-        },
-        "last_delivery_at": {
-          "name": "last_delivery_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "sentry_integrations_project": {
-          "name": "sentry_integrations_project",
-          "columns": [
-            {
-              "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "sentry_integrations_project_id_projects_id_fk": {
-          "name": "sentry_integrations_project_id_projects_id_fk",
-          "tableFrom": "sentry_integrations",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
-        "sentry_integrations_actor_id_users_id_fk": {
-          "name": "sentry_integrations_actor_id_users_id_fk",
-          "tableFrom": "sentry_integrations",
-          "tableTo": "users",
-          "columnsFrom": [
-            "actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "sentry_integrations_connected": {
-          "name": "sentry_integrations_connected",
-          "value": "(\"sentry_integrations\".\"encrypted_token\" IS NULL) = (\"sentry_integrations\".\"encrypted_secret\" IS NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.sentry_issues": {
-      "name": "sentry_issues",
-      "schema": "",
-      "columns": {
-        "integration_id": {
-          "name": "integration_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sentry_issue_id": {
-          "name": "sentry_issue_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "short_id": {
-          "name": "short_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "issue_id": {
-          "name": "issue_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "remote_status": {
-          "name": "remote_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "pending_status": {
-          "name": "pending_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "attempts": {
-          "name": "attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "next_attempt_at": {
-          "name": "next_attempt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "error": {
-          "name": "error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "sentry_issues_pending": {
-          "name": "sentry_issues_pending",
-          "columns": [
-            {
-              "expression": "next_attempt_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"sentry_issues\".\"pending_status\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "sentry_issues_integration_id_sentry_integrations_id_fk": {
-          "name": "sentry_issues_integration_id_sentry_integrations_id_fk",
-          "tableFrom": "sentry_issues",
-          "tableTo": "sentry_integrations",
-          "columnsFrom": [
-            "integration_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
-        "sentry_issues_issue_id_issues_id_fk": {
-          "name": "sentry_issues_issue_id_issues_id_fk",
-          "tableFrom": "sentry_issues",
-          "tableTo": "issues",
-          "columnsFrom": [
-            "issue_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "sentry_issues_integration_id_sentry_issue_id_pk": {
-          "name": "sentry_issues_integration_id_sentry_issue_id_pk",
-          "columns": [
-            "integration_id",
-            "sentry_issue_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {
-        "sentry_issues_issue_id_unique": {
-          "name": "sentry_issues_issue_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "issue_id"
           ]
         }
       },

@@ -5,6 +5,31 @@ export type JiraMappings = {
   fields: Record<string, string | null>;
   users: Record<string, string>;
 };
+/**
+ * Rows of a Jira mapping to set; "" removes a row's entry. The server applies
+ * them to the mapping as it is saved then, so rows an import filled in while
+ * the page was open are kept.
+ */
+export type JiraMappingChanges = {
+  issueTypes?: Record<string, string> | undefined;
+  statuses?: Record<string, string> | undefined;
+  priorities?: Record<string, string> | undefined;
+  users?: Record<string, string> | undefined;
+  fields?: Record<string, string | null> | undefined;
+};
+export function applyJiraMappingChanges(saved: JiraMappings, changes: JiraMappingChanges): JiraMappings {
+  const next: Record<string, Record<string, string | null> | undefined> = { ...saved };
+  for (const [kind, rows] of Object.entries(changes)) {
+    if (!rows) continue;
+    const group = { ...next[kind] };
+    for (const [id, value] of Object.entries(rows)) {
+      if (value === "") delete group[id];
+      else group[id] = value;
+    }
+    next[kind] = group;
+  }
+  return next as JiraMappings;
+}
 export type JiraConfigInput = {
   baseUrl: string;
   projectKey: string;
@@ -46,6 +71,8 @@ export type JiraConnection = Omit<JiraConfigInput, "apiToken"> & {
   importProgress?: JiraImportProgress | null;
   mappings: JiraMappings;
   lastImportedAt: string | null;
+  /** Off: nothing is imported, pushed or exported until the owner turns it back on. */
+  enabled: boolean;
 };
 export type JiraMetadata = {
   statuses: { id: string; name: string }[];
@@ -105,3 +132,49 @@ export function matchJiraStatuses(
   }
   return result;
 }
+
+/** Yandex Tracker: remote ID → local ID; null is an explicit "leave it". */
+export type TrackerMappings = {
+  statuses: Record<string, string | null>;
+  priorities: Record<string, string | null>;
+  users: Record<string, string | null>;
+  fields: Record<string, string | null>;
+};
+export type TrackerConfigInput = {
+  organizationType: "cloud" | "360";
+  organizationId: string;
+  queue: string;
+  /** Left out to keep the saved token. */
+  token?: string | undefined;
+};
+export type TrackerConnection = Omit<TrackerConfigInput, "token"> & {
+  mappings: TrackerMappings;
+  hasToken: boolean;
+  /** Off: nothing is imported, pushed or exported until the owner turns it back on. */
+  enabled: boolean;
+  createdAt: string;
+  /** Records have synced, so the organization and queue can no longer change. */
+  synced: boolean;
+  linkedIssues: number;
+};
+type TrackerOption = { id: string; key?: string; name?: string; display?: string; type?: string };
+export type TrackerMetadata = {
+  statuses: TrackerOption[];
+  priorities: TrackerOption[];
+  fields: (TrackerOption & { schema?: { type?: string } })[];
+  users: { id: string; display: string }[];
+};
+export type TrackerRunResult = { processed: number; errors: string[] };
+
+/** Built-in Tracker fields with their own mapping; never offered as custom fields. */
+export const trackerReservedFields: readonly string[] = [
+  "summary",
+  "description",
+  "queue",
+  "status",
+  "priority",
+  "assignee",
+  "createdBy",
+  "unique",
+  "version",
+];

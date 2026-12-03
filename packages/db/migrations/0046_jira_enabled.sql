@@ -1,0 +1,1 @@
+ALTER TABLE "jira_integrations" ADD COLUMN "enabled" boolean DEFAULT true NOT NULL;

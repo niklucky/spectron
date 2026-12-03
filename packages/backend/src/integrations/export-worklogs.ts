@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import type { ExportProvider } from "@spectron/shared";
 import { IssueConflictError, IssueInputError } from "../issues";
+import { NotSent } from "./not-sent";
 type Log = typeof s.issueWorklog.$inferSelect;
 export async function exportWorklog<R extends { id: string }>(db: Database, input: {
   provider: ExportProvider; projectId: string; row: Log; remove: boolean;
@@ -52,8 +53,9 @@ export async function exportWorklog<R extends { id: string }>(db: Database, inpu
   let remote: R;
   try { remote = await input.create(); }
   catch (error) {
-    // These responses definitively reject creation. A timeout/5xx stays uncertain.
-    if (error && typeof error === "object" && "status" in error && [400,401,403,404,422,429].includes(Number(error.status))) await db.update(s.exportWorklog).set({ pendingCreate: false }).where(scope);
+    // These responses definitively reject creation, and a request the off
+    // switch refused never left. A timeout/5xx stays uncertain.
+    if (error instanceof NotSent || (error && typeof error === "object" && "status" in error && [400,401,403,404,422,429].includes(Number(error.status)))) await db.update(s.exportWorklog).set({ pendingCreate: false }).where(scope);
     throw error;
   }
   await db.update(s.exportWorklog).set({ externalId: storedId(String(remote.id)), remoteVersion: input.fingerprint(remote), pendingCreate: false, updatedAt: new Date() }).where(scope);

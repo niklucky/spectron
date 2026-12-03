@@ -20,6 +20,8 @@ export type IntegrationSummary = {
   account: string;
   connectedAt?: string;
   lastSyncAt: string | null;
+  /** Connected, but switched off by the owner. */
+  off?: boolean | undefined;
 };
 export const integrationProviders = [
   { id: "jira", name: "Jira Cloud", description: "Import a Jira project, map its people and fields, export changes back." },
@@ -93,7 +95,7 @@ export function IntegrationOverview({ owner, load, onSelect }: {
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-base font-medium text-ink">{connection.name}</span>
-                        <Pill tone={/failed|errors|waiting|disconnected/i.test(connection.status ?? "") ? "warn" : "ok"}>{connection.status ?? "Connected"}</Pill>
+                        {connection.off ? <Pill>Off</Pill> : <Pill tone={/failed|errors|waiting|disconnected/i.test(connection.status ?? "") ? "warn" : "ok"}>{connection.status ?? "Connected"}</Pill>}
                       </span>
                       <span className="truncate text-sm text-ink-2">{meta}</span>
                     </span>

@@ -1,5 +1,6 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
 import {
+  defaultGanttFilters,
   defaultTaskFiltersForView,
   matchesResolvedDatePeriod,
   refreshDateClock,
@@ -40,8 +41,13 @@ type Route = {
  *   #project/:id/issues/:issue     issue inside the project
  *   #project/:id/board/:issue      issue opened over the board
  *   #project/:id/board/new/:state  new issue started from a board column
+ *   #project/:id/gantt/:issue      issue opened over the Gantt chart
  *   #project/:id/:issue            legacy issue link, treated as issues/:issue
  */
+/** Sections that keep their view and open an issue over its right side. */
+type PeekSection = "board" | "gantt";
+const isPeekSection = (section: ProjectSection): section is PeekSection => section === "board" || section === "gantt";
+
 function readRoute(projects: Project[]): Route {
   const parts = window.location.hash.slice(1).split("/");
   const project =
@@ -50,7 +56,7 @@ function readRoute(projects: Project[]): Route {
     return { view: "overview", isFlow: false, project, section: "overview", id: "", stateId: "" };
   if (parts[0] === "project" && projects.length) {
     const section: ProjectSection = isProjectSection(parts[2]) ? parts[2] : parts[2] ? "issues" : defaultProjectSection;
-    const id = isProjectSection(parts[2]) ? (section === "issues" || section === "board" ? parts[3] ?? "" : "") : parts[2] ?? "";
+    const id = isProjectSection(parts[2]) ? (section === "issues" || isPeekSection(section) ? parts[3] ?? "" : "") : parts[2] ?? "";
     const stateId = section === "board" && id === "new" ? parts[4] ?? "" : "";
     return { view: "project", isFlow: false, project, section, id, stateId };
   }
@@ -62,8 +68,8 @@ const taskHash = (project: string, id: string, flow: boolean) =>
       ? `#flow/${project}/${id}`
       : "#flow"
     : `#project/${project}/issues${id ? `/${id}` : ""}`;
-const boardHash = (project: string, id: string, stateId = "") =>
-  `#project/${project}/board${id ? `/${id}` : ""}${id === "new" && stateId ? `/${stateId}` : ""}`;
+const peekHash = (project: string, section: PeekSection, id: string, stateId = "") =>
+  `#project/${project}/${section}${id ? `/${id}` : ""}${id === "new" && stateId ? `/${stateId}` : ""}`;
 const sectionHash = (project: string, section: ProjectSection) => `#project/${project}/${section}`;
 
 // An older list response or a slower tab must never move a read receipt backwards.
@@ -117,9 +123,10 @@ export function useWorkspace(projects: Project[], userId: string) {
       return {};
     }
   });
-  const onBoard = route.view === "project" && route.section === "board";
-  // The board keeps its own filters: narrowing it must not narrow the issue list.
-  const filterScope = route.isFlow ? "flow" : onBoard ? `board:${route.project}` : route.project;
+  /** The board or the Gantt chart, when the route is on one: issues open over it. */
+  const peekSection = route.view === "project" && isPeekSection(route.section) ? route.section : null;
+  // The board and the Gantt chart keep their own filters: narrowing one must not narrow the issue list.
+  const filterScope = route.isFlow ? "flow" : peekSection ? `${peekSection}:${route.project}` : route.project;
   const [filterClock, setFilterClock] = useState(() => new Date());
   useEffect(() => {
     const refresh = () => setFilterClock(previous => refreshDateClock(previous));
@@ -127,7 +134,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
-  const filter = resolveDatePeriod(filters[filterScope] ?? defaultTaskFiltersForView(route.isFlow), filterClock);
+  const filter = resolveDatePeriod(filters[filterScope] ?? (peekSection === "gantt" ? defaultGanttFilters : defaultTaskFiltersForView(route.isFlow)), filterClock);
   const setFilter = (value: TaskFilters) =>
     setFilters((previous) => ({ ...previous, [filterScope]: value }));
   useEffect(() => {
@@ -263,16 +270,19 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => clearTimeout(timer);
   }, [notice]);
   /**
-   * `board` keeps the issue over the project's board instead of the issue list.
-   * `stateId` is the column a new issue was started from; it rides in the URL
-   * so Back and Forward restore the draft with its column.
+   * `over` keeps the issue over the project's board or Gantt chart instead of
+   * the issue list. `stateId` is the board column a new issue was started
+   * from; it rides in the URL so Back and Forward restore the draft with its
+   * column.
    */
-  const navigate = (project: string, id: string, isFlow: boolean, board = false, stateId = "") => {
-    const section: ProjectSection = board && !isFlow ? "board" : "issues";
+  const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
+    const section: ProjectSection = over && !isFlow ? over : "issues";
     if (section !== "board" || id !== "new") stateId = "";
-    history.pushState(null, "", section === "board" ? boardHash(project, id, stateId) : taskHash(project, id, isFlow));
+    history.pushState(null, "", isPeekSection(section) ? peekHash(project, section, id, stateId) : taskHash(project, id, isFlow));
     setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId });
   };
+  /** Where an issue of `project` opens: over the current view when that view shows this project. */
+  const over = (project: string) => (project === route.project ? peekSection : null);
   const navigateSection = (project: string, section: ProjectSection) => {
     history.pushState(null, "", sectionHash(project, section));
     setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
@@ -376,13 +386,14 @@ export function useWorkspace(projects: Project[], userId: string) {
       });
       if (deleted) {
         const current = readRoute(projects);
+        // A deleted issue leaves the board or the Gantt chart it was opened over.
         if (
           current.view === "project" &&
-          current.section === "board" &&
+          isPeekSection(current.section) &&
           current.project === row.projectId &&
           (current.id === row.id || current.id === row.key)
         ) {
-          history.replaceState(null, "", boardHash(current.project, ""));
+          history.replaceState(null, "", peekHash(current.project, current.section, ""));
           setRoute({ ...current, id: "" });
           setMobileChat(false);
         }
@@ -417,7 +428,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       sessionStorage.setItem("issue-view", "chat");
     } catch {}
     await refresh();
-    navigate(projectId, row.id, route.isFlow, onBoard && projectId === route.project);
+    navigate(projectId, row.id, route.isFlow, over(projectId));
     setQuery("");
     setMobileChat(true);
     setModal(null);
@@ -437,15 +448,15 @@ export function useWorkspace(projects: Project[], userId: string) {
     creatingIssue: route.id === "new",
     /** `stateId` starts the issue in that state; it is ignored unless it is a string (click handlers pass events). */
     startNewIssue: (stateId?: unknown) => {
-      navigate(route.project, "new", route.isFlow, onBoard, typeof stateId === "string" ? stateId : "");
+      navigate(route.project, "new", route.isFlow, peekSection, typeof stateId === "string" ? stateId : "");
       setMobileChat(true);
     },
     newIssueStateId,
     /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
     newIssueDraftKey: route.id === "new" ? route.stateId : "",
-    /** Puts away the issue opened over the board. */
-    closeBoardIssue: () => {
-      navigate(route.project, "", false, true);
+    /** Puts away the issue opened over the board or the Gantt chart. */
+    closePeek: () => {
+      navigate(route.project, "", false, peekSection);
       setMobileChat(false);
     },
     tasks,
@@ -477,7 +488,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     openModal: setModal,
     createTask,
     selectTask: (id: string, project: string) => {
-      navigate(project, id, route.isFlow, onBoard && project === route.project);
+      navigate(project, id, route.isFlow, over(project));
       setMobileChat(true);
     },
     selectFlow: () => {

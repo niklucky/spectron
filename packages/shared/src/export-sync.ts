@@ -13,5 +13,9 @@ export type ExportStatus = {
   config: ExportConfig;
   nextRunAt: string | null;
   counts: Record<"pending" | "running" | "succeeded" | "failed" | "cancelled", number>;
-  entries: { id: string; action: ExportAction; entityId: string; issueId: string; status: string; attempts: number; error: string | null; createdAt: string }[];
+  entries: {
+    id: string; action: ExportAction; entityId: string; issueId: string; status: string; attempts: number; error: string | null; createdAt: string;
+    /** A worklog create whose answer was lost: the owner links the remote worklog by its ID. */
+    reconcile?: boolean;
+  }[];
 };

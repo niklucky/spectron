@@ -8,6 +8,7 @@ import { PasswordInput, PasswordStrength } from "../../ui/input";
 import { Menu } from "../../ui/menu";
 import { Pill, Badge, Chip } from "../../ui/pill";
 import { Segmented } from "../../ui/segmented";
+import { Switch } from "../../ui/switch";
 import { StatusDot, Spinner, ProgressLine } from "../../ui/status";
 import { ProjectMark } from "../project/project-mark";
 import { OptionStylePicker, type OptionStyle } from "../project/option-style-picker";
@@ -19,7 +20,12 @@ import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
 import { ParentIssuePicker } from "../task/issue-parent";
+import { IssueGantt } from "../gantt";
+import { defaultGanttFilters, type TaskFilters } from "../task/task-filters";
+import { matchesDatePeriod } from "../task/date-period";
 import { ReleaseNotesDialog, VersionSlot } from "../releases";
+import { TrackerSettingsDemo } from "./tracker-settings-demo";
+import { JiraSettingsDemo } from "./jira-settings-demo";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
 import type { ReleaseNote } from "@spectron/shared";
@@ -147,6 +153,9 @@ const nav: { id: string; label: string }[] = [
   { id: "controls", label: "Controls" },
   { id: "tables", label: "Tables" },
   { id: "parent", label: "Parent issue" },
+  { id: "gantt", label: "Gantt" },
+  { id: "tracker", label: "Tracker settings" },
+  { id: "jira", label: "Jira settings" },
   { id: "releases", label: "Release notes" },
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
@@ -179,6 +188,7 @@ export function DesignSystemPage({
   const { theme, setTheme, palette, setPalette } = useTheme();
   const [view, setView] = useState<"simple" | "dev">("dev");
   const [seg, setSeg] = useState<"all" | "mine" | "unread">("all");
+  const [switched, setSwitched] = useState(true);
   const [pw, setPw] = useState("");
   const [tab, setTab] = useState<"checks" | "changes" | "activity">("checks");
   const [section, setSection] = useState<"overview" | "wiki" | "issues" | "board" | "gantt" | "settings">("issues");
@@ -279,9 +289,10 @@ export function DesignSystemPage({
           <Row label="Inline"><span className="text-lg">Ask <Mention>Dev senior</Mention> to <Command>create-plan</Command> for this issue.</span></Row>
         </Section>
 
-        <Section id="controls" title="Controls" lead="Status is color first, text on hover. Segmented controls switch between a few equal choices.">
+        <Section id="controls" title="Controls" lead="Status is color first, text on hover. Segmented controls switch between a few equal choices; a switch turns one thing on or off at once.">
           <Row label="Status">{([["opened", "To do"], ["started", "In progress"], ["review", "In review"], ["finished", "Done"], ["blocked", "Blocked"]] as const).map(([t, l]) => <span key={t} className="inline-flex items-center gap-1.5 text-sm"><StatusDot trigger={t} />{l}</span>)}<span className="inline-flex items-center gap-1.5 text-sm"><StatusDot trigger="started" color="#7c5cbf" />Custom color</span></Row>
           <Row label="Segmented"><Segmented label="Filter" value={seg} onChange={setSeg} options={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }, { value: "unread", label: "Unread" }]} /><Segmented label="View" size="sm" value={view} onChange={setView} options={[{ value: "simple", label: "Simple" }, { value: "dev", label: "Developer" }]} /></Row>
+          <Row label="Switch"><Switch label="Notifications" checked={switched} onChange={setSwitched} /><Switch label="Unavailable" checked={false} onChange={() => {}} disabled /></Row>
           <Row label="Progress"><Spinner /><Spinner size={16} /><div className="w-60"><ProgressLine /></div></Row>
           <Row label="Project marks"><ProjectMark project={project} size="xs" /><ProjectMark project={project} size="sm" /><ProjectMark project={project} size="md" /><ProjectMark project={project} size="lg" /><ProjectMark project={{ name: "Website", initial: "W", logo: null }} size="md" /><ProjectMark project={{ name: "Mobile app", initial: "M", logo: null }} size="md" /></Row>
           <Row label="Menu"><Menu label="Conversation actions" items={[{ label: "Refresh chat", icon: "refresh", onSelect: () => {} }, { label: "Files", icon: "files", onSelect: () => {} }, { label: "Log work", icon: "clock", onSelect: () => {} }, { label: "Delete issue", icon: "trash", danger: true, onSelect: () => {} }]} /><Menu label="Attach" icon="paperclip" items={[{ label: "Upload files", icon: "paperclip", hint: "⌘U", onSelect: () => {} }, { label: "Files from this issue", icon: "files", onSelect: () => {} }]} /></Row>
@@ -304,6 +315,18 @@ export function DesignSystemPage({
 
         <Section id="parent" title="Parent issue" lead="The Parent property opens a search over the project's issues: recent ones first, then matches by key, title or description. The issue itself and its descendants are left out. Enter or a click saves.">
           <ParentPickerDemo />
+        </Section>
+
+        <Section id="gantt" title="Gantt" lead="Issues as a tree by parent, their dates as bars. A click on an empty lane gives the issue a week from that day; a bar moves by its body and resizes by either edge. Rows keep their order when dates change. A parent carries a thin line for the days its sub-issues cover.">
+          <GanttDemo />
+        </Section>
+
+        <Section id="tracker" title="Tracker settings" lead="An integration page is a column of settings sections: connect, map, sync, export, activity. A switch at the top turns the integration off without disconnecting it. Only the connection waits for Edit; the rest is always editable, Save appears once something changed, and each section reports its outcome beside its own controls. Mapping rows share one searchable picker with Jira. This demo runs on sample data and sends nothing.">
+          <TrackerSettingsDemo />
+        </Section>
+
+        <Section id="jira" title="Jira settings" lead="The Jira page over sample data. Nothing is sent anywhere: the switch, the mapping, the schedule and a full import all run in memory.">
+          <JiraSettingsDemo />
         </Section>
 
         <Section id="releases" title="Release notes" lead="Written once in releases/<version>.md. After an update the app opens What’s new with the releases this browser has not seen. The running version sits muted at the bottom of the sidebar and opens every release; when a newer build is deployed, the same spot offers a reload.">
@@ -511,6 +534,77 @@ const demoIssues = [
   demoIssue(118, "Board card covers", "s1", 70, { description: "Show the first image attachment as the card cover on the kanban board." }),
   demoIssue(151, "Sub-issue list in the issue card", "s1", 0.5, { parentId: "d142" }),
 ];
+
+const ganttDay = (day: number) => new Date(Date.UTC(2026, 11, day)).toISOString();
+const ganttIssue = (number: number, title: string, stateId: string, parent: number | null, start?: number, finish?: number) =>
+  demoIssue(number, title, stateId, 1, {
+    parentId: parent ? `d${parent}` : null,
+    startAt: start === undefined ? null : ganttDay(start),
+    finishAt: finish === undefined ? null : ganttDay(finish),
+  });
+/** Day numbers are days of December 2026; the demo's today is the 9th. */
+const demoGanttIssues = [
+  ganttIssue(160, "Gantt chart", "s2", null),
+  ganttIssue(161, "Timeline with week, month, quarter and year steps", "s3", 160, -6, 2),
+  ganttIssue(162, "Issue tree by parent", "s3", 160, -2, 4),
+  ganttIssue(163, "Set dates by clicking a lane", "s2", 160, 3, 11),
+  ganttIssue(164, "Move and resize bars", "s2", 160, 8, 16),
+  ganttIssue(165, "Dependency arrows", "s1", 160),
+  ganttIssue(170, "Public API", "s2", null, -10, 24),
+  ganttIssue(171, "Issue links in the API", "s3", 170, -10, 1),
+  ganttIssue(172, "Webhooks", "s1", 170, 14, 24),
+  ganttIssue(173, "Rate limits", "s4", 170, 1, 6),
+  ganttIssue(180, "Import parents from Jira", "s1", null, undefined, 19),
+  ganttIssue(181, "Wiki editor", "s1", null),
+  ganttIssue(182, "Overview widgets", "s1", null, 22),
+];
+const demoGanttSettings = {
+  ...demoSettings,
+  states: [...demoSettings.states, { id: "s4", name: "Blocked", trigger: "blocked", color: null }],
+} as unknown as IssueSettings;
+
+function GanttDemo() {
+  const [issues, setIssues] = useState(demoGanttIssues);
+  const [filter, setFilter] = useState<TaskFilters>({ ...defaultGanttFilters, values: [] });
+  const [query, setQuery] = useState("");
+  const [message, setMessage] = useState("");
+  const triggers = new Map(demoGanttSettings.states.map((state) => [state.id, state.trigger]));
+  const tasks = issues.filter(
+    (issue) =>
+      (!filter.values.length || filter.values.includes(triggers.get(issue.stateId) ?? "")) &&
+      matchesDatePeriod(issue, filter, new Date(2026, 11, 9)) &&
+      `${issue.key} ${issue.title}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex h-[440px] flex-col overflow-hidden rounded-xl bg-surface hairline">
+        <IssueGantt
+          project={{ id: "demo", name: "Spectron", key: "SPC", initial: "S", logo: null, url: null, role: "owner" }}
+          tasks={tasks}
+          issues={issues}
+          settings={demoGanttSettings}
+          selectedId=""
+          query={query}
+          filter={filter}
+          filterDefaults={defaultGanttFilters}
+          onQueryChange={setQuery}
+          onFilterChange={setFilter}
+          onClearFilters={() => { setQuery(""); setFilter({ ...defaultGanttFilters, values: [] }); }}
+          onOpen={(id) => setMessage(`A click on the row or the bar opens ${issues.find((issue) => issue.id === id)?.key} over the chart.`)}
+          onSchedule={async (issue, dates) => {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            // SPC-173 fails, to show a bar returning to its place.
+            if (issue.id === "d173") throw new Error("Could not save: SPC-173 was changed by someone else.");
+            setIssues((list) => list.map((item) => (item.id === issue.id ? { ...item, ...dates } : item)));
+          }}
+          onError={setMessage}
+          today={Date.UTC(2026, 11, 9) / 86_400_000}
+        />
+      </div>
+      <p role="status" className="min-h-4 text-xs text-ink-3">{message}</p>
+    </div>
+  );
+}
 
 function ParentPickerDemo() {
   const [issues, setIssues] = useState(demoIssues);

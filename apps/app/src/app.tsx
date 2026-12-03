@@ -1,7 +1,6 @@
 import { jiraImportActivity } from "@spectron/shared";
 import { exportActionsFor } from "./lib/export-actions";
 import { GitSettings } from "./git-settings";
-import { ProjectIntegrationSettings } from "./project-integration-settings";
 import { SentrySettings } from "./sentry-settings";
 import type {
   WorklogFields,
@@ -20,6 +19,7 @@ import {
   TaskList,
   NewIssueChat,
   defaultTaskFilters,
+  defaultGanttFilters,
   IssuePanel,
 } from "@spectron/frontend/components/feature/task";
 import {
@@ -48,6 +48,7 @@ import {
   type ProjectSection,
 } from "@spectron/frontend/components/feature/project";
 import { IssueBoard } from "@spectron/frontend/components/feature/board";
+import { IssueGantt } from "@spectron/frontend/components/feature/gantt";
 import { InvitationPage } from "./invitation-page";
 import {
   AuthPreview,
@@ -140,6 +141,7 @@ function Workspace({
         exports: exportActionsFor(settingsId!, "jira"),
         test: (config: import("@spectron/shared").JiraConfigInput) => trpc.jira.test.mutate({ projectId: settingsId!, config }),
         get: () => trpc.jira.get.query({ projectId: settingsId! }),
+        setEnabled: (enabled: boolean) => trpc.jira.setEnabled.mutate({ projectId: settingsId!, enabled }),
         save: async (config: import("@spectron/shared").JiraConfigInput) => {
           const result = await trpc.jira.save.mutate({
             projectId: settingsId!,
@@ -153,8 +155,8 @@ function Workspace({
             projectId: settingsId!,
             ...(config ? { config } : {}),
           }),
-        mappings: async (mappings: import("@spectron/shared").JiraMappings) => {
-          await trpc.jira.mappings.mutate({ projectId: settingsId!, mappings });
+        mappings: async (changes: import("@spectron/shared").JiraMappingChanges) => {
+          await trpc.jira.mappings.mutate({ projectId: settingsId!, changes });
           await workspace.refresh();
         },
         schedule: (minutes: 15 | 60 | 1440 | null) =>
@@ -188,6 +190,49 @@ function Workspace({
             id,
             externalId,
           }),
+      },
+      yandex: {
+        exports: exportActionsFor(settingsId!, "tracker"),
+        get: () => trpc.tracker.get.query({ projectId: settingsId! }),
+        test: (config: import("@spectron/shared").TrackerConfigInput) =>
+          trpc.tracker.test.mutate({ projectId: settingsId!, ...config }),
+        save: async (
+          config: import("@spectron/shared").TrackerConfigInput,
+          mappings: import("@spectron/shared").TrackerMappings,
+        ) => {
+          await trpc.tracker.save.mutate({ projectId: settingsId!, ...config, mappings });
+          // Issues offer "Push to Tracker" once the project is connected.
+          await workspace.refresh();
+        },
+        setEnabled: (enabled: boolean) => trpc.tracker.setEnabled.mutate({ projectId: settingsId!, enabled }),
+        metadata: () => trpc.tracker.metadata.mutate({ projectId: settingsId! }),
+        run: (direction: "import" | "push", overwriteConflicts: boolean) =>
+          trpc.tracker.run.mutate({ projectId: settingsId!, direction, overwriteConflicts }),
+        settings: () => trpc.issues.settings.query({ projectId: settingsId! }),
+        members: () => trpc.projects.members.query({ id: settingsId! }),
+        // A field, state or priority created from a mapping row is a project
+        // option like any other: the board and issues must see it at once.
+        createField: async (input: { name: string; type: "text" | "date" | "number" | "user" }) => {
+          const created = await trpc.fields.save.mutate({ projectId: settingsId!, ...input });
+          await workspace.refresh();
+          return created;
+        },
+        createOption: async (input: {
+          kind: "state" | "priority";
+          name: string;
+          trigger?: import("@spectron/shared").IssueTrigger | undefined;
+        }) => {
+          const created = await trpc.issues.saveOption.mutate({
+            projectId: settingsId!,
+            kind: input.kind,
+            name: input.name,
+            color: null,
+            ...(input.kind === "state" ? { trigger: input.trigger ?? "opened", isDefault: false } : {}),
+          });
+          await workspace.refresh();
+          return created;
+        },
+        refresh: workspace.refresh,
       },
       issueSettings: {
         load: () => trpc.issues.settings.query({ projectId: settingsId! }),
@@ -230,6 +275,10 @@ function Workspace({
     [settingsId, projectState.update, projectState.setBoardDoneLimit, workspace.refresh],
   );
   const project = projects.find((item) => item.id === workspace.project);
+  const projectIssues = useMemo(
+    () => workspace.allIssues.filter((issue) => issue.projectId === workspace.project && !issue.deletedAt),
+    [workspace.allIssues, workspace.project],
+  );
   const task = workspace.task;
   const live = useFlowEvents(workspace.refreshSnapshot, projectState.refresh);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -558,16 +607,16 @@ function Workspace({
     ]);
     return [
       ...git.map(c => ({ id: c.id, provider: c.provider, name: c.name, key: c.provider === "github" ? "GitHub" : "GitLab", url: c.baseURL, account: c.actor?.login ?? "Not verified", connectedAt: c.createdAt, lastSyncAt: null, status: c.checkStatus === "passed" ? "Identity verified" : c.checkStatus === "failed" ? "Check failed" : "Not checked" })),
-      ...(jira ? [{ provider: "jira", name: "Jira Cloud", key: jira.projectKey, url: jira.baseUrl, account: jira.email, connectedAt: jira.createdAt, lastSyncAt: jira.lastImportedAt, activity: jiraImportActivity(jira), importStopping: jira.importCancelled, importProgress: !jira.importRunId || jira.importProgress?.id === jira.importRunId ? jira.importProgress : null }] : []),
+      ...(jira ? [{ provider: "jira", name: "Jira Cloud", key: jira.projectKey, url: jira.baseUrl, account: jira.email, connectedAt: jira.createdAt, lastSyncAt: jira.lastImportedAt, activity: jiraImportActivity(jira), importStopping: jira.importCancelled, importProgress: !jira.importRunId || jira.importProgress?.id === jira.importRunId ? jira.importProgress : null , off: !jira.enabled }] : []),
       ...sentry.map(c => ({ id: c.id, provider: "sentry", name: "Sentry", key: c.organization, url: `https://${c.organization}.sentry.io`, account: c.projects.length ? c.projects.join(", ") : "All projects", connectedAt: c.createdAt, lastSyncAt: c.lastDeliveryAt, status: c.connected ? (c.failed.length ? "Sync errors" : "Connected") : c.linkedIssues ? "Disconnected" : "Waiting for token" })),
-      ...(tracker ? [{ provider: "yandex", name: "Yandex Tracker", key: tracker.queue, url: `https://tracker.yandex.ru/${encodeURIComponent(tracker.queue)}`, account: tracker.organizationId, connectedAt: tracker.createdAt, lastSyncAt: null }] : []),
+      ...(tracker ? [{ provider: "yandex", name: "Yandex Tracker", key: tracker.queue, url: `https://tracker.yandex.ru/${encodeURIComponent(tracker.queue)}`, account: `Queue ${tracker.queue}`, connectedAt: tracker.createdAt, lastSyncAt: null, off: !tracker.enabled }] : []),
     ];
   }, [settingsId]);
   const clearFilters = () => {
     workspace.setQuery("");
     workspace.setFilter(defaultTaskFilters);
   };
-  /** The open issue. `onClose` is set when it sits over another view (the board). */
+  /** The open issue. `onClose` is set when it sits over another view (the board, the Gantt chart). */
   const issuePanel = (onClose?: () => void) =>
     task && project ? (
       <IssuePanel
@@ -759,8 +808,8 @@ function Workspace({
                   onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
                 />
               )}
-              {/* The board has its own search next to the filters. */}
-              {(workspace.section === "issues" || workspace.section === "board") && (
+              {/* The board and the Gantt chart have their own search next to the filters. */}
+              {(workspace.section === "issues" || workspace.section === "board" || workspace.section === "gantt") && (
                 <Button variant="primary" icon="plus" onClick={workspace.startNewIssue}>New issue</Button>
               )}
             </>
@@ -795,11 +844,39 @@ function Workspace({
               onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
               onNewIssue={workspace.startNewIssue}
               onError={workspace.showNotice}
-              onClosePeek={workspace.closeBoardIssue}
+              onClosePeek={workspace.closePeek}
               peek={
                 workspace.creatingIssue
-                  ? newIssueChat(workspace.closeBoardIssue)
-                  : issuePanel(workspace.closeBoardIssue) ?? undefined
+                  ? newIssueChat(workspace.closePeek)
+                  : issuePanel(workspace.closePeek) ?? undefined
+              }
+            />
+          ) : workspace.section === "gantt" ? (
+            <IssueGantt
+              // Scroll position and collapsed rows belong to one project.
+              key={project.id}
+              project={project}
+              tasks={workspace.tasks}
+              issues={projectIssues}
+              settings={workspace.settings[project.id]}
+              loading={workspace.loading}
+              error={workspace.error}
+              onRetry={() => void workspace.refresh()}
+              selectedId={workspace.selectedId}
+              query={workspace.query}
+              filter={workspace.filter}
+              filterDefaults={defaultGanttFilters}
+              onQueryChange={workspace.setQuery}
+              onFilterChange={workspace.setFilter}
+              onClearFilters={clearFilters}
+              onOpen={(id) => workspace.selectTask(id, project.id)}
+              onSchedule={workspace.saveIssue}
+              onError={workspace.showNotice}
+              onClosePeek={workspace.closePeek}
+              peek={
+                workspace.creatingIssue
+                  ? newIssueChat(workspace.closePeek)
+                  : issuePanel(workspace.closePeek) ?? undefined
               }
             />
           ) : workspace.section === "settings" && settingsProject ? (
@@ -822,19 +899,6 @@ function Workspace({
                   <SentrySettings projectId={settingsProject.id} onBusyChange={setIntegrationBusy} />
                 ) : (
                   <p className="muted">Only the project owner can manage Sentry.</p>
-                )
-              }
-              yandexSettings={
-                settingsProject.role === "owner" ? (
-                  <ProjectIntegrationSettings
-                    projectId={settingsProject.id}
-                    onChanged={workspace.refresh}
-                    onBusyChange={setIntegrationBusy}
-                  />
-                ) : (
-                  <p className="muted">
-                    Only the project owner can manage Yandex Tracker.
-                  </p>
                 )
               }
             />

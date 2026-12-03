@@ -20,11 +20,13 @@ import {
 } from "./issue-settings";
 import { ProjectForm } from "./project-form";
 import { JiraSettings, type JiraActions } from "./jira-settings";
+import { YandexSettings, type YandexActions } from "./yandex-settings";
 import { ProjectFields, type FieldActions } from "./project-fields";
 import { formatDateTime } from "../../../lib/date-format";
 
 export type ProjectSettingsActions = {
   jira: JiraActions;
+  yandex: YandexActions;
   fields: FieldActions;
   issueSettings: IssueSettingsActions;
   update: (input: CreateProjectInput) => Promise<void>;
@@ -52,7 +54,7 @@ const titles: Record<Tab, { label: string; description: string }> = {
 };
 const providerDescriptions: Record<string, string> = {
   jira: "Connect a Jira project, map its people and fields, then import issues or export changes back.",
-  yandex: "Connect a queue, map its values, then import issues or push local changes.",
+  yandex: "Connect a Tracker queue, map its statuses and people, then import issues or push changes back.",
   github: "Connect an account and choose the repositories this project’s agents may work in.",
   gitlab: "Connect your GitLab instance and choose the repositories this project’s agents may work in.",
   sentry: "Every new Sentry issue becomes an issue here, and resolving it on either side resolves it on the other.",
@@ -63,7 +65,6 @@ export function ProjectSettingsPage({
   actions,
   onClose,
   onArchive,
-  yandexSettings,
   sentrySettings,
   gitSettings,
   localAppSettings,
@@ -73,7 +74,6 @@ export function ProjectSettingsPage({
   loadIntegrations: () => Promise<IntegrationSummary[]>;
   /** Owner-only. Archives the project; the caller navigates away afterwards. */
   onArchive?: (() => Promise<void>) | undefined;
-  yandexSettings?: ReactNode;
   sentrySettings?: ReactNode;
   gitSettings?: (provider: "github" | "gitlab") => ReactNode;
   localAppSettings?: ReactNode;
@@ -171,7 +171,7 @@ export function ProjectSettingsPage({
           ) : provider === "sentry" ? (
             sentrySettings
           ) : (
-            yandexSettings
+            <YandexSettings actions={actions.yandex} owner={owner} onBusyChange={setBusy} />
           )
         ) : (
           <IntegrationOverview owner={owner} load={loadIntegrations} onSelect={setProvider} />

@@ -10,6 +10,7 @@ export { SettingsSection, Note, Feedback, Disclosure } from "./components/ui/set
 export { ExportSettings, type ExportActions } from "./components/feature/project/export-settings";
 export { Pill, Badge, Chip } from "./components/ui/pill";
 export { Segmented } from "./components/ui/segmented";
+export { Switch } from "./components/ui/switch";
 export { StatusDot, Spinner, ProgressLine, statusColor } from "./components/ui/status";
 export { Menu } from "./components/ui/menu";
 export { cn } from "./components/ui/cn";
