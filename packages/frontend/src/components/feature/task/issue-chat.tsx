@@ -271,10 +271,13 @@ export function IssueChat({
   useEffect(() => {
     const element = descriptionMessage.current, root = stream.current;
     setPinOpen(false);
-    if (!active || !hasDescription || !element || !root) { setDescriptionHidden(false); return; }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry) return;
-      setDescriptionHidden(!entry.isIntersecting && entry.boundingClientRect.bottom <= (entry.rootBounds?.top ?? 0));
+    setDescriptionHidden(false);
+    if (!active || !hasDescription || !element || !root) return;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      // A hidden or not yet laid out chat (the list-only layout on phones) has no size: keep the last answer.
+      if (!entry?.rootBounds?.height || !entry.boundingClientRect.height) return;
+      setDescriptionHidden(!entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds.top);
     }, { root, rootMargin: "-56px 0px 0px 0px" });
     observer.observe(element);
     return () => observer.disconnect();
@@ -506,7 +509,11 @@ export function IssueChat({
           {descriptionHidden && (
           <div className="pointer-events-auto w-full max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
             {pinOpen ? (
-              <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="relative max-h-[min(50vh,420px)] overflow-y-auto rounded-xl py-2.5 pr-10 pl-3.5 outline-none" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); togglePin(false); } }}>
+              <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="relative rounded-xl outline-none" onKeyDown={(e) => {
+                // Handled here, so a peek around the issue does not close as well.
+                if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); togglePin(false); }
+              }}>
+                <div className="max-h-[min(50vh,420px)] overflow-y-auto py-2.5 pr-10 pl-3.5">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
                   <Icon name="pin" size={11} />
                   <span>Description · {authorName}</span>
@@ -515,6 +522,7 @@ export function IssueChat({
                   {issue.description.trim() && <AttachmentMarkdown text={issue.description.trim()} files={descriptionFiles} />}
                   {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
                 </MessageText>
+                </div>
                 <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => togglePin(false)} />
               </div>
             ) : (
