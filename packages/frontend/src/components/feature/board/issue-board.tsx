@@ -164,11 +164,8 @@ export function IssueBoard({
           </p>
         ) : (
           <div
-            className={cn(
-              "min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory",
-              // Keep the board's scrollbar beside the open issue on wider pages.
-              !!peek && "@min-[681px]/page:mr-[680px]",
-            )}
+            // Keep the board's scrollbar beside an issue docked to the side.
+            className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory"
             onClick={(event) => {
               // A click on the board itself, not on a card or control, puts the open issue away.
               if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();

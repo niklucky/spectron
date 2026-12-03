@@ -15,7 +15,7 @@ import type { IssueSettings, IssueState, IssueSummary } from "@spectron/shared";
 import { Button, IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { PageToolbar } from "../../ui/page-shell";
-import { PeekFrame, peekSpace, peekWidth } from "../../ui/peek";
+import { PeekFrame } from "../../ui/peek";
 import { Segmented } from "../../ui/segmented";
 import { StatusDot, statusColor } from "../../ui/status";
 import { cn } from "../../ui/cn";
@@ -139,6 +139,8 @@ export function IssueGantt({
   onClosePeek,
   today: todayProp,
 }: IssueGanttProps) {
+  // How much of the chart's right side an issue docked to the side covers; 0 when it floats.
+  const [cover, setCover] = useState(0);
   const [scale, setScale] = useState<GanttScale>(() => stored(scaleKey, (value) => (isGanttScale(value) ? value : undefined), "month"));
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
     () => new Set(stored(collapsedKey(project.id), (value) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : undefined), [])),
@@ -329,14 +331,14 @@ export function IssueGantt({
     if (!target.matches("[data-gantt-bar]")) return;
     const margin = 12;
     const left = frame.left + (corner.current?.offsetWidth ?? 0) + margin;
-    const right = frame.left + element.clientWidth - (peek ? Math.min(peekWidth, element.clientWidth) : 0) - margin;
+    const right = frame.left + element.clientWidth - Math.min(cover, element.clientWidth) - margin;
     if (box.left < left) element.scrollLeft -= left - box.left;
     // A bar wider than the lanes shows its start.
     else if (box.right > right) element.scrollLeft += Math.min(box.right - right, box.left - left);
   };
 
   // Next to the open issue a chart may have its issue column left and no lanes at all.
-  const lanesCovered = !!peek && view.width - view.pane - Math.min(peekWidth, view.width) < minLanes;
+  const lanesCovered = cover > 0 && view.width - view.pane - Math.min(cover, view.width) < minLanes;
   useEffect(() => {
     // A bar that was focused before its lane was covered hands focus to its row, which is still in sight.
     const active = document.activeElement;
@@ -352,7 +354,7 @@ export function IssueGantt({
   const covered = !!peek;
   useLayoutEffect(() => {
     for (const letGo of [...held.current]) letGo();
-  }, [range.start, range.end, dayWidth, view.width, view.pane, covered]);
+  }, [range.start, range.end, dayWidth, view.width, view.pane, covered, cover]);
 
   const anyBar = rows.some((row) => barOf(row.issue) || row.issue.id in pending);
   // Collapsing a parent hides rows, not issues: the count is what the filters left.
@@ -399,7 +401,7 @@ export function IssueGantt({
         />
         <QuickSearch value={query} onChange={onQueryChange} label="Search issues on the Gantt chart" />
       </PageToolbar>
-      <PeekFrame peek={peek} peekKey={selectedId} onClose={onClosePeek}>
+      <PeekFrame peek={peek} peekKey={selectedId} onClose={onClosePeek} onCover={setCover}>
         {error ? (
           <p ref={message} tabIndex={-1} className="m-auto px-6 text-center text-base text-ink-2 outline-none" role="alert">
             {error}{" "}
@@ -442,7 +444,7 @@ export function IssueGantt({
             <div
               className="flex min-h-full flex-col"
               // --gantt-cover: how much of the right side the open issue covers.
-              style={{ width: `calc(var(--gantt-pane) + ${width}px + var(--gantt-cover))`, "--gantt-cover": peek ? peekSpace : "0px" } as CSSProperties}
+              style={{ width: `calc(var(--gantt-pane) + ${width}px + var(--gantt-cover))`, "--gantt-cover": `${cover}px` } as CSSProperties}
             >
               <div className="sticky top-0 z-20 flex shrink-0 bg-surface hairline-b" style={{ height: headerHeight }}>
                 <div ref={corner} className="sticky left-0 z-10 flex w-[var(--gantt-pane)] shrink-0 items-end border-r border-line-soft bg-surface px-2 pb-1">

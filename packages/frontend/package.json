@@ -23,6 +23,7 @@
     "./tokens.css": "./src/styles/tokens/index.css",
     "./workspace.css": "./src/workspace.css",
     "./hooks/use-theme": "./src/hooks/use-theme.ts",
+    "./lib/leave-guard": "./src/lib/leave-guard.ts",
     "./components/feature/auth": "./src/components/feature/auth/index.ts",
     "./components/ui/pill": "./src/components/ui/pill/index.tsx",
     "./components/ui/segmented": "./src/components/ui/segmented/index.tsx",
@@ -40,10 +41,12 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "react": "^19.2.8"
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
   },
   "devDependencies": {
     "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
     "@xmldom/xmldom": "^0.9.12"
   },
   "dependencies": {

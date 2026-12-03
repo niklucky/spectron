@@ -29,13 +29,15 @@ const activity = (issue: IssueSummary) =>
   issue.readState?.activityAt && issue.readState.activityAt > issue.updatedAt ? issue.readState.activityAt : issue.updatedAt;
 
 type Match = { issue: IssueSummary; snippet: string | null };
+/** What the picker needs of the issue whose parent is chosen. A new issue has no id yet: pass "". */
+type ChildIssue = Pick<IssueSummary, "id" | "projectId" | "parentId">;
 
 /**
  * Issues of the same project that can parent `issue`. With no query: the most
  * recently active ones. With a query: every word must appear in the key, title
  * or description; key hits rank first, then title hits, then the most recent.
  */
-function parentMatches(issue: IssueSummary, issues: IssueSummary[], query: string): Match[] {
+function parentMatches(issue: ChildIssue, issues: IssueSummary[], query: string): Match[] {
   const invalid = descendantsOf(issue.id, issues);
   const candidates = issues
     .filter(i => i.projectId === issue.projectId && !i.deletedAt && !invalid.has(i.id))
@@ -78,7 +80,7 @@ function snippetOf(description: string, words: string[]) {
  * arrives after the panel was dismissed shows under the property instead.
  */
 export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onChange, onOpen }: {
-  issue: IssueSummary;
+  issue: ChildIssue;
   issues: IssueSummary[];
   settings: IssueSettings;
   disabled?: boolean | undefined;
@@ -86,7 +88,8 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
   busy?: boolean | undefined;
   /** Saves the parent; rejects with the reason it failed. */
   onChange: (parentId: string | null) => Promise<void>;
-  onOpen: (parent: IssueSummary) => void;
+  /** Opens the parent; leave out where that would lose work in progress (the issue form). */
+  onOpen?: ((parent: IssueSummary) => void) | undefined;
 }) {
   const parent = issue.parentId ? issues.find(i => i.id === issue.parentId) : undefined;
   const parentState = parent && settings.states.find(s => s.id === parent.stateId);
@@ -115,7 +118,8 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
         disabled={disabled}
         width={380}
         className="p-0"
-        triggerClassName="-ml-1.5 flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:not-disabled:bg-surface-2 aria-expanded:bg-surface-2 disabled:opacity-60"
+        // The negative margin makes the row 6px narrower than the button may be.
+        triggerClassName="-ml-1.5 flex h-6 min-w-0 max-w-[calc(100%+0.375rem)] items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:not-disabled:bg-surface-2 aria-expanded:bg-surface-2 disabled:opacity-60"
         trigger={parent ? (
           <>
             <StatusDot trigger={parentState?.trigger ?? "opened"} color={parentState?.color} size={7} className="shrink-0" />
@@ -137,7 +141,7 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
           />
         )}
       </Popover>
-      {parent && (
+      {parent && onOpen && (
         <button
           type="button"
           aria-label={`Open parent ${parent.key}`}
@@ -155,7 +159,7 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
 }
 
 function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick, onDone }: {
-  issue: IssueSummary;
+  issue: ChildIssue;
   issues: IssueSummary[];
   settings: IssueSettings;
   saving: boolean;

@@ -1,4 +1,6 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
+import { canLeave } from "@spectron/frontend/lib/leave-guard";
+import { historyMoves, type HistoryMoves } from "../lib/history-moves";
 import {
   defaultGanttFilters,
   defaultTaskFiltersForView,
@@ -6,6 +8,7 @@ import {
   refreshDateClock,
   resolveDatePeriod,
   type TaskFilters,
+  type NewIssueFields,
   snoozeUntilLabel,
 } from "@spectron/frontend/components/feature/task";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -92,6 +95,10 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => media.removeEventListener("change", update);
   }, []);
   const [route, setRoute] = useState(() => readRoute(projects));
+  // Back and Forward can be refused by a form with unsaved changes; this keeps track of where the app is in history.
+  const moves = useRef<HistoryMoves | null>(null);
+  moves.current ??= historyMoves();
+  const push = moves.current.push;
   const [mobileChat, setMobileChat] = useState(() => !!route.id);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
   const [settings, setSettings] = useState<Record<string, IssueSettings>>({});
@@ -254,15 +261,25 @@ export function useWorkspace(projects: Project[], userId: string) {
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      const next = readRoute(projects);
-      setRoute(next);
-      setQuery("");
-      setMobileChat(!!next.id);
+    const onHashChange = (event: HashChangeEvent) => {
+      const apply = () => {
+        const next = readRoute(projects);
+        setRoute(next);
+        setQuery("");
+        setMobileChat(!!next.id);
+      };
+      // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
+      // moved, so it is moved back to where the form is while the form asks; "Discard" repeats the move.
+      moves.current!.hashChanged(event, canLeave, apply);
     };
+    const onPopState = () => moves.current!.popped();
     setRoute(readRoute(projects));
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onPopState);
+    };
   }, [projects]);
   useEffect(() => {
     if (!notice) return;
@@ -275,17 +292,40 @@ export function useWorkspace(projects: Project[], userId: string) {
    * from; it rides in the URL so Back and Forward restore the draft with its
    * column.
    */
-  const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
+  /** Makes the route current with its own history entry, asking nobody. */
+  const enter = (to: Route) => {
+    push(isPeekSection(to.section) ? peekHash(to.project, to.section, to.id, to.stateId) : taskHash(to.project, to.id, to.isFlow));
+    setRoute(to);
+  };
+  const routeTo = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = ""): Route => {
     const section: ProjectSection = over && !isFlow ? over : "issues";
-    if (section !== "board" || id !== "new") stateId = "";
-    history.pushState(null, "", isPeekSection(section) ? peekHash(project, section, id, stateId) : taskHash(project, id, isFlow));
-    setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId });
+    return { view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId: section === "board" && id === "new" ? stateId : "" };
+  };
+  /** Already there (an issue opened by its key is the same issue): nothing to leave, so nothing to ask a form about. */
+  const here = (to: Route) =>
+    to.view === route.view && to.isFlow === route.isFlow && to.project === route.project && to.section === route.section && to.id === (task?.id ?? route.id) && to.stateId === route.stateId;
+  const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
+    // An issue form with unsaved changes asks about them first.
+    if (!canLeave()) return false;
+    enter(routeTo(project, id, isFlow, over, stateId));
+    return true;
+  };
+  /**
+   * Runs a step that leaves the current view. A form with unsaved changes
+   * stops it and asks; "Discard" there runs the step after all.
+   */
+  const leaving = (step: () => void) => {
+    if (canLeave(step)) step();
   };
   /** Where an issue of `project` opens: over the current view when that view shows this project. */
   const over = (project: string) => (project === route.project ? peekSection : null);
   const navigateSection = (project: string, section: ProjectSection) => {
-    history.pushState(null, "", sectionHash(project, section));
+    // The tab that is already showing, with nothing open over it: no second history entry for the same place.
+    if (route.view === "project" && route.project === project && route.section === section && !route.id) return true;
+    if (!canLeave()) return false;
+    push(sectionHash(project, section));
     setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
+    return true;
   };
   const newIssueStateId =
     route.id === "new" && settings[route.project]?.states.some((state) => state.id === route.stateId && !state.deletedAt)
@@ -393,7 +433,7 @@ export function useWorkspace(projects: Project[], userId: string) {
           current.project === row.projectId &&
           (current.id === row.id || current.id === row.key)
         ) {
-          history.replaceState(null, "", peekHash(current.project, current.section, ""));
+          moves.current!.replace(peekHash(current.project, current.section, ""));
           setRoute({ ...current, id: "" });
           setMobileChat(false);
         }
@@ -403,32 +443,38 @@ export function useWorkspace(projects: Project[], userId: string) {
     },
     [apply, projects, refresh],
   );
-  const createTask = async (
-    title: string,
+  /**
+   * Creates an issue from what the person set; the server fills in the rest.
+   * A type left out means the project's default type.
+   */
+  const createIssue = async (
     projectId: string,
+    fields: NewIssueFields,
     projectFileIds: string[] = [],
   ) => {
-    // The column from the draft's link. A link can outlive its column: one that is
-    // unknown or removed falls back to the project's default state. The states may
-    // not have loaded yet when a deep link is submitted at once, so ask for them.
+    // The column from the draft's link, unless the form chose a state itself. A link
+    // can outlive its column: one that is unknown or removed falls back to the
+    // project's default state. The states may not have loaded yet when a deep link
+    // is submitted at once, so ask for them.
     let stateId: string | null = null;
-    if (projectId === route.project && route.id === "new" && route.stateId) {
+    if (!fields.stateId && projectId === route.project && route.id === "new" && route.stateId) {
       const { states } = settings[projectId] ?? (await trpc.issues.settings.query({ projectId }));
       if (states.some((state) => state.id === route.stateId && !state.deletedAt)) stateId = route.stateId;
     }
     const row = await trpc.issues.create.mutate({
       projectId,
-      ...firstMessageFields(title),
+      ...fields,
       ...(stateId ? { stateId } : {}),
       projectFileIds,
-      useDefaultIssueType: true,
+      useDefaultIssueType: fields.issueTypeId === undefined,
     });
     apply(row);
     try {
       sessionStorage.setItem("issue-view", "chat");
     } catch {}
     await refresh();
-    navigate(projectId, row.id, route.isFlow, over(projectId));
+    // Not through the guard: the form that made this issue holds itself until it is taken away here.
+    enter(routeTo(projectId, row.id, route.isFlow, over(projectId)));
     setQuery("");
     setMobileChat(true);
     setModal(null);
@@ -448,17 +494,26 @@ export function useWorkspace(projects: Project[], userId: string) {
     creatingIssue: route.id === "new",
     /** `stateId` starts the issue in that state; it is ignored unless it is a string (click handlers pass events). */
     startNewIssue: (stateId?: unknown) => {
-      navigate(route.project, "new", route.isFlow, peekSection, typeof stateId === "string" ? stateId : "");
-      setMobileChat(true);
+      const column = typeof stateId === "string" ? stateId : "";
+      // Asked for again while it is open: the draft stays as it is.
+      if (here(routeTo(route.project, "new", route.isFlow, peekSection, column))) return setMobileChat(true);
+      leaving(() => {
+        if (navigate(route.project, "new", route.isFlow, peekSection, column)) setMobileChat(true);
+      });
     },
     newIssueStateId,
     /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
     newIssueDraftKey: route.id === "new" ? route.stateId : "",
     /** Puts away the issue opened over the board or the Gantt chart. */
-    closePeek: () => {
-      navigate(route.project, "", false, peekSection);
-      setMobileChat(false);
-    },
+    closePeek: () =>
+      leaving(() => {
+        if (navigate(route.project, "", false, peekSection)) setMobileChat(false);
+      }),
+    /** Leaves a new issue that was not created: back to the view it was started from. */
+    cancelNewIssue: () =>
+      leaving(() => {
+        if (navigate(route.project, "", route.isFlow, peekSection)) setMobileChat(false);
+      }),
     tasks,
     snoozeActions,
     snoozeClock,
@@ -486,32 +541,45 @@ export function useWorkspace(projects: Project[], userId: string) {
     notice,
     showNotice: setNotice,
     openModal: setModal,
-    createTask,
+    createIssue,
+    /** A one-line issue, from the quick dialog. */
+    createTask: (title: string, projectId: string) => createIssue(projectId, firstMessageFields(title)),
     selectTask: (id: string, project: string) => {
-      navigate(project, id, route.isFlow, over(project));
-      setMobileChat(true);
+      // The issue that is already open, with a form over it or not, stays as it is.
+      if (here(routeTo(project, id, route.isFlow, over(project)))) return setMobileChat(true);
+      leaving(() => {
+        if (navigate(project, id, route.isFlow, over(project))) setMobileChat(true);
+      });
     },
     selectFlow: () => {
-      navigate(route.project, task?.id ?? "", true);
-      setQuery("");
-      setMobileChat(false);
+      const stay = here(routeTo(route.project, task?.id ?? "", true));
+      const show = () => {
+        if (!stay && !navigate(route.project, task?.id ?? "", true)) return;
+        setQuery("");
+        setMobileChat(false);
+      };
+      if (stay) show();
+      else leaving(show);
     },
-    selectProject: (id: string, section: ProjectSection = defaultProjectSection) => {
-      navigateSection(id, section);
-      setQuery("");
-      setMobileChat(false);
-    },
-    selectSection: (section: ProjectSection) => {
-      navigateSection(route.project, section);
-      setQuery("");
-      setMobileChat(false);
-    },
-    selectOverview: () => {
-      history.pushState(null, "", "#overview");
-      setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
-      setQuery("");
-      setMobileChat(false);
-    },
+    selectProject: (id: string, section: ProjectSection = defaultProjectSection) =>
+      leaving(() => {
+        if (!navigateSection(id, section)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    selectSection: (section: ProjectSection) =>
+      leaving(() => {
+        if (!navigateSection(route.project, section)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    selectOverview: () =>
+      leaving(() => {
+        push("#overview");
+        setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
+        setQuery("");
+        setMobileChat(false);
+      }),
     copyTaskLink: () => {
       if (task)
         void navigator.clipboard

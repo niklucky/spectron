@@ -1,43 +1,58 @@
-import { officeFileFormat } from "../../../lib/office-file-format";
-import { ISSUE_DESCRIPTION_MAX_LENGTH, textFileFormat } from "@spectron/shared";
+import { ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { ComposerShell, SendButton } from "../../ui/chat";
 import { IconButton } from "../../ui/button";
+import { PeekControls } from "../../ui/peek";
 import { AttachmentPreview } from "./issue-files";
-import type { IssueFileActions } from "./issue-files";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectMark } from "../project";
-import { Icon } from "../../ui/icon";
 import { MessageMarkdown } from "../../ui/message-markdown";
 import { useDictation } from "./use-dictation";
+import type { DraftFiles } from "./draft-files";
 import type { Project } from "./types";
 
+/**
+ * The quick way to start an issue: one message, whose first line becomes the
+ * title. The text, the files and the project are held by `NewIssue`, so they
+ * survive a switch to the form and back.
+ */
 export function NewIssueChat({
-  project,
+  destination,
   projects,
   isFlow,
+  draft,
+  onDraftChange,
+  onProjectChange,
+  files: attached,
   onCreate,
   onBack,
   onClose,
   stateName,
-  fileActions,
+  switcher,
+  note,
+  question,
 }: {
-  /** Shown over another view (the board): adds a close control at every width. */
+  /** Shown over another view (the board): adds the window's controls at every width. */
   onClose?: (() => void) | undefined;
   /** The state the issue starts in, when it isn't the project default. */
   stateName?: string | undefined;
-  project: string;
+  /** The project the issue will be created in. */
+  destination: Project;
   projects: Project[];
   isFlow: boolean;
-  onCreate: (
-    message: string,
-    projectId: string,
-    projectFileIds?: string[],
-  ) => Promise<void>;
-  fileActions: Pick<IssueFileActions, "upload" | "limits">;
+  draft: string;
+  onDraftChange: (draft: string) => void;
+  onProjectChange: (projectId: string) => void;
+  files: DraftFiles;
+  /** Creates the issue from the message; reports upload progress as text. */
+  onCreate: (message: string, onProgress: (text: string) => void) => Promise<void>;
   onBack: () => void;
+  /** The control that switches to the form, shown in the top right corner. */
+  switcher?: ReactNode;
+  /** Replaces the line under the message box. */
+  note?: ReactNode;
+  /** A question about the draft, shown in that line's place until it is answered. */
+  question?: ReactNode;
 }) {
-  const [draft, setDraft] = useState(""),
-    [projectId, setProjectId] = useState(project);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [preview, setPreview] = useState(false),
@@ -45,76 +60,28 @@ export function NewIssueChat({
       navigator.language.startsWith("ru") ? "ru-RU" : "en-US",
     );
   const editor = useRef<HTMLTextAreaElement>(null);
-  const voice = useDictation((text) =>
-    setDraft((previous) =>
-      `${previous}${previous && !/\s$/.test(previous) ? " " : ""}${text}`.slice(
-        0,
-        ISSUE_DESCRIPTION_MAX_LENGTH,
-      ),
-    ),
-  );
-  const destination =
-    projects.find((p) => p.id === (isFlow ? projectId : project)) ??
-    projects[0]!;
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  const voice = useDictation((text) => {
+    const previous = latestDraft.current;
+    onDraftChange(`${previous}${previous && !/\s$/.test(previous) ? " " : ""}${text}`.slice(0, ISSUE_DESCRIPTION_MAX_LENGTH));
+  });
   const fileInput = useRef<HTMLInputElement>(null);
-  const uploaded = useRef(new Map<File, { projectId: string; id: string }>());
-  const [files, setFiles] = useState<File[]>([]);
+  const files = attached.files;
+  const previews = attached.previews;
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState("");
-  const previews = useMemo(() => {
-    const map = new Map<File, string>();
-    for (const file of files)
-      if (file.type.startsWith("image/") || file.type.startsWith("video/") || textFileFormat(file.name, file.type) || officeFileFormat(file.name, file.type)) map.set(file, URL.createObjectURL(file));
-    return map;
-  }, [files]);
-  useEffect(() => () => { for (const url of previews.values()) URL.revokeObjectURL(url); }, [previews]);
   const addFiles = (incoming: File[]) => {
     if (busy) return;
     setError("");
-    setFiles((previous) => {
-      const next = [...previous];
-      for (const file of incoming) {
-        if (
-          !next.some(
-            (f) =>
-              f.name === file.name &&
-              f.size === file.size &&
-              f.lastModified === file.lastModified,
-          )
-        )
-          next.push(file);
-      }
-      return next;
-    });
+    attached.add(incoming);
   };
   const send = async () => {
     if (busy || voice.listening || (!draft.trim() && !files.length)) return;
     setBusy(true);
     setError("");
     try {
-      if (files.length > 20)
-        throw new Error("Attach up to 20 files per issue.");
-      const ids: string[] = [];
-      if (files.length) {
-        const { maxBytes } = await fileActions.limits();
-        const tooLarge = files.find((file) => file.size > maxBytes);
-        if (tooLarge)
-          throw new Error(
-            `${tooLarge.name} exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB file limit.`,
-          );
-        for (const [index, file] of files.entries()) {
-          setProgress(`Uploading ${index + 1} of ${files.length}…`);
-          let saved = uploaded.current.get(file);
-          if (!saved || saved.projectId !== destination.id) {
-            const row = await fileActions.upload(destination.id, file);
-            saved = { projectId: destination.id, id: row.projectFileId };
-            uploaded.current.set(file, saved);
-          }
-          ids.push(saved.id);
-        }
-      }
-      setProgress("Creating issue…");
-      await onCreate(draft.trim() || files[0]!.name, destination.id, ids);
+      await onCreate(draft.trim() || files[0]!.name, setProgress);
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -126,21 +93,59 @@ export function NewIssueChat({
     }
   };
   const projectMark = destination;
+  // The message box grows with the text for as long as the column has room; only then does it scroll.
+  const scroller = useRef<HTMLDivElement>(null);
+  const hero = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  // Answered with "Keep editing", the question hands the keyboard back to the message.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !question) editor.current?.focus();
+    asked.current = !!question;
+  }, [question]);
+  useLayoutEffect(() => {
+    const el = editor.current;
+    const column = scroller.current;
+    if (!el || !column) return;
+    const fit = () => {
+      el.style.height = "auto";
+      const least = el.offsetHeight;
+      // Everything in the column but the text, and the space kept under it to mirror the header strip.
+      const rest = (box.current?.getBoundingClientRect().bottom ?? 0) - (hero.current?.getBoundingClientRect().top ?? 0) - least;
+      const room = column.clientHeight - 56 - rest;
+      el.style.height = `${Math.max(least, Math.min(el.scrollHeight, room))}px`;
+      el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? "auto" : "hidden";
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(column);
+    // The line under the box changes height when it turns into a question.
+    if (foot.current) observer.observe(foot.current);
+    return () => observer.disconnect();
+  }, [draft, preview, files.length, voice.listening, voice.interim, voice.error, progress, error]);
   return (
-    <section className="chat-column relative flex min-w-0 flex-col items-center justify-center bg-surface px-8 py-8" aria-label="New issue chat">
-      {onClose ? (
-        <IconButton icon="close" label="Close" className="absolute top-3 left-3" onClick={onClose} />
-      ) : (
-        <button type="button" className="absolute top-4 left-4 hidden text-sm text-accent-ink max-[700px]:block" onClick={onBack}>
-          ← Back to tasks
-        </button>
-      )}
-      <div className="mb-7 flex flex-col items-center text-center">
+    <section className="chat-column flex min-w-0 flex-col bg-surface" aria-label="New issue chat">
+      <div data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5">
+        {onClose ? (
+          <PeekControls onClose={onClose} />
+        ) : (
+          <button type="button" className="hidden text-sm text-accent-ink max-[700px]:block" onClick={onBack}>
+            ← Back to tasks
+          </button>
+        )}
+        <span className="flex-1" />
+        {switcher}
+      </div>
+      {/* Centered while it fits (the space under it mirrors the header); a window too short for it scrolls instead of cutting it off. */}
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-14">
+      <div className="my-auto flex w-full flex-col items-center">
+      <div ref={hero} className="mb-7 flex flex-col items-center text-center">
         <ProjectMark project={projectMark} size="lg" className="mb-4" />
         <h1 className="text-2xl font-semibold tracking-[-0.02em]">What are we working on?</h1>
         <p className="mt-2 text-md text-ink-2">Send your first message to create an issue in {destination.name}{stateName ? `, in ${stateName}` : ""}.</p>
       </div>
-      <div className="w-full max-w-[680px]">
+      <div ref={box} className="w-full max-w-[680px]">
         <ComposerShell
           className={dragging ? "outline-2 outline-dashed outline-accent outline-offset-4" : undefined}
           onDragOver={(e) => {
@@ -175,7 +180,7 @@ export function NewIssueChat({
                     contentType={file.type || "application/octet-stream"}
                     src={previews.get(file)}
                     busy={busy}
-                    onRemove={() => setFiles((previous) => previous.filter((f) => f !== file))}
+                    onRemove={() => attached.remove(file)}
                   />
                 ))}
               </>
@@ -185,7 +190,7 @@ export function NewIssueChat({
             isFlow && projects.length > 1 ? (
               <label className="inline-flex h-[26px] items-center gap-1.5 rounded-md bg-surface-3 pr-1.5 pl-2 text-sm font-medium text-ink-2">
                 <ProjectMark project={destination} size="xs" />
-                <select aria-label="Issue project" className="bg-transparent text-sm font-medium text-ink outline-none" value={destination.id} disabled={busy || voice.listening} onChange={(e) => setProjectId(e.target.value)}>
+                <select aria-label="Issue project" className="bg-transparent text-sm font-medium text-ink outline-none" value={destination.id} disabled={busy || voice.listening} onChange={(e) => onProjectChange(e.target.value)}>
                   {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </label>
@@ -223,21 +228,23 @@ export function NewIssueChat({
               value={draft}
               maxLength={ISSUE_DESCRIPTION_MAX_LENGTH}
               disabled={busy || voice.listening}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => onDraftChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
                 }
               }}
-              className="composer-writing-area block max-h-[40vh] w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1 text-base text-ink outline-none placeholder:text-ink-3 disabled:opacity-60"
+              className="composer-writing-area block w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1 text-base text-ink outline-none placeholder:text-ink-3 disabled:opacity-60"
             />
           )}
           {voice.listening && <p className="px-3.5 pb-1 text-sm text-ink-2" role="status">{voice.interim || "Listening…"}</p>}
           {progress && <p className="px-3.5 pb-1 text-sm text-ink-3" role="status">{progress}</p>}
           {(error || voice.error) && <p role="alert" className="px-3.5 pb-1 text-sm text-bad">{error || voice.error}</p>}
         </ComposerShell>
-        <p className="mt-3 text-center text-xs text-ink-3">Formatting and details are saved in the description.</p>
+        <div ref={foot} className="mt-3 text-center text-xs text-ink-3">{question ?? note ?? "Formatting and details are saved in the description."}</div>
+      </div>
+      </div>
       </div>
     </section>
   );

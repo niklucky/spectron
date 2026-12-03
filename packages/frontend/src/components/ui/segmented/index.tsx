@@ -14,6 +14,7 @@ export function Segmented<T extends string>({
   onChange,
   label,
   size = "md",
+  disabled = false,
   className = "",
 }: {
   value: T;
@@ -21,6 +22,7 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
   label: string;
   size?: "sm" | "md" | undefined;
+  disabled?: boolean | undefined;
   className?: string | undefined;
 }) {
   return (
@@ -38,13 +40,14 @@ export function Segmented<T extends string>({
           type="button"
           title={option.title}
           aria-pressed={option.value === value}
+          disabled={disabled}
           onClick={() => onChange(option.value)}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors",
+            "inline-flex items-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors disabled:opacity-60",
             size === "sm" ? "h-6 px-2 text-xs" : "h-[26px] px-2.5 text-sm",
             option.value === value
               ? "bg-surface text-ink shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--sp-line-soft)]"
-              : "text-ink-2 hover:text-ink",
+              : "text-ink-2 hover:not-disabled:text-ink",
           )}
         >
           {option.label}

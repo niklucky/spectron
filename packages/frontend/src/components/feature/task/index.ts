@@ -7,7 +7,9 @@ export type { IssuePanelActions } from "./issue-panel";
 
 export { defaultTaskFilters, defaultGanttFilters, defaultTaskFiltersForView } from "./task-filters";
 export type { TaskFilters } from "./task-filters";
-export { NewIssueChat } from "./new-issue-chat";
+export { NewIssue } from "./new-issue";
+export { IssueForm } from "./issue-form";
+export type { NewIssueFields } from "./issue-form";
 
 export { matchesDatePeriod, matchesResolvedDatePeriod, resolveDatePeriod, refreshDateClock } from "./date-period";
 export { SnoozeMenu, CustomSnoozeDialog, snoozeUntilLabel } from "./snooze";

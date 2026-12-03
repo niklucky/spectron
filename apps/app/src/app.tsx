@@ -1,4 +1,5 @@
 import { jiraImportActivity } from "@spectron/shared";
+import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import { exportActionsFor } from "./lib/export-actions";
 import { GitSettings } from "./git-settings";
 import { SentrySettings } from "./sentry-settings";
@@ -17,7 +18,7 @@ import { AccountMenu, AISettingsPage } from "@spectron/frontend/components/featu
 import { aiActions, apiTokenActions } from "./lib/ai-actions";
 import {
   TaskList,
-  NewIssueChat,
+  NewIssue,
   defaultTaskFilters,
   defaultGanttFilters,
   IssuePanel,
@@ -121,6 +122,11 @@ function Workspace({
       ? workspace.project
       : null;
   const [aiSettings, setAISettings] = useState(false);
+  // The page replaces the workspace, so an issue form with unsaved changes is asked first.
+  const openAISettings = () => {
+    const show = () => setAISettings(true);
+    if (!integrationBusy && canLeave(show)) show();
+  };
   const settingsProject = projectState.projects.find(
     (item) => item.id === settingsId && item.state === "active",
   );
@@ -322,7 +328,7 @@ function Workspace({
                 onSelect: go(item.section),
               }))
             : []),
-          { id: "nav:agents", label: "AI connections & agents", icon: "sparkle" as const, onSelect: () => { if (!integrationBusy) setAISettings(true); } },
+          { id: "nav:agents", label: "AI connections & agents", icon: "sparkle" as const, onSelect: openAISettings },
         ],
         limit: 4,
       },
@@ -642,15 +648,22 @@ function Workspace({
     (state) => state.id === workspace.newIssueStateId,
   );
   const newIssueChat = (onClose?: () => void) => (
-    <NewIssueChat
+    <NewIssue
       // Keyed by the link, not the resolved state: a settings refresh must not remount a draft in progress.
       key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueDraftKey}`}
       project={workspace.project}
       projects={projects}
       isFlow={workspace.isFlow}
-      onCreate={workspace.createTask}
-      fileActions={issueActions.files}
+      settings={workspace.settings}
+      issues={workspace.allIssues}
+      stateId={workspace.newIssueStateId}
       stateName={newIssueState && !newIssueState.isDefault ? newIssueState.name : undefined}
+      fileActions={issueActions.files}
+      loadMembers={issueActions.members}
+      canCreateTag={issueActions.canCreateTag}
+      createTag={issueActions.createTag}
+      onCreate={workspace.createIssue}
+      onCancel={workspace.cancelNewIssue}
       onBack={onClose ?? (() => workspace.setMobileChat(false))}
       onClose={onClose}
     />
@@ -730,7 +743,7 @@ function Workspace({
         onSelectFlow={() => { if (!integrationBusy) { setAISettings(false); workspace.selectFlow(); } }}
         onOpenOverview={() => { if (!integrationBusy) { setAISettings(false); workspace.selectOverview(); } }}
         onCreateProject={projectState.openCreate}
-        onOpenAgents={() => { if (!integrationBusy) setAISettings(true); }}
+        onOpenAgents={openAISettings}
         footer={
           <VersionSlot
             version={appVersion}
@@ -753,7 +766,7 @@ function Workspace({
             onThemeChange={workspace.setTheme}
             onAction={(action) => {
               if (action === "ai") {
-                if (!integrationBusy) setAISettings(true);
+                openAISettings();
               } else if (action === "signout") {
                 void authClient
                   .signOut()

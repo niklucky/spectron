@@ -513,7 +513,7 @@ export function IssueChat({
                 // An attachment viewer opened from the pin closes first: it listens on window while focus stays here.
                 // Otherwise handled, so a peek around the issue does not close as well.
                 if (e.key !== "Escape" || e.defaultPrevented || !e.currentTarget.contains(e.target as Node) ||
-                    document.querySelector("dialog[open], [aria-modal='true'], :popover-open")) return;
+                    document.querySelector("dialog[open], [aria-modal='true']:not([data-peek-panel]), :popover-open")) return;
                 e.preventDefault();
                 e.stopPropagation();
                 togglePin(false);
