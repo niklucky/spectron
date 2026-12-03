@@ -104,6 +104,9 @@ export function PeekControls({ onClose, closeLabel = "Close" }: { onClose: () =>
   );
 }
 
+/** Dialogs and other modal layers that sit above the issue window; the window itself is not one of them. */
+const layers = "dialog[open], [aria-modal='true']:not([data-peek-panel])";
+
 /* ---------- Resize handles ---------- */
 
 const edgeClass: Record<ResizeEdge, string> = {
@@ -268,7 +271,7 @@ export function PeekFrame({
     // before the event reaches the window, so look for them on the way down.
     let layered = false;
     const capture = (event: KeyboardEvent) => {
-      if (event.key === "Escape") layered = !!document.querySelector("dialog[open], [aria-modal='true'], :popover-open");
+      if (event.key === "Escape") layered = !!document.querySelector(`${layers}, :popover-open`);
     };
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || layered) return;
@@ -310,6 +313,36 @@ export function PeekFrame({
   useEffect(() => {
     if (open && !panel.current?.contains(document.activeElement)) panel.current?.focus();
   }, [open, peekKey]);
+  // Maximized, the window is modal: the page behind it is dimmed and takes no clicks, so the keyboard stays in
+  // the window too. Tab wraps around inside it, and focus that lands behind it comes back.
+  const modal = open && layout.maximized;
+  useEffect(() => {
+    if (!modal) return;
+    const within = (node: EventTarget | null) => node instanceof Element && (!!panel.current?.contains(node) || !!node.closest(`${layers}, [popover]`));
+    const focusin = (event: FocusEvent) => {
+      if (!within(event.target)) panel.current?.focus();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      const root = panel.current;
+      const active = document.activeElement;
+      if (event.key !== "Tab" || !root || !active || !root.contains(active)) return;
+      const stops = Array.from(root.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")).filter(
+        (element) => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0,
+      );
+      const first = stops[0], last = stops[stops.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey ? active === first || active === root : active === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener("focusin", focusin);
+    document.addEventListener("keydown", keydown);
+    return () => {
+      document.removeEventListener("focusin", focusin);
+      document.removeEventListener("keydown", keydown);
+    };
+  }, [modal]);
   useEffect(() => {
     if (!open) return;
     // Runs after the commit that closed the window, when the view is no longer inert.
@@ -425,6 +458,7 @@ export function PeekFrame({
               data-peek-panel
               data-peek-mode={layout.maximized ? "maximized" : layout.mode}
               role="dialog"
+              aria-modal={modal || undefined}
               aria-label={label}
               tabIndex={-1}
               // Until the view is measured there is nowhere to dock.

@@ -6,7 +6,7 @@ import { OptionPicker } from "../../ui/picker";
 import { Segmented } from "../../ui/segmented";
 import { ProjectMark } from "../project";
 import { useDraftFiles } from "./draft-files";
-import { IssueForm, type NewIssueFields } from "./issue-form";
+import { IssueForm, type IssueFormDraft, type NewIssueFields } from "./issue-form";
 import { AttachmentPreview, type IssueFileActions } from "./issue-files";
 import { NewIssueChat } from "./new-issue-chat";
 import type { Project } from "./types";
@@ -82,9 +82,26 @@ export function NewIssue({
   const destination = projects.find((p) => p.id === (isFlow ? projectId : project)) ?? projects[0]!;
   const files = useDraftFiles(fileActions);
   const [message, setMessage] = useState("");
-  // The form's text as last typed; it becomes the message when switching back.
-  const formText = useRef({ title: "", description: "" });
+  // The form as last written, the project it was written for, and the message it was turned into for the Chat view.
+  // `lead` is the title line that message opens with when the form's description didn't already carry it.
+  const formDraft = useRef<{ projectId: string; draft: IssueFormDraft; message: string | null; lead: string } | null>(null);
+  // What the form starts from when it is shown.
+  const [formStart, setFormStart] = useState<Partial<IssueFormDraft>>({});
   const [status, setStatus] = useState("");
+  // One create at a time, whichever view started it; the views can't be switched meanwhile.
+  const [creating, setCreating] = useState(false);
+  const lock = useRef(false);
+  const once = async (run: () => Promise<void>) => {
+    if (lock.current) return;
+    lock.current = true;
+    setCreating(true);
+    try {
+      await run();
+    } finally {
+      lock.current = false;
+      setCreating(false);
+    }
+  };
 
   const [members, setMembers] = useState<ProjectMemberSummary[]>([]);
   useEffect(() => {
@@ -97,9 +114,26 @@ export function NewIssue({
   }, [view, destination.id, loadMembers]);
 
   const setView = (next: View) => {
-    if (next === view) return;
-    if (next === "form") formText.current = firstMessageFields(message);
-    else setMessage(messageOf(formText.current.title, formText.current.description));
+    if (next === view || creating) return;
+    const last = formDraft.current;
+    if (next === "chat") {
+      if (last) {
+        const { title = "", description = "" } = last.draft.fields;
+        last.message = messageOf(title, description);
+        last.lead = title.trim() && last.message !== description ? `${title}\n\n` : "";
+        setMessage(last.message);
+      }
+    } else if (last && last.projectId === destination.id && last.message === message) {
+      // Nothing was changed in the Chat view: the form comes back as it was left.
+      setFormStart(last.draft);
+    } else if (last && last.projectId === destination.id) {
+      // The text was edited as a message. While it still opens with the form's title, the rest is the description.
+      const text = last.lead && message.startsWith(last.lead) ? { title: last.draft.fields.title ?? "", description: message.slice(last.lead.length) } : firstMessageFields(message);
+      setFormStart({ ...last.draft, fields: { ...last.draft.fields, ...text } });
+    } else {
+      // Fields set for another project mean nothing here; only the text comes along.
+      setFormStart({ fields: firstMessageFields(message) });
+    }
     setViewState(next);
     try {
       localStorage.setItem(storageKey, JSON.stringify({ ...readViews(), [surface]: next }));
@@ -112,6 +146,7 @@ export function NewIssue({
       label="How to write the issue"
       size="sm"
       value={view}
+      disabled={creating}
       onChange={setView}
       options={[
         { value: "chat", label: "Chat", title: "One message; its first line becomes the title" },
@@ -134,11 +169,13 @@ export function NewIssue({
         switcher={switcher}
         onBack={onBack}
         onClose={onClose}
-        onCreate={async (text, onProgress) => {
-          const ids = await files.upload(destination.id, onProgress);
-          onProgress("Creating issue…");
-          await onCreate(destination.id, firstMessageFields(text), ids);
-        }}
+        onCreate={(text, onProgress) =>
+          once(async () => {
+            const ids = await files.upload(destination.id, onProgress);
+            onProgress("Creating issue…");
+            await onCreate(destination.id, firstMessageFields(text), ids);
+          })
+        }
       />
     );
 
@@ -151,7 +188,8 @@ export function NewIssue({
           settings={settings[destination.id] ?? noSettings}
           issues={issues}
           members={members}
-          seed={{ ...formText.current, ...(fromColumn ? { stateId } : {}) }}
+          seed={fromColumn ? { stateId } : undefined}
+          draft={formStart}
           heading={
             <>
               {isFlow && projects.length > 1 ? (
@@ -196,16 +234,18 @@ export function NewIssue({
           status={status}
           submitLabel="Create issue"
           busyLabel="Creating…"
-          onChange={(fields) => { formText.current = { title: fields.title, description: fields.description }; }}
-          onSubmit={async (fields) => {
-            try {
-              const ids = await files.upload(destination.id, setStatus);
-              setStatus("Creating issue…");
-              await onCreate(destination.id, { ...fields, title: fields.title || files.files[0]?.name || "" }, ids);
-            } finally {
-              setStatus("");
-            }
-          }}
+          onDraft={(draft) => { formDraft.current = { projectId: destination.id, draft, message: null, lead: "" }; }}
+          onSubmit={(fields) =>
+            once(async () => {
+              try {
+                const ids = await files.upload(destination.id, setStatus);
+                setStatus("Creating issue…");
+                await onCreate(destination.id, { ...fields, title: fields.title || files.files[0]?.name || "" }, ids);
+              } finally {
+                setStatus("");
+              }
+            })
+          }
           onCancel={onCancel}
           onClose={onClose}
           createTag={createTag && canCreateTag?.(destination.id) ? (name) => createTag(destination.id, name) : undefined}

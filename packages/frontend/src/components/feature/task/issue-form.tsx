@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ISSUE_DESCRIPTION_MAX_LENGTH,
   ISSUE_TITLE_MAX_LENGTH,
@@ -30,6 +30,23 @@ export type NewIssueFields = Partial<IssueFields> & { title: string };
 
 /** The form's own state: a type left `undefined` is the project's default type, whatever that is when the issue is created. */
 type FormFields = Omit<IssueFields, "issueTypeId"> & { issueTypeId: string | null | undefined };
+
+/**
+ * A new issue as far as it has been written: what whoever shows the form keeps
+ * to bring it back as it was (after a visit to the Chat view, say).
+ */
+export type IssueFormDraft = {
+  fields: Partial<FormFields>;
+  /** The estimate as typed, parsed only on submit. */
+  estimate: string;
+  /** JSON fields as typed, by field ID. */
+  jsonDrafts: Record<string, string>;
+};
+
+/** Whether two field values are the same; a default type (`undefined`) is not "no type" (`null`). */
+const sameValue = (a: unknown, b: unknown) =>
+  a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+const sameFields = (a: FormFields, b: FormFields) => (Object.keys(emptyFields) as (keyof FormFields)[]).every((key) => sameValue(a[key], b[key]));
 
 const emptyFields: FormFields = {
   title: "",
@@ -115,6 +132,7 @@ export function IssueForm({
   issues,
   members,
   seed,
+  draft,
   heading,
   headerEnd,
   footerStart,
@@ -123,7 +141,7 @@ export function IssueForm({
   status,
   submitLabel,
   busyLabel,
-  onChange,
+  onDraft,
   onSubmit,
   onCancel,
   onClose,
@@ -137,8 +155,10 @@ export function IssueForm({
   settings: IssueSettings;
   issues: IssueSummary[];
   members: ProjectMemberSummary[];
-  /** What a new issue starts with: text typed elsewhere, the board column it was started from. */
+  /** What an untouched new issue has: the board column it was started from. */
   seed?: Partial<IssueFields> | undefined;
+  /** A new issue already begun elsewhere, to continue from: text typed in the Chat view, fields set before. */
+  draft?: Partial<IssueFormDraft> | undefined;
   /** Says what the form is for, at the start of its header: "Spectron › New issue". */
   heading: ReactNode;
   headerEnd?: ReactNode;
@@ -151,8 +171,8 @@ export function IssueForm({
   status?: string | undefined;
   submitLabel: string;
   busyLabel: string;
-  /** Called with the text as it is typed, for whoever shares the draft with another view. */
-  onChange?: ((text: { title: string; description: string }) => void) | undefined;
+  /** Called with the new issue as it is written, for whoever shares the draft with another view. */
+  onDraft?: ((draft: IssueFormDraft) => void) | undefined;
   /** Creating: the fields that were set. Editing: only the fields that changed. Rejects with the reason it failed. */
   onSubmit: (fields: NewIssueFields | Partial<IssueFields>) => Promise<void>;
   /** Leaves the form without saving; the form has already asked about unsaved changes. */
@@ -164,26 +184,30 @@ export function IssueForm({
   autoFocus?: boolean | undefined;
 }) {
   const editing = !!issue;
+  // What the form holds when nothing has been written: the issue as saved, or an empty one.
   const [initial, setInitial] = useState<FormFields>(() => (issue ? fieldsOf(issue) : { ...emptyFields, ...seed }));
-  const [fields, setFieldsState] = useState(initial);
-  const setFields = (next: FormFields) => {
-    setFieldsState(next);
-    onChange?.(next);
-  };
+  const [fields, setFields] = useState<FormFields>(() => (issue ? initial : { ...initial, ...draft?.fields }));
   const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields({ ...fields, [key]: value });
+  const baseline = useRef(issue);
+
+  const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
+  const [estimate, setEstimate] = useState(() => (issue ? undefined : draft?.estimate) ?? estimateText(initial.estimateTime));
+  const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>(() => (issue ? undefined : draft?.jsonDrafts) ?? {});
   // Another project has other states, people and fields: only the text carries over.
   const [project, setProject] = useState(projectId);
   if (project !== projectId) {
     setProject(projectId);
-    const next = { ...emptyFields, ...seed, title: fields.title, description: fields.description };
-    setInitial(next);
-    setFieldsState(next);
+    const empty = { ...emptyFields, ...seed };
+    setInitial(empty);
+    setFields({ ...empty, title: fields.title, description: fields.description });
+    setEstimate(estimateText(empty.estimateTime));
+    setJsonDrafts({});
   }
-  const baseline = useRef(issue);
-
-  const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
-  const [estimate, setEstimate] = useState(() => estimateText(initial.estimateTime));
-  const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>({});
+  const reportDraft = useRef(onDraft);
+  reportDraft.current = onDraft;
+  useEffect(() => {
+    reportDraft.current?.({ fields, estimate, jsonDrafts });
+  }, [fields, estimate, jsonDrafts]);
   const [expanded, setExpandedState] = useState(() => {
     if (editing) return true;
     try { return localStorage.getItem("spectron:new-issue-fields") === "all"; } catch { return false; }
@@ -198,10 +222,13 @@ export function IssueForm({
   const [confirming, setConfirming] = useState(false);
   const description = useRef<HTMLTextAreaElement>(null);
 
-  const dirty = fields !== initial || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0;
+  // A new issue with only files attached is still something to lose.
+  const dirty = !sameFields(fields, initial) || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0 || (!editing && hasAttachments);
   useUnsavedChanges(dirty);
   const guard = useLeaveGuard(dirty, () => setConfirming(true));
   const cancel = () => {
+    // A save in flight is neither cancelled nor walked away from: it ends first.
+    if (busy) return;
     if (dirty) setConfirming(true);
     else onCancel();
   };
@@ -371,13 +398,15 @@ export function IssueForm({
           // Escape leaves the form, asking first when something would be lost.
           event.preventDefault();
           event.stopPropagation();
-          if (confirming) setConfirming(false);
-          else cancel();
+          if (confirming) {
+            guard.keep();
+            setConfirming(false);
+          } else cancel();
         }
       }}
     >
       <header data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5">
-        {onClose && <PeekControls onClose={onClose} />}
+        {onClose && <PeekControls onClose={() => { if (!busy) onClose(); }} />}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-ink-2">{heading}</div>
         {headerEnd}
       </header>
@@ -491,7 +520,7 @@ export function IssueForm({
             <span className="min-w-0 flex-1 truncate px-1 text-sm">
               {error ? <span role="alert" className="text-bad" title={error}>{error}</span> : status ? <span role="status" className="text-ink-3">{status}</span> : null}
             </span>
-            <Button variant="ghost" onClick={cancel}>Cancel</Button>
+            <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
             <Button variant="primary" type="submit" disabled={busy || !titled || datesWrong} title="Mod+Enter">
               {busy ? busyLabel : submitLabel}
             </Button>

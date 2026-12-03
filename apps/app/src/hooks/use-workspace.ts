@@ -256,11 +256,22 @@ export function useWorkspace(projects: Project[], userId: string) {
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      const next = readRoute(projects);
-      setRoute(next);
-      setQuery("");
-      setMobileChat(!!next.id);
+    const onHashChange = (event: HashChangeEvent) => {
+      const apply = () => {
+        const next = readRoute(projects);
+        setRoute(next);
+        setQuery("");
+        setMobileChat(!!next.id);
+      };
+      // Back, Forward or a typed address would leave a form with unsaved changes. The address goes back to
+      // where the form is while it asks; "Discard" there goes to the address that was asked for.
+      const asked = event.newURL;
+      const discard = () => {
+        history.pushState(null, "", asked);
+        apply();
+      };
+      if (canLeave(discard)) apply();
+      else history.pushState(null, "", event.oldURL);
     };
     setRoute(readRoute(projects));
     window.addEventListener("hashchange", onHashChange);
