@@ -445,19 +445,38 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.equal((await cli(["issue", "edit", "-d", "Text", "--expected-updated-at"], { fetch: stub })).code, 2);
   assert.match((await cli(["file", "download", "SP", "-_short"], { fetch: stub })).err, /Unknown option/);
   assert.equal((await cli(["issue", "list", dashed], { fetch: stub })).code, 2);
-  // Nor is it a request where no id belongs: an API path, or a file without its project.
-  assert.match((await cli(["api", dashed], { fetch: stub })).err, /not an API path/);
-  assert.match((await cli(["file", "download", dashed], { fetch: stub })).err, /Missing project key/);
+  // Where no id belongs it is the unknown option it was: an API path, a file without its project,
+  // comment text, the second word of a status. A mistyped option is never posted as text.
+  for (const args of [
+    ["api", dashed],
+    ["file", "download", dashed],
+    ["issue", "comment", "SP-2", dashed],
+    ["issue", "comment", "SP-2", "Looks", "good", "--expected-updated-at", "2026-12-03T00:00:00Z", "--json"],
+    ["issue", "status", "SP-2", "In", dashed],
+    ["issue", "attach", "SP-2", dashed],
+  ]) {
+    const refused = await cli(args, { fetch: stub });
+    assert.deepEqual([refused.code, /Unknown option/.test(refused.err)], [2, true], args.join(" "));
+  }
   assert.match((await cli(["file", "download", "-oABCDEFGHIJKLMNOPQRS"], { fetch: stub })).err, /Missing file URL/);
+  // parseArgs ends the options at a dash inside flags run together: still help, as before.
+  assert.match((await cli(["issue", "comment", "SP-2", "-h-345678901234567890", "--json"], { fetch: stub })).out, /Usage: spectron issue comment/);
+  // Flags run together that end in a string flag still refuse a dash-leading value.
+  assert.match((await cli(["issue", "edit", "SP-2", "-ht", dashed], { fetch: stub })).err, /ambiguous/);
   assert.equal(requests.length, 0);
   // So an id that starts with one of the command's own options goes after `--`.
   await cli(["issue", "edit", "-d", "Text", "--json", "--", "-t3456789012345678901"], { fetch: stub });
   await cli(["issue", "edit", "-d", "Text", "--json", "--", "--expected-updated-at"], { fetch: stub });
   await cli(["file", "download", "-o", "-", "SP", "--", "-o3456789012345678901"], { fetch: stub });
+  // After `--` nothing is judged: a path is sent as written.
+  await cli(["api", "--", dashed], { fetch: stub });
+  await cli(["file", "download", "-o", "-", "--", dashed], { fetch: stub });
   assert.deepEqual(paths(), [
     "PATCH /api/v1/issues/-t3456789012345678901",
     "PATCH /api/v1/issues/--expected-updated-at",
     "GET /api/v1/projects/SP/files/-o3456789012345678901",
+    `GET /api/v1/${dashed}`,
+    `GET /api/v1/${dashed}`,
   ]);
   assert.match(await ok(["issue", "edit", "--help"]), /after `--`/);
   const uploaded = await json<{ files: StoredFile[] }>(["file", "upload", "SP", "b.txt"]);

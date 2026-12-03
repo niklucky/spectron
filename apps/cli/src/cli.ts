@@ -77,6 +77,11 @@ type Command = {
   args?: string;
   /** Most positional arguments accepted; defaults to the count in `args` (unlimited with `...`). */
   maxArgs?: number;
+  /**
+   * How many of the leading arguments may be an id, given how many there are.
+   * Default: those before a list (`[text...]`, `<file>...`). See `prepareArgs`.
+   */
+  idArgs?: number | ((count: number) => number);
   summary: string;
   group: string;
   options?: Record<string, OptionSpec>;
@@ -518,6 +523,8 @@ const commands: Command[] = [
   {
     name: "issue status",
     args: "<issue> <status...>",
+    // A status may be given by its id, as one argument.
+    idArgs: 2,
     group: "Issues",
     summary: "Move an issue to another status",
     async run(ctx) {
@@ -683,6 +690,8 @@ const commands: Command[] = [
     name: "file download",
     args: "<file-url | project file-id>",
     maxArgs: 2,
+    // A project and a file id; a URL alone is never an id.
+    idArgs: (count) => (count === 2 ? 2 : 0),
     group: "Files",
     summary: "Download a file",
     options: {
@@ -691,9 +700,6 @@ const commands: Command[] = [
     },
     async run(ctx) {
       need(ctx, 1, "file URL, or project key and file id");
-      // Alone, an id that starts with a dash is neither a URL nor a project and its file.
-      if (ctx.args.length === 1 && dashId.test(ctx.args[0]!))
-        throw new UsageError("Missing project key: spectron file download <project> <file-id>.");
       const target =
         ctx.args.length >= 2 ? `/projects/${path(ctx.args[0]!)}/files/${path(ctx.args[1]!)}` : ctx.args[0]!;
       const client = await ctx.client();
@@ -764,6 +770,7 @@ const commands: Command[] = [
   {
     name: "api",
     args: "<path>",
+    idArgs: 0,
     group: "Advanced",
     summary: "Call any /api/v1 endpoint, e.g. spectron api /issues/SP-12",
     options: {
@@ -772,8 +779,6 @@ const commands: Command[] = [
     },
     async run(ctx) {
       need(ctx, 1, "path, e.g. /me");
-      // A path never is an id; one that starts with a dash is a mistyped option.
-      if (dashId.test(ctx.args[0]!)) throw new UsageError(`"${ctx.args[0]}" is not an API path, e.g. /me.`);
       const raw = str(ctx, "data");
       let json: unknown;
       if (raw !== undefined) {
@@ -860,9 +865,10 @@ const dashId = /^-[A-Za-z0-9_-]{20}$/;
  * It also reads an id that starts with a dash (`issue view -_x…`) as options
  * and fails on the first letter it does not know. An argument of the shape of
  * an id that has no reading as this command's options is held back in `ids`,
- * and a placeholder takes its place among the arguments; `run` puts it back.
- * NUL cannot occur in a real argument, so the placeholder never collides with
- * one.
+ * and a placeholder takes its place among the arguments; `run` puts it back
+ * where the command takes an id (`idArgs`) and refuses it as an unknown option
+ * anywhere else, so a mistyped option never becomes comment text. NUL cannot
+ * occur in a real argument, so the placeholder never collides with one.
  *
  * Whatever parseArgs accepts as options stays options, so every command line
  * that worked before means the same. That leaves out an id that starts with
@@ -874,14 +880,24 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
     Object.entries(specs).flatMap(([name, spec]) => [`--${name}`, ...(spec.short ? [`-${spec.short}`] : [])]),
   );
   const shorts = new Map(Object.values(specs).flatMap((spec) => (spec.short ? [[spec.short, spec.type] as const] : [])));
-  /** Whether parseArgs takes it as options: a long name, or short flags that may end in one with its value glued on. */
+  /**
+   * Whether parseArgs takes it as options: a long name, or short flags run
+   * together. A string flag among them takes the rest as its value, and a dash
+   * after boolean flags ends the options (parseArgs expands it to `--`).
+   */
   const readsAsOptions = (arg: string) => {
     if (arg.startsWith("--")) return flags.has(arg);
     for (const letter of arg.slice(1)) {
       const type = shorts.get(letter);
-      if (type !== "boolean") return type === "string";
+      if (type !== "boolean") return type === "string" || letter === "-";
     }
     return true;
+  };
+  /** Short flags run together that end in a string flag: it takes the next argument as its value. */
+  const awaitsValue = (arg: string | undefined) => {
+    if (!arg || arg.length < 3 || !arg.startsWith("-") || arg.startsWith("--")) return false;
+    const letters = [...arg.slice(1)];
+    return letters.slice(0, -1).every((letter) => shorts.get(letter) === "boolean") && shorts.get(letters.at(-1)!) === "string";
   };
   /** The long name of a string option, for `--name` or its `-x` short form. */
   const valueOption = (arg: string) => {
@@ -905,7 +921,7 @@ function prepareArgs(args: string[], specs: Record<string, OptionSpec>) {
       // `-d=-x` would parse as "=-x"; the long form keeps the value intact.
       out.push(`--${name}=${next}`);
       i++;
-    } else if (dashId.test(arg) && !readsAsOptions(arg)) out.push(`\0${ids.push(arg) - 1}`);
+    } else if (dashId.test(arg) && !readsAsOptions(arg) && !awaitsValue(args[i - 1])) out.push(`\0${ids.push(arg) - 1}`);
     else out.push(arg);
   }
   return { args: out, ids };
@@ -1008,7 +1024,17 @@ export async function run(argv: string[], io: IO): Promise<number> {
   } catch (error) {
     return fail(2, `${(error as Error).message.split("\n")[0]} Run \`spectron ${command.name} --help\` for its options.`);
   }
-  const positionals = parsed.positionals.map((arg) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] ?? arg : arg));
+  const held = (arg: string) => (arg.startsWith("\0") ? prepared.ids[Number(arg.slice(1))] : undefined);
+  const positionals = parsed.positionals.map((arg) => held(arg) ?? arg);
+  // An id that starts with a dash only where the command takes an id; anywhere else it is what it was before.
+  const list = (command.args?.match(/[<[][^>\]]*[>\]](\.\.\.)?/g) ?? []).findIndex((slot) => slot.includes("..."));
+  const idArgs =
+    typeof command.idArgs === "function"
+      ? command.idArgs(positionals.length)
+      : (command.idArgs ?? (list === -1 ? maxArgs : list));
+  const stray = parsed.positionals.find((arg, slot) => held(arg) !== undefined && slot >= idArgs);
+  if (stray !== undefined)
+    return fail(2, `Unknown option '${held(stray)}'. Run \`spectron ${command.name} --help\` for its options.`);
   json = parsed.values.json === true;
   if (parsed.values.help) {
     io.stdout.write(`${commandHelp(command)}\n`);
