@@ -4,20 +4,23 @@ import { createId, type JiraImportProgress } from "@spectron/shared";
 import type { JiraService } from "./jira";
 
 // A vanished worker cannot acknowledge Stop. Fence it by clearing its run ID.
+// A stopped run that no worker holds goes at once, a queued full import
+// included, so it does not keep the settings locked until the scheduler's turn.
 export async function releaseStoppedJiraRuns(db: Pick<Database, "update">, scope?: SQL) {
   const t = s.jiraIntegration;
   const expired = lt(t.scheduleLeaseUntil, new Date());
   await db.update(t).set({
     importRunId: null,
+    fullImportUserId: null,
     scheduleLeaseUntil: null,
-    lastScheduleResult: sql`CASE WHEN ${t.scheduleLeaseUntil} IS NOT NULL THEN 'Import stopped.' ELSE ${t.lastScheduleResult} END`,
+    lastScheduleResult: sql`CASE WHEN ${t.scheduleLeaseUntil} IS NOT NULL AND ${t.fullImportUserId} IS NULL THEN 'Import stopped.' ELSE ${t.lastScheduleResult} END`,
     importProgress: sql`CASE WHEN ${t.importProgress}->>'id' = ${t.importRunId}
       THEN ${t.importProgress} || '{"status":"stopped","currentKey":null}'::jsonb ELSE ${t.importProgress} END`,
   }).where(and(
-    scope, isNotNull(t.importRunId), isNull(t.fullImportUserId),
+    scope, isNotNull(t.importRunId),
     or(
       and(eq(t.importCancelled, true), or(isNull(t.scheduleLeaseUntil), expired)),
-      and(expired, isNull(t.scheduleMinutes)),
+      and(isNull(t.fullImportUserId), expired, isNull(t.scheduleMinutes)),
     ),
   ));
 }
@@ -34,9 +37,14 @@ export function createJiraScheduler(db: Database, jira: JiraService) {
       const table = s.jiraIntegration;
       const free = (column: typeof table.leaseUntil | typeof table.scheduleLeaseUntil) =>
         or(isNull(column), lt(column, now));
-      const manualReady = and(isNotNull(table.fullImportUserId), free(table.scheduleLeaseUntil));
+      const manualReady = and(
+        isNotNull(table.fullImportUserId), eq(table.enabled, true), eq(table.importCancelled, false),
+        free(table.scheduleLeaseUntil),
+      );
       await releaseStoppedJiraRuns(db);
+      // A connection that is switched off keeps its schedule but starts nothing.
       const scheduledReady = and(
+        eq(table.enabled, true),
         isNull(table.fullImportUserId), isNotNull(table.scheduleMinutes), isNotNull(table.scheduleUserId),
         or(
           and(lt(table.nextImportAt, now), isNull(table.importRunId), isNull(table.scheduleLeaseUntil)),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { availableMappingOptions, jiraMappingRows } from "../../../packages/frontend/src/lib/jira-mapping-rows";
+import { availableMappingOptions, mappingRows } from "../../../packages/frontend/src/lib/mapping-rows";
 
 test("selecting, changing and clearing Jira mappings preserves provider row order", () => {
   const statuses = [
@@ -9,7 +9,7 @@ test("selecting, changing and clearing Jira mappings preserves provider row orde
     { id: "300", name: "Done" },
   ];
   const mappings: Record<string, string> = {};
-  const rows = () => jiraMappingRows(statuses, Object.keys(mappings));
+  const rows = () => mappingRows(statuses, Object.keys(mappings));
   assert.deepEqual(rows(), statuses);
   // Selecting the last row must not bring it above the first two.
   mappings["300"] = "local-done";
@@ -26,15 +26,15 @@ test("selecting, changing and clearing Jira mappings preserves provider row orde
 
 test("saved unavailable options remain visible without duplicating or moving available rows", () => {
   const available = [{ id: "done", name: "Done" }, { id: "labels", name: "Labels (tags)" }];
-  assert.deepEqual(jiraMappingRows(available, ["missing", "labels", "done"]), [
+  assert.deepEqual(mappingRows(available, ["missing", "labels", "done"]), [
     ...available,
     { id: "missing", name: "missing" },
   ]);
-  assert.deepEqual(jiraMappingRows([], ["missing"]), [{ id: "missing", name: "missing" }]);
+  assert.deepEqual(mappingRows([], ["missing"]), [{ id: "missing", name: "missing" }]);
 });
 
 test("duplicate imported users keep their position and use the current Jira display name", () => {
-  assert.deepEqual(jiraMappingRows([
+  assert.deepEqual(mappingRows([
     { id: "user-a", name: "Old name" },
     { id: "user-b", name: "Another user" },
     { id: "user-a", name: "Current name" },

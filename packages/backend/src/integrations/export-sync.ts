@@ -18,6 +18,17 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
   async function setting(projectId: string, provider: ExportProvider) {
     return (await db.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, projectId), eq(s.exportSetting.provider, provider))))[0];
   }
+  /**
+   * The off switch as it is now: `stops` counts the times it was turned off, so
+   * a later look can tell an off and on in between from nothing having happened.
+   */
+  async function switchState(projectId: string, provider: ExportProvider) {
+    const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
+    return (await db.select({ enabled: table.enabled, stops: table.stops }).from(table).where(eq(table.projectId, projectId)))[0];
+  }
+  async function enabled(projectId: string, provider: ExportProvider) {
+    return !!(await switchState(projectId, provider))?.enabled;
+  }
   async function connected(projectId: string, provider: ExportProvider) {
     const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
     if (!(await db.select({ id: table.id }).from(table).where(eq(table.projectId, projectId)))[0]) throw new IssueInputError("Connect the integration first.");
@@ -36,8 +47,11 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
    */
   async function cancel(tx: Tx, c: Setting, jobs: Job[]) {
     if (!jobs.length) return;
-    await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() }).where(inArray(s.exportJob.id, jobs.map(job => job.id)));
-    const links = jobs.filter(job => job.action.startsWith("link.")).map(job => job.entityId);
+    // A job that finished since it was read keeps its outcome.
+    const cancelled = await tx.update(s.exportJob).set({ status: "cancelled", updatedAt: new Date() })
+      .where(and(inArray(s.exportJob.id, jobs.map(job => job.id)), inArray(s.exportJob.status, ["pending", "failed", "running"])))
+      .returning({ action: s.exportJob.action, entityId: s.exportJob.entityId });
+    const links = cancelled.filter(job => job.action.startsWith("link.")).map(job => job.entityId);
     if (c.provider !== "jira" || !links.length) return;
     const [integration] = await tx.select({ id: s.jiraIntegration.id }).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, c.projectId));
     if (!integration) return;
@@ -48,11 +62,35 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       eq(s.integrationRecord.localHash, removedLinkHash),
     ));
   }
-  async function trackerRun(c: Setting, job: Job, target: Parameters<TrackerService["run"]>[4]) {
-    const result = await tracker.run(c.actorId, c.projectId, "push", false, target);
+  /**
+   * Cancels everything queued for an integration, a job a worker has claimed
+   * included: one being sent may still arrive, but is never retried or
+   * recovered. Runs in the transaction that flips the off switch.
+   */
+  async function clearQueue(tx: Tx, projectId: string, provider: ExportProvider) {
+    const [c] = await tx.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, projectId), eq(s.exportSetting.provider, provider)));
+    if (!c) return;
+    await cancel(tx, c, await tx.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, c.id), inArray(s.exportJob.status, ["pending", "failed", "running"]))));
+  }
+  /**
+   * Cancels a change whose save was under way when the integration was switched
+   * off and got into the queue after that. The integration row is locked while
+   * this looks, so it cannot be switched on half-way and lose jobs queued then.
+   */
+  async function cancelWhileOff(projectId: string, provider: ExportProvider) {
+    const table = provider === "jira" ? s.jiraIntegration : s.projectIntegration;
+    await db.transaction(async tx => {
+      const [integration] = await tx.select({ enabled: table.enabled }).from(table).where(eq(table.projectId, projectId)).for("share");
+      if (integration && !integration.enabled) await clearQueue(tx, projectId, provider);
+    });
+  }
+  async function trackerRun(c: Setting, target: NonNullable<Parameters<TrackerService["run"]>[4]>, since?: number) {
+    const result = await tracker.run(c.actorId, c.projectId, "push", false, { ...target, ...(since === undefined ? {} : { since }) });
     if (result.errors.length) throw new IssueConflictError(result.errors.join("; "));
   }
-  async function dispatch(c: Setting, job: Job, reconcileId?: string) {
+  // `since`: the worker's look at the off switch before it claimed the job. The
+  // provider refuses the job if the integration has been off after that.
+  async function dispatch(c: Setting, job: Job, reconcileId?: string, since?: number) {
     await access(c.actorId, c.projectId, true);
     // A link is sent only when both issues are already in Jira; it never exports an issue.
     if (job.action.startsWith("link.")) {
@@ -71,8 +109,8 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
           if (earlier) throw new ExportWait("A linked issue is still being sent to Jira. The link follows it.");
         }
       }
-      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId);
-      else await jira.deleteLink(c.actorId, c.projectId, job.entityId);
+      if (job.action === "link.create") await jira.pushLink(c.actorId, c.projectId, job.entityId, since);
+      else await jira.deleteLink(c.actorId, c.projectId, job.entityId, since);
       return;
     }
     const [parent] = await db.select().from(s.issue).where(and(eq(s.issue.id, job.issueId), eq(s.issue.projectId, c.projectId)));
@@ -86,23 +124,25 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const [log] = await db.select().from(s.issueWorklog).where(and(eq(s.issueWorklog.id, job.entityId), eq(s.issueWorklog.issueId, job.issueId)));
       if (!log || (!reconcileId && (job.action === "worklog.create" ? !!log.deletedAt : !log.deletedAt))) return;
       // A worklog created and deleted before export needs no remote parent.
-      if (job.action === "worklog.delete" && !(await entityLinked(c, job.issueId))) return;
+      if (!reconcileId && job.action === "worklog.delete" && !(await entityLinked(c, job.issueId))) return;
     }
     if (!(await entityLinked(c, job.issueId))) {
+      // Linking a remote worklog sends nothing new: it never exports its issue.
+      if (reconcileId) throw new IssueInputError("The worklog's issue is not linked, so there is no remote worklog to link.");
       if (!c.config.actions.includes("issue.create")) throw new IssueInputError("The issue is not linked. Enable issue creation or export the issue manually first.");
-      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId);
-      else await trackerRun(c, job, { issueId: job.issueId });
+      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId, false, since);
+      else await trackerRun(c, { issueId: job.issueId }, since);
     }
     if (job.action.startsWith("issue.")) {
-      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId);
-      else await trackerRun(c, job, { issueId: job.issueId });
+      if (c.provider === "jira") await jira.pushIssue(c.actorId, c.projectId, job.issueId, false, since);
+      else await trackerRun(c, { issueId: job.issueId }, since);
     } else if (job.action.startsWith("comment.")) {
-      if (c.provider === "jira") await jira.pushComment(c.actorId, c.projectId, job.entityId);
-      else await trackerRun(c, job, { issueId: job.issueId, commentId: job.entityId });
+      if (c.provider === "jira") await jira.pushComment(c.actorId, c.projectId, job.entityId, false, since);
+      else await trackerRun(c, { issueId: job.issueId, commentId: job.entityId }, since);
     } else if (c.provider === "jira") {
-      await jira.pushWorklog(c.actorId, c.projectId, job.entityId, job.action === "worklog.delete", reconcileId);
+      await jira.pushWorklog(c.actorId, c.projectId, job.entityId, job.action === "worklog.delete", reconcileId, since);
     } else {
-      await trackerRun(c, job, { issueId: job.issueId, worklogId: job.entityId, remove: job.action === "worklog.delete", ...(reconcileId ? { reconcileId } : {}) });
+      await trackerRun(c, { issueId: job.issueId, worklogId: job.entityId, remove: job.action === "worklog.delete", ...(reconcileId ? { reconcileId } : {}) }, since);
     }
   }
   let running = false;
@@ -113,7 +153,15 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
     try {
       const settings = await db.select().from(s.exportSetting);
       for (const candidate of settings) {
-        if (stopped || candidate.config.mode === "off" || (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date())) continue;
+        if (stopped || candidate.config.mode === "off") continue;
+        // Switched off: nothing is recovered or sent, and a change whose save
+        // was under way when the switch was flipped is cancelled here, also
+        // for a schedule whose next run is still ahead.
+        if (!(await enabled(candidate.projectId, candidate.provider))) {
+          await cancelWhileOff(candidate.projectId, candidate.provider);
+          continue;
+        }
+        if (candidate.config.mode === "scheduled" && candidate.nextRunAt && candidate.nextRunAt > new Date()) continue;
         const guard = await db.$client.connect();
         const key = `export:${candidate.id}`;
         let held = false;
@@ -134,17 +182,29 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
               await db.transaction(tx => cancel(tx, c, [job]));
               continue;
             }
+            // Looked at before the claim and handed to the provider with the
+            // job: once the switch goes off, this job is cancelled and stays
+            // unsent, also when the integration is on again a moment later.
+            const now = await switchState(c.projectId, c.provider);
+            if (!now?.enabled) break;
             const [claimed] = await db.update(s.exportJob).set({ status: "running", attempts: job.attempts + 1, error: null, updatedAt: new Date() }).where(and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "pending"))).returning();
             if (!claimed) continue;
+            // The off switch cancels a claimed job too; its outcome then stays "cancelled".
+            const claim = and(eq(s.exportJob.id, job.id), eq(s.exportJob.status, "running"));
             try {
-              await dispatch(c, job);
-              await db.update(s.exportJob).set({ status: "succeeded", updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+              await dispatch(c, job, undefined, now.stops);
+              await db.update(s.exportJob).set({ status: "succeeded", updatedAt: new Date() }).where(claim);
             } catch (error) {
+              // Refused because the integration was switched off after the claim: cancelled, not failed.
+              if (!(await enabled(c.projectId, c.provider))) {
+                await db.transaction(tx => cancel(tx, c, [job]));
+                break;
+              }
               const message = error instanceof Error ? error.message : "Export failed.";
               const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
               const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request|Two Tracker sync/.test(message);
               const retry = transient && job.attempts < 4;
-              await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(eq(s.exportJob.id, job.id));
+              await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(claim);
             }
           }
           if (candidate.config.mode === "scheduled" && jobs.length < 100) {
@@ -166,8 +226,18 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       if (!c) return { config: { ...defaultExportConfig, actions: [...providerExportActions(provider)] }, nextRunAt: null, counts, entries: [] };
       const grouped = await db.select({ status: s.exportJob.status, count: sql<number>`count(*)::int` }).from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).groupBy(s.exportJob.status);
       for (const row of grouped) counts[row.status] = row.count;
-      const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${s.exportJob.status} = 'failed' then 0 when ${s.exportJob.status} in ('pending','running') then 1 else 2 end`, desc(s.exportJob.createdAt)).limit(50);
-      return { config: c.config, nextRunAt: c.nextRunAt?.toISOString() ?? null, counts, entries: entries.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) };
+      // A worklog create with a lost answer is linked from a log entry of that
+      // worklog: its create, or the delete that followed it. Also from an entry
+      // that was cancelled since (export or the integration turned off). Those
+      // entries come first, so the 50 newest of the rest cannot hide them.
+      const unlinked = sql`${s.exportJob.action} like 'worklog.%' and ${s.exportJob.status} in ('failed','cancelled') and exists (select 1 from ${s.exportWorklog} where ${s.exportWorklog.projectId} = ${projectId} and ${s.exportWorklog.provider} = ${provider} and ${s.exportWorklog.localId} = ${s.exportJob.entityId} and ${s.exportWorklog.pendingCreate})`;
+      const entries = await db.select().from(s.exportJob).where(eq(s.exportJob.settingId, c.id)).orderBy(sql`case when ${unlinked} then 0 when ${s.exportJob.status} = 'failed' then 1 when ${s.exportJob.status} in ('pending','running') then 2 else 3 end`, desc(s.exportJob.createdAt)).limit(50);
+      const stopped = entries.filter(row => row.action.startsWith("worklog.") && ["failed", "cancelled"].includes(row.status));
+      const uncertain = new Set(stopped.length ? (await db.select({ id: s.exportWorklog.localId }).from(s.exportWorklog).where(and(
+        eq(s.exportWorklog.projectId, projectId), eq(s.exportWorklog.provider, provider), eq(s.exportWorklog.pendingCreate, true),
+        inArray(s.exportWorklog.localId, stopped.map(row => row.entityId)),
+      ))).map(row => row.id) : []);
+      return { config: c.config, nextRunAt: c.nextRunAt?.toISOString() ?? null, counts, entries: entries.map(row => ({ ...row, createdAt: row.createdAt.toISOString(), ...(stopped.includes(row) && uncertain.has(row.entityId) ? { reconcile: true } : {}) })) };
     },
     async save(actor: string, projectId: string, provider: ExportProvider, config: ExportConfig) {
       await access(actor, projectId, true);
@@ -182,10 +252,22 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
         await cancel(tx, c!, jobs.filter(job => config.mode === "off" || !config.actions.includes(job.action)));
       });
     },
+    /**
+     * The integration's off switch. Turning it off cancels what is queued, as
+     * turning export off does, and turning it on starts from an empty queue: a
+     * change that slipped in while it was off is not sent now. Both happen in
+     * the transaction that flips the switch. The export settings are kept.
+     */
+    async setEnabled(actor: string, projectId: string, provider: ExportProvider, enabled: boolean) {
+      await access(actor, projectId, true);
+      const clear = (tx: Tx) => clearQueue(tx, projectId, provider);
+      return provider === "jira" ? jira.setEnabled(actor, projectId, enabled, clear) : tracker.setEnabled(actor, projectId, enabled, clear);
+    },
     async retry(actor: string, projectId: string, provider: ExportProvider, id: string) {
       await access(actor, projectId, true);
       const c = await setting(projectId, provider);
       if (!c || c.config.mode === "off") throw new IssueInputError("Enable export before retrying.");
+      if (!(await enabled(projectId, provider))) throw new IssueInputError("Turn the integration on before retrying.");
       const [job] = await db.select().from(s.exportJob).where(and(eq(s.exportJob.id, id), eq(s.exportJob.settingId, c.id)));
       if (!job || job.status !== "failed" || !c.config.actions.includes(job.action)) throw new IssueInputError("This export cannot be retried with the current settings.");
       await db.update(s.exportJob).set({ status: "pending", attempts: 0, availableAt: new Date(), updatedAt: new Date() }).where(and(eq(s.exportJob.id, id), eq(s.exportJob.status, "failed")));
@@ -195,7 +277,13 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
       const c = await setting(projectId, provider);
       if (!c) throw new IssueInputError("Export settings not found.");
       const [job] = await db.select().from(s.exportJob).where(and(eq(s.exportJob.id, id), eq(s.exportJob.settingId, c.id)));
-      if (!job || job.status !== "failed" || !job.action.startsWith("worklog.")) throw new IssueInputError("Choose a failed worklog export.");
+      // Cancelled entries too: the off switch and export Off cancel a failed
+      // job, and its worklog may still wait to be linked.
+      if (!job || !["failed", "cancelled"].includes(job.status) || !job.action.startsWith("worklog.")) throw new IssueInputError("Choose a failed worklog export.");
+      // A cancelled entry may never have been sent. Only a create that was
+      // sent and not confirmed has a remote worklog to link.
+      const [unconfirmed] = await db.select({ id: s.exportWorklog.id }).from(s.exportWorklog).where(and(eq(s.exportWorklog.projectId, projectId), eq(s.exportWorklog.provider, provider), eq(s.exportWorklog.localId, job.entityId), eq(s.exportWorklog.pendingCreate, true)));
+      if (!unconfirmed) throw new IssueInputError("No uncertain worklog create to reconcile.");
       await dispatch({ ...c, actorId: actor }, job, remoteId);
     },
     tick,

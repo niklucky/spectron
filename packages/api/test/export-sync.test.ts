@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-const { and, eq } = createRequire(new URL("../../backend/package.json", import.meta.url))("drizzle-orm") as typeof import("../../backend/node_modules/drizzle-orm");
+const { and, eq, inArray } = createRequire(new URL("../../backend/package.json", import.meta.url))("drizzle-orm") as typeof import("../../backend/node_modules/drizzle-orm");
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
 import { createProjectService, createIssueService, createCommentService, createWorklogService, createFileService, createJiraService, createTrackerService, createExportService } from "@spectron/backend";
 import { encryptToken } from "../../backend/src/integrations/jira";
@@ -161,6 +161,143 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await issues.update("member", { projectId: p.id, id: scheduledIssue.id, expectedUpdatedAt: scheduledIssue.updatedAt, title: "Cancelled export" });
   await worker.save("owner", p.id, provider, { ...config, mode: "off" });
   await worker.tick(); assert.ok((await status()).counts.cancelled > 0);
+  // An integration that is switched off queues nothing, cancels what waited and refuses to run.
+  await worker.save("owner", p.id, provider, config);
+  const waiting = await newIssue("Waits for the switch");
+  // A job a worker claimed just before the switch is cancelled with the rest, and never recovered.
+  const claimed = await newIssue("Claimed before the switch");
+  await db.update(s.exportJob).set({ status: "running" }).where(eq(s.exportJob.entityId, claimed.id));
+  await assert.rejects(worker.setEnabled("member", p.id, provider, false));
+  assert.deepEqual(await worker.setEnabled("owner", p.id, provider, false), { enabled: false });
+  assert.equal((await (provider === "jira" ? jira : tracker).get("owner", p.id))!.enabled, false);
+  const [cancelled] = await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, waiting.id)); assert.equal(cancelled!.status, "cancelled");
+  const jobs = async () => (await db.select().from(s.exportJob)).length;
+  const queued = await jobs(), created = issueCreates;
+  const madeWhileOff = await newIssue("Made while off"); await worker.tick();
+  assert.equal(await jobs(), queued); assert.equal(issueCreates, created);
+  const connected = async () => { const settings = await issues.settings("owner", p.id); return provider === "jira" ? settings.jiraConnected : settings.trackerConnected; };
+  assert.equal(await connected(), false);
+  if (provider === "jira") {
+    await assert.rejects(jira.pushIssue("owner", p.id, madeWhileOff.id), /turned off/);
+    await assert.rejects(jira.startFullImport("owner", p.id), /turned off/);
+    await assert.rejects(jira.startImport("owner", p.id), /turned off/);
+    // The mapping can still be prepared while it is off. Rows are changed one
+    // by one, so what an import added meanwhile is kept.
+    const saved = (await jira.get("owner", p.id))!.mappings;
+    await jira.mappings("owner", p.id, { changes: { users: { "remote-user": "member" } } });
+    assert.deepEqual((await jira.get("owner", p.id))!.mappings, { ...saved, users: { ...saved.users, "remote-user": "member" } });
+    await jira.mappings("owner", p.id, { changes: { users: { "remote-user": "" } } });
+    assert.deepEqual((await jira.get("owner", p.id))!.mappings, saved);
+  } else {
+    await assert.rejects(tracker.run("owner", p.id, "push"), /turned off/);
+    await assert.rejects(tracker.run("owner", p.id, "import"), /turned off/);
+  }
+  await assert.rejects(worker.retry("owner", p.id, provider, cancelled!.id), /Turn the integration on/);
+  // A change whose save was under way when the switch was flipped lands in the
+  // queue afterwards. The worker cancels it while off; so does turning it on.
+  const [exportSetting] = await db.select().from(s.exportSetting).where(and(eq(s.exportSetting.projectId, p.id), eq(s.exportSetting.provider, provider)));
+  const slipIn = async () => (await db.insert(s.exportJob).values({ settingId: exportSetting!.id, issueId: madeWhileOff.id, entityId: madeWhileOff.id, action: "issue.create" }).returning())[0]!;
+  const jobStatus = async (id: string) => (await db.select().from(s.exportJob).where(eq(s.exportJob.id, id)))[0]!.status;
+  const duringOff = await slipIn(); await worker.tick();
+  assert.equal(await jobStatus(duringOff.id), "cancelled");
+  // Also for a schedule whose next run is still ahead.
+  await db.update(s.exportSetting).set({ config: { ...config, mode: "scheduled" }, nextRunAt: new Date(Date.now() + 3_600_000) }).where(eq(s.exportSetting.id, exportSetting!.id));
+  const beforeRun = await slipIn(); await worker.tick();
+  assert.equal(await jobStatus(beforeRun.id), "cancelled");
+  await db.update(s.exportSetting).set({ config: exportSetting!.config, nextRunAt: exportSetting!.nextRunAt }).where(eq(s.exportSetting.id, exportSetting!.id));
+  const beforeOn = await slipIn();
+  // The export settings survive the switch: turning it back on resumes them.
+  await worker.setEnabled("owner", p.id, provider, true);
+  assert.equal(await jobStatus(beforeOn.id), "cancelled"); await worker.tick(); assert.equal(issueCreates, created);
+  assert.equal((await status()).config.mode, "on_save");
+  assert.equal(await connected(), true);
+  const resumed = await newIssue("Made after it is back on"); await worker.tick();
+  assert.deepEqual((await db.select({ status: s.exportJob.status }).from(s.exportJob).where(inArray(s.exportJob.entityId, [waiting.id, claimed.id]))).map(job => job.status), ["cancelled", "cancelled"]);
+  assert.ok((await status()).entries.some(e => e.entityId === resumed.id && e.status === "succeeded"), JSON.stringify(await status()));
+  // Turning on what is already on (a stale tab) leaves the queue alone.
+  const keptJob = await newIssue("Queued while on");
+  await worker.setEnabled("owner", p.id, provider, true);
+  assert.equal((await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, keptJob.id)))[0]!.status, "pending");
+  await worker.tick();
+  assert.ok((await status()).entries.some(e => e.entityId === keptJob.id && e.status === "succeeded"));
+  // A job the worker claimed stays unsent after a quick off and on: the
+  // provider is handed the worker's look at the switch and refuses the job.
+  const service: any = provider === "jira" ? jira : tracker, method = provider === "jira" ? "pushIssue" : "run", send = service[method];
+  let release!: () => void, reached!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; }), atProvider = new Promise<void>(resolve => { reached = resolve; });
+  service[method] = async (...args: unknown[]) => { reached(); await gate; return send.apply(service, args); };
+  const paused = await newIssue("Claimed, then off and on");
+  const ticking = worker.tick(); await atProvider;
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const sentBefore = issueCreates; release(); await ticking; service[method] = send;
+  assert.equal(issueCreates, sentBefore);
+  assert.equal((await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, paused.id)))[0]!.status, "cancelled");
+  if (provider === "jira") {
+    // A push that is under way asks Jira nothing more once the switch goes off.
+    const inner = globalThis.fetch; let requests = 0;
+    globalThis.fetch = async (input, init) => { if (++requests === 1) await worker.setEnabled("owner", p.id, "jira", false); return inner(input, init); };
+    await assert.rejects(jira.pushIssue("owner", p.id, paused.id), /turned off/);
+    assert.equal(requests, 1);
+    globalThis.fetch = inner; await worker.setEnabled("owner", p.id, "jira", true);
+    // Turned off after a create is marked as pending and before it is sent:
+    // nothing reached Jira, so the retry needs no reconciliation.
+    const unsent = await newIssue("Off before its create is sent"), insert = db.insert.bind(db), createsBefore = issueCreates;
+    (db as any).insert = (table: unknown) => table !== s.integrationRecord ? insert(table as any) : {
+      values: (values: any) => ({ onConflictDoUpdate: async (conflict: any) => {
+        (db as any).insert = insert;
+        await insert(s.integrationRecord).values(values).onConflictDoUpdate(conflict);
+        await worker.setEnabled("owner", p.id, "jira", false);
+      } }),
+    };
+    await assert.rejects(jira.pushIssue("owner", p.id, unsent.id), /turned off/);
+    (db as any).insert = insert;
+    assert.equal(issueCreates, createsBefore);
+    await worker.setEnabled("owner", p.id, "jira", true);
+    await jira.pushIssue("owner", p.id, unsent.id);
+    assert.equal(issueCreates, createsBefore + 1);
+  }
+  // A worklog create whose answer was lost can still be linked after the
+  // switch cancelled its failed job.
+  failWorklog = "lost"; const lostLog = await newLog(); await worker.tick();
+  await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.status, "pending")); await worker.tick();
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.status, "failed", JSON.stringify(await status()));
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const lost = (await status()).entries.find(e => e.entityId === lostLog.id)!;
+  assert.equal(lost.status, "cancelled"); assert.equal(lost.reconcile, true);
+  // Fifty newer entries do not push it out of the log.
+  const [settings] = await db.select().from(s.exportSetting).where(eq(s.exportSetting.projectId, p.id));
+  const newer = await db.insert(s.exportJob).values(Array.from({ length: 50 }, () => ({ settingId: settings!.id, issueId: issue.id, entityId: issue.id, action: "issue.update" as const, status: "succeeded" as const, createdAt: new Date(Date.now() + 60_000) }))).returning({ id: s.exportJob.id });
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)?.reconcile, true);
+  await db.delete(s.exportJob).where(inArray(s.exportJob.id, newer.map(row => row.id)));
+  // A cancelled worklog that was never sent has nothing to link, and linking exports no issue.
+  const unsentIssue = await newIssue("Cancelled before it was sent");
+  const unsentLog = await worklogs.save("member", { projectId: p.id, issueId: unsentIssue.id, workerUserId: "member", startedAt: "2026-09-09T10:00:00.000Z", durationSeconds: 60, description: "Never sent" });
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  const neverSent = (await status()).entries.find(e => e.entityId === unsentLog.id)!;
+  assert.equal(neverSent.status, "cancelled"); assert.equal(neverSent.reconcile, undefined);
+  const createdBefore = issueCreates;
+  await assert.rejects(worker.reconcile("owner", p.id, provider, neverSent.id, "1"), /No uncertain worklog create/);
+  // Also when a marker exists but the issue has no link (a stale entry): the issue is not created.
+  await db.insert(s.exportWorklog).values({ projectId: p.id, provider, localId: unsentLog.id, pendingCreate: true });
+  await assert.rejects(worker.reconcile("owner", p.id, provider, neverSent.id, "1"), /issue is not linked/);
+  const [staleDelete] = await db.insert(s.exportJob).values({ settingId: settings!.id, issueId: unsentIssue.id, entityId: unsentLog.id, action: "worklog.delete", status: "cancelled" }).returning();
+  await assert.rejects(worker.reconcile("owner", p.id, provider, staleDelete!.id, "1"), /issue is not linked/);
+  await db.delete(s.exportJob).where(eq(s.exportJob.id, staleDelete!.id));
+  await db.delete(s.exportWorklog).where(eq(s.exportWorklog.localId, unsentLog.id));
+  assert.equal(issueCreates, createdBefore);
+  await worker.reconcile("owner", p.id, provider, lost.id, String(logs.get(remotes[0].id)!.at(-1).id));
+  assert.equal((await status()).entries.find(e => e.entityId === lostLog.id)!.reconcile, undefined);
+  // The worklog was deleted while its create was unconfirmed: the delete is
+  // the entry that links it, also after the switch cancelled it.
+  failWorklog = "lost"; const removed = await newLog(); await worker.tick();
+  await deleteLog(removed.id);
+  await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.status, "pending")); await worker.tick();
+  const removal = async () => (await status()).entries.find(e => e.entityId === removed.id && e.action === "worklog.delete")!;
+  assert.equal((await removal()).status, "failed", JSON.stringify(await status()));
+  await worker.setEnabled("owner", p.id, provider, false); await worker.setEnabled("owner", p.id, provider, true);
+  assert.deepEqual([(await removal()).status, (await removal()).reconcile], ["cancelled", true]);
+  await worker.reconcile("owner", p.id, provider, (await removal()).id, String(logs.get(remotes[0].id)!.at(-1).id));
+  assert.equal((await removal()).reconcile, undefined);
   // Export settings do not grant a removed owner continuing background access.
   await worker.save("owner", p.id, provider, config); const blocked = await newIssue("Revoked owner");
   await db.delete(s.projectMember).where(and(eq(s.projectMember.projectId, p.id), eq(s.projectMember.userId, "owner")));

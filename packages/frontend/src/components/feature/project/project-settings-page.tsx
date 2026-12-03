@@ -20,11 +20,13 @@ import {
 } from "./issue-settings";
 import { ProjectForm } from "./project-form";
 import { JiraSettings, type JiraActions } from "./jira-settings";
+import { YandexSettings, type YandexActions } from "./yandex-settings";
 import { ProjectFields, type FieldActions } from "./project-fields";
 import { formatDateTime } from "../../../lib/date-format";
 
 export type ProjectSettingsActions = {
   jira: JiraActions;
+  yandex: YandexActions;
   fields: FieldActions;
   issueSettings: IssueSettingsActions;
   update: (input: CreateProjectInput) => Promise<void>;
@@ -52,7 +54,7 @@ const titles: Record<Tab, { label: string; description: string }> = {
 };
 const providerDescriptions: Record<string, string> = {
   jira: "Connect a Jira project, map its people and fields, then import issues or export changes back.",
-  yandex: "Connect a queue, map its values, then import issues or push local changes.",
+  yandex: "Connect a Tracker queue, map its statuses and people, then import issues or push changes back.",
   github: "Connect an account and choose the repositories this project’s agents may work in.",
   gitlab: "Connect your GitLab instance and choose the repositories this project’s agents may work in.",
 };
@@ -62,7 +64,6 @@ export function ProjectSettingsPage({
   actions,
   onClose,
   onArchive,
-  yandexSettings,
   gitSettings,
   localAppSettings,
   externalBusy = false,
@@ -71,7 +72,6 @@ export function ProjectSettingsPage({
   loadIntegrations: () => Promise<IntegrationSummary[]>;
   /** Owner-only. Archives the project; the caller navigates away afterwards. */
   onArchive?: (() => Promise<void>) | undefined;
-  yandexSettings?: ReactNode;
   gitSettings?: (provider: "github" | "gitlab") => ReactNode;
   localAppSettings?: ReactNode;
   externalBusy?: boolean;
@@ -166,7 +166,7 @@ export function ProjectSettingsPage({
           ) : provider === "github" || provider === "gitlab" ? (
             gitSettings?.(provider)
           ) : (
-            yandexSettings
+            <YandexSettings actions={actions.yandex} owner={owner} onBusyChange={setBusy} />
           )
         ) : (
           <IntegrationOverview owner={owner} load={loadIntegrations} onSelect={setProvider} />
