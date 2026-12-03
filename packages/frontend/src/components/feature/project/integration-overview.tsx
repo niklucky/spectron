@@ -93,7 +93,7 @@ export function IntegrationOverview({ owner, load, onSelect }: {
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-base font-medium text-ink">{connection.name}</span>
-                        <Pill tone={/failed|errors/i.test(connection.status ?? "") ? "warn" : "ok"}>{connection.status ?? "Connected"}</Pill>
+                        <Pill tone={/failed|errors|waiting|disconnected/i.test(connection.status ?? "") ? "warn" : "ok"}>{connection.status ?? "Connected"}</Pill>
                       </span>
                       <span className="truncate text-sm text-ink-2">{meta}</span>
                     </span>

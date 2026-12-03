@@ -1,5 +1,5 @@
 {
-  "id": "9f8b4e84-9300-4841-80f2-74e593d837c0",
+  "id": "c9fc1bc9-5a0f-464b-84a2-0d7f550b4675",
   "prevId": "f2225e3c-1e2c-44df-93ea-5d33bf0124fa",
   "version": "7",
   "dialect": "postgresql",
@@ -7938,7 +7938,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "sentry_integrations_project": {
+          "name": "sentry_integrations_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "sentry_integrations_project_id_projects_id_fk": {
           "name": "sentry_integrations_project_id_projects_id_fk",
@@ -7968,15 +7984,7 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "sentry_integrations_project_id_unique": {
-          "name": "sentry_integrations_project_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "project_id"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
         "sentry_integrations_connected": {

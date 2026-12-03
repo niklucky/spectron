@@ -8,6 +8,7 @@ import {
   type IssueTrigger,
   type SentryConnection,
   type SentryConnectionInput,
+  type SentryIntegrationInput,
   type SentryStatus,
 } from "@spectron/shared";
 import { issueAccess, IssueInputError } from "../issues";
@@ -136,10 +137,11 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     catch { throw new IssueInputError("The saved Sentry credentials cannot be decrypted. Enter the token and client secret again."); }
   };
 
-  async function request(c: Pick<Integration, "baseUrl" | "organization">, token: string, path: string, init: RequestInit = {}) {
+  /** `path` is below /api/0. */
+  async function request(c: Pick<Integration, "baseUrl">, token: string, path: string, init: RequestInit = {}) {
     let response: Response;
     try {
-      response = await fetchImpl(`${c.baseUrl}/api/0/organizations/${encodeURIComponent(c.organization)}${path}`, {
+      response = await fetchImpl(`${c.baseUrl}/api/0${path}`, {
         ...init,
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
@@ -160,8 +162,40 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
   async function owner(actor: string, projectId: string, write = false) {
     await db.transaction(tx => issueAccess(tx, actor, projectId, write, true));
   }
-  async function integrationFor(projectId: string) {
-    return (await db.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.projectId, projectId)))[0];
+  async function integrationFor(projectId: string, id: string) {
+    const [c] = await db.select().from(s.sentryIntegration).where(and(eq(s.sentryIntegration.id, id), eq(s.sentryIntegration.projectId, projectId)));
+    if (!c) throw new IssueInputError("This Sentry integration no longer exists. Reload the page.");
+    return c;
+  }
+  function settings(input: SentryIntegrationInput) {
+    const baseUrl = sentryBaseUrl(input.baseUrl);
+    const organization = input.organization.trim().toLowerCase();
+    if (!slug.test(organization)) throw new IssueInputError("Enter the organization slug from your Sentry address, such as acme in acme.sentry.io.");
+    const projects = [...new Set(input.projects.map(p => p.trim().toLowerCase()).filter(Boolean))].sort();
+    if (projects.length > 100 || projects.some(p => !slug.test(p))) throw new IssueInputError("Enter up to 100 Sentry project slugs.");
+    return { baseUrl, organization, projects };
+  }
+  async function summary(c: Integration): Promise<SentryConnection> {
+    const [linked] = await db.select({ count: sql<number>`count(*)::int` }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, c.id));
+    const failed = await db.select({ number: s.issue.number, title: s.issue.title, error: s.sentryIssue.error, key: s.project.key })
+      .from(s.sentryIssue)
+      .innerJoin(s.issue, eq(s.issue.id, s.sentryIssue.issueId))
+      .innerJoin(s.project, eq(s.project.id, s.issue.projectId))
+      .where(and(eq(s.sentryIssue.integrationId, c.id), isNotNull(s.sentryIssue.pendingStatus), isNull(s.sentryIssue.nextAttemptAt), isNotNull(s.sentryIssue.error)))
+      .orderBy(asc(s.issue.number))
+      .limit(20);
+    return {
+      id: c.id,
+      connected: !!c.encryptedToken,
+      baseUrl: c.baseUrl,
+      organization: c.organization,
+      projects: c.sentryProjects,
+      webhookPath: `/api/integrations/sentry/${c.id}`,
+      lastDeliveryAt: c.lastDeliveryAt?.toISOString() ?? null,
+      linkedIssues: linked?.count ?? 0,
+      failed: failed.map(row => ({ key: `${row.key}-${row.number}`, title: row.title, error: row.error! })),
+      createdAt: c.createdAt.toISOString(),
+    };
   }
 
   /** The "Sentry" author of the issues and comments the integration writes. */
@@ -267,7 +301,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
   async function push(c: Integration, link: typeof s.sentryIssue.$inferSelect) {
     const status = link.pendingStatus!;
     try {
-      await request(c, open(c.encryptedToken!, c, "token"), `/issues/${encodeURIComponent(link.sentryIssueId)}/`, { method: "PUT", body: JSON.stringify({ status }) });
+      await request(c, open(c.encryptedToken!, c, "token"), `/organizations/${encodeURIComponent(c.organization)}/issues/${encodeURIComponent(link.sentryIssueId)}/`, { method: "PUT", body: JSON.stringify({ status }) });
       await db.update(s.sentryIssue)
         .set({ remoteStatus: status, pendingStatus: null, attempts: 0, error: null, nextAttemptAt: null, updatedAt: new Date() })
         .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, link.sentryIssueId), eq(s.sentryIssue.pendingStatus, status)));
@@ -316,67 +350,91 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
   }
 
   return {
-    async get(actor: string, projectId: string): Promise<SentryConnection | null> {
+    async list(actor: string, projectId: string): Promise<SentryConnection[]> {
       await owner(actor, projectId);
-      const c = await integrationFor(projectId);
-      if (!c) return null;
-      const [linked] = await db.select({ count: sql<number>`count(*)::int` }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, c.id));
-      const failed = await db.select({ number: s.issue.number, title: s.issue.title, error: s.sentryIssue.error, key: s.project.key })
-        .from(s.sentryIssue)
-        .innerJoin(s.issue, eq(s.issue.id, s.sentryIssue.issueId))
-        .innerJoin(s.project, eq(s.project.id, s.issue.projectId))
-        .where(and(eq(s.sentryIssue.integrationId, c.id), isNotNull(s.sentryIssue.pendingStatus), isNull(s.sentryIssue.nextAttemptAt), isNotNull(s.sentryIssue.error)))
-        .orderBy(asc(s.issue.number))
-        .limit(20);
-      return {
-        connected: !!c.encryptedToken,
-        baseUrl: c.baseUrl,
-        organization: c.organization,
-        projects: c.sentryProjects,
-        webhookPath: `/api/integrations/sentry/${c.id}`,
-        lastDeliveryAt: c.lastDeliveryAt?.toISOString() ?? null,
-        linkedIssues: linked?.count ?? 0,
-        failed: failed.map(row => ({ key: `${row.key}-${row.number}`, title: row.title, error: row.error! })),
-        createdAt: c.createdAt.toISOString(),
-      };
+      const rows = await db.select().from(s.sentryIntegration)
+        .where(eq(s.sentryIntegration.projectId, projectId))
+        .orderBy(asc(s.sentryIntegration.createdAt), asc(s.sentryIntegration.id));
+      return Promise.all(rows.map(summary));
     },
-    /** Connects, or changes the connection. Checks the token against Sentry before saving. */
+    /** Step one: no credentials yet, only the webhook URL to paste into Sentry. */
+    async create(actor: string, input: SentryIntegrationInput): Promise<SentryConnection> {
+      const { baseUrl, organization, projects } = settings(input);
+      const row = await db.transaction(async tx => {
+        await issueAccess(tx, actor, input.projectId, true, true);
+        const [row] = await tx.insert(s.sentryIntegration)
+          .values({ projectId: input.projectId, actorId: actor, baseUrl, organization, sentryProjects: projects })
+          .returning();
+        return row!;
+      });
+      return summary(row);
+    },
+    /**
+     * Step two, and later changes. Checks the token against Sentry whenever
+     * credentials are involved; before they are, only the settings change.
+     */
     async save(actor: string, input: SentryConnectionInput) {
       await owner(actor, input.projectId, true);
-      const baseUrl = sentryBaseUrl(input.baseUrl);
-      const organization = input.organization.trim().toLowerCase();
-      if (!slug.test(organization)) throw new IssueInputError("Enter the organization slug from your Sentry address, such as acme in acme.sentry.io.");
-      const projects = [...new Set(input.projects.map(p => p.trim().toLowerCase()).filter(Boolean))].sort();
-      if (projects.length > 100 || projects.some(p => !slug.test(p))) throw new IssueInputError("Enter up to 100 Sentry project slugs.");
-      const current = await integrationFor(input.projectId);
-      const ref = { id: current?.id ?? "", projectId: input.projectId };
-      const token = input.token?.trim() || (current?.encryptedToken && current.organization === organization && current.baseUrl === baseUrl ? open(current.encryptedToken, ref, "token") : "");
-      const clientSecret = input.clientSecret?.trim() || (current?.encryptedSecret ? open(current.encryptedSecret, ref, "secret") : "");
+      const { baseUrl, organization, projects } = settings(input);
+      const current = await integrationFor(input.projectId, input.id);
+      const newToken = input.token?.trim() ?? "";
+      const newSecret = input.clientSecret?.trim() ?? "";
+      if (!current.encryptedToken && !newToken && !newSecret) {
+        await db.transaction(async tx => {
+          await issueAccess(tx, actor, input.projectId, true, true);
+          await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, updatedAt: new Date() })
+            .where(and(eq(s.sentryIntegration.id, current.id), isNull(s.sentryIntegration.encryptedToken)));
+        });
+        return;
+      }
+      const token = newToken || (current.encryptedToken && current.organization === organization && current.baseUrl === baseUrl ? open(current.encryptedToken, current, "token") : "");
+      const clientSecret = newSecret || (current.encryptedSecret ? open(current.encryptedSecret, current, "secret") : "");
       if (!token) throw new IssueInputError("Enter the token of your Sentry internal integration.");
       if (!clientSecret) throw new IssueInputError("Enter the client secret of your Sentry internal integration.");
-      const remote = await request({ baseUrl, organization }, token, "/projects/").catch((error: unknown) => {
-        throw new IssueInputError(error instanceof Error ? error.message : "Sentry could not be reached.");
+      // Only endpoints the integration's own permissions cover: listing an organization's
+      // projects would need Organization: Read, which Spectron doesn't otherwise use.
+      const org = encodeURIComponent(organization);
+      const check = (path: string) => request({ baseUrl }, token, path).catch((error: unknown) => {
+        throw error instanceof SentryApiError && error.status === 404 ? error : new IssueInputError(error instanceof Error ? error.message : "Sentry could not be reached.");
       });
-      const known = new Set(Array.isArray(remote) ? remote.map(p => (p && typeof p === "object" ? String((p as { slug?: unknown }).slug) : "")) : []);
-      const missing = projects.filter(p => !known.has(p));
+      await check(`/organizations/${org}/issues/?limit=1`).catch((error: unknown) => {
+        throw error instanceof SentryApiError ? new IssueInputError(`Sentry has no organization ${organization}, or the token belongs to another one.`) : error;
+      });
+      const missing: string[] = [];
+      for (const project of projects)
+        await check(`/projects/${org}/${encodeURIComponent(project)}/`).catch((error: unknown) => {
+          if (error instanceof SentryApiError) missing.push(project);
+          else throw error;
+        });
       if (missing.length) throw new IssueInputError(`Sentry has no project ${missing.join(", ")} in ${organization}, or the token can't see it.`);
       await db.transaction(async tx => {
         await issueAccess(tx, actor, input.projectId, true, true);
-        const [row] = current
-          ? [current]
-          : await tx.insert(s.sentryIntegration).values({ projectId: input.projectId, actorId: actor, baseUrl, organization }).returning();
         await tx.update(s.sentryIntegration).set({
           actorId: actor, baseUrl, organization, sentryProjects: projects,
-          encryptedToken: seal(token, row!, "token"), encryptedSecret: seal(clientSecret, row!, "secret"), updatedAt: new Date(),
-        }).where(eq(s.sentryIntegration.id, row!.id));
+          encryptedToken: seal(token, current, "token"), encryptedSecret: seal(clientSecret, current, "secret"), updatedAt: new Date(),
+        }).where(eq(s.sentryIntegration.id, current.id));
       });
     },
     /** Stops both directions. Issues keep their link, so reconnecting picks them up again. */
-    async disconnect(actor: string, projectId: string) {
+    async disconnect(actor: string, projectId: string, id: string) {
       await db.transaction(async tx => {
         await issueAccess(tx, actor, projectId, true, true);
         await tx.update(s.sentryIntegration).set({ encryptedToken: null, encryptedSecret: null, updatedAt: new Date() })
-          .where(eq(s.sentryIntegration.projectId, projectId));
+          .where(and(eq(s.sentryIntegration.id, id), eq(s.sentryIntegration.projectId, projectId)));
+      });
+    },
+    /** Deletes an integration that never created an issue. Ones that did can only be disconnected. */
+    async remove(actor: string, projectId: string, id: string) {
+      await db.transaction(async tx => {
+        await issueAccess(tx, actor, projectId, true, true);
+        const [c] = await tx.select().from(s.sentryIntegration)
+          .where(and(eq(s.sentryIntegration.id, id), eq(s.sentryIntegration.projectId, projectId)))
+          .for("update");
+        if (!c) return;
+        const [linked] = await tx.select({ id: s.sentryIssue.issueId }).from(s.sentryIssue).where(eq(s.sentryIssue.integrationId, id)).limit(1);
+        if (linked) throw new IssueInputError("Issues came from this Sentry integration, so it can't be deleted. Disconnect it instead.");
+        await tx.delete(s.externalIdentity).where(eq(s.externalIdentity.sentryIntegrationId, id));
+        await tx.delete(s.sentryIntegration).where(eq(s.sentryIntegration.id, id));
       });
     },
     /** Sentry's issue webhooks. Throws ProjectAccessError for anything not signed by the connection. */

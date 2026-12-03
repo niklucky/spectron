@@ -48,7 +48,8 @@ async function fixture(t: TestContext) {
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const target = String(input);
     calls.push({ url: target, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (target.endsWith("/projects/")) return Response.json([{ slug: "web" }, { slug: "api" }]);
+    if (target.includes("/projects/acme/")) return /\/projects\/acme\/(web|api)\/$/.test(target) ? Response.json({ slug: "web" }) : new Response("{}", { status: 404 });
+    if (target.includes("/organizations/acme/issues/?")) return Response.json([]);
     const status = replies.shift() ?? 200;
     return status === 200 ? Response.json({ status: "ok" }) : new Response("{}", { status });
   }) as typeof fetch;
@@ -82,10 +83,14 @@ const sentryIssue = (id: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-async function connect(f: Awaited<ReturnType<typeof fixture>>, projects: string[] = []) {
-  await f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://sentry.io", organization: "acme", token: "sntrys_token", clientSecret, projects });
-  return (await f.sentry.get(f.owner, f.projectId))!;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const settings = (f: Fixture, extra: Record<string, unknown> = {}) => ({ projectId: f.projectId, baseUrl: "https://sentry.io", organization: "acme", projects: [] as string[], ...extra });
+async function connect(f: Fixture, projects: string[] = []) {
+  const created = await f.sentry.create(f.owner, settings(f, { projects }));
+  await f.sentry.save(f.owner, { ...settings(f, { projects }), id: created.id, token: "sntrys_token", clientSecret });
+  return (await f.sentry.list(f.owner, f.projectId)).find(c => c.id === created.id)!;
 }
+const one = async (f: Fixture) => (await f.sentry.list(f.owner, f.projectId))[0]!;
 async function linked(f: Awaited<ReturnType<typeof fixture>>, sentryIssueId: string) {
   const [row] = await f.db.select({ link: schema.sentryIssue, issue: schema.issue }).from(schema.sentryIssue)
     .innerJoin(schema.issue, eq(schema.issue.id, schema.sentryIssue.issueId))
@@ -94,22 +99,50 @@ async function linked(f: Awaited<ReturnType<typeof fixture>>, sentryIssueId: str
 }
 const integrationId = (path: string) => path.split("/").pop()!;
 
-test("connecting checks the token and limits who can configure it", async (t) => {
+test("an integration is created first, then connected with a checked token", async (t) => {
   const f = await fixture(t);
-  await assert.rejects(f.sentry.save(f.member, { projectId: f.projectId, baseUrl: "", organization: "acme", token: "t", clientSecret, projects: [] }), /not editable/);
-  await assert.rejects(f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://evil.example", organization: "acme", token: "t", clientSecret, projects: [] }), /sentry\.io/);
-  await assert.rejects(f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "", organization: "acme", token: "t", clientSecret, projects: ["mobile"] }), /no project mobile/);
-  const connection = await connect(f, ["web"]);
+  await assert.rejects(f.sentry.create(f.member, settings(f)), /not editable/);
+  await assert.rejects(f.sentry.create(f.owner, settings(f, { baseUrl: "https://evil.example" })), /sentry\.io/);
+  const created = await f.sentry.create(f.owner, settings(f, { projects: ["web"] }));
+  assert.equal(created.connected, false);
+  assert.equal(created.webhookPath, `/api/integrations/sentry/${created.id}`);
+  assert.equal(f.calls.length, 0); // Nothing is sent to Sentry before the token.
+  // Webhooks are rejected until the client secret is saved.
+  await assert.rejects(f.sentry.webhook(created.id, ...delivery("created", sentryIssue("1"))), /not configured/);
+  // Changing settings before connecting doesn't need credentials.
+  await f.sentry.save(f.owner, { ...settings(f, { projects: ["web", "api"] }), id: created.id });
+  assert.deepEqual((await one(f)).projects, ["api", "web"]);
+  assert.equal(f.calls.length, 0);
+  const ref = { ...settings(f), id: created.id };
+  await assert.rejects(f.sentry.save(f.member, { ...ref, token: "t", clientSecret }), /not editable/);
+  await assert.rejects(f.sentry.save(f.owner, { ...ref, token: "t" }), /client secret/);
+  await assert.rejects(f.sentry.save(f.owner, { ...ref, token: "t", clientSecret, projects: ["mobile"] }), /no project mobile/);
+  await f.sentry.save(f.owner, { ...ref, token: "t", clientSecret, projects: ["web"] });
+  const connection = await one(f);
   assert.equal(connection.connected, true);
   assert.deepEqual(connection.projects, ["web"]);
-  assert.equal(f.calls[0]!.url, "https://sentry.io/api/0/organizations/acme/projects/");
-  await assert.rejects(f.sentry.get(f.member, f.projectId), /not editable/);
+  assert.deepEqual(f.calls.slice(-2).map(c => c.url), ["https://sentry.io/api/0/organizations/acme/issues/?limit=1", "https://sentry.io/api/0/projects/acme/web/"]);
+  await assert.rejects(f.sentry.list(f.member, f.projectId), /not editable/);
   // Saving again keeps the stored token and secret.
-  await f.sentry.save(f.owner, { projectId: f.projectId, baseUrl: "https://sentry.io", organization: "acme", projects: [] });
-  assert.deepEqual((await f.sentry.get(f.owner, f.projectId))!.projects, []);
-  await f.sentry.disconnect(f.owner, f.projectId);
-  assert.equal((await f.sentry.get(f.owner, f.projectId))!.connected, false);
-  await assert.rejects(f.sentry.webhook(integrationId(connection.webhookPath), ...delivery("created", sentryIssue("1"))), /not configured/);
+  await f.sentry.save(f.owner, ref);
+  assert.deepEqual((await one(f)).projects, []);
+  assert.equal((await one(f)).connected, true);
+  await f.sentry.disconnect(f.owner, f.projectId, created.id);
+  assert.equal((await one(f)).connected, false);
+  await assert.rejects(f.sentry.webhook(created.id, ...delivery("created", sentryIssue("1"))), /not configured/);
+});
+
+test("a project can have several integrations; only unused ones can be deleted", async (t) => {
+  const f = await fixture(t);
+  const web = await connect(f, ["web"]);
+  const api = await f.sentry.create(f.owner, settings(f, { organization: "other" }));
+  assert.deepEqual((await f.sentry.list(f.owner, f.projectId)).map(c => [c.organization, c.connected]), [["acme", true], ["other", false]]);
+  await assert.rejects(f.sentry.save(f.owner, { ...settings(f), id: "missing", token: "t", clientSecret }), /no longer exists/);
+  await f.sentry.webhook(web.id, ...delivery("created", sentryIssue("10")));
+  await assert.rejects(f.sentry.remove(f.owner, f.projectId, web.id), /Disconnect it instead/);
+  await assert.rejects(f.sentry.remove(f.member, f.projectId, api.id), /not editable/);
+  await f.sentry.remove(f.owner, f.projectId, api.id);
+  assert.deepEqual((await f.sentry.list(f.owner, f.projectId)).map(c => c.id), [web.id]);
 });
 
 test("new Sentry issues become Spectron issues once", async (t) => {
@@ -137,7 +170,7 @@ test("new Sentry issues become Spectron issues once", async (t) => {
   assert.equal(settings.externalIdentities!.find(i => i.id === author!.id)!.source, "sentry");
   const list = await f.issues.list(f.owner, f.projectId);
   assert.equal(list[0]!.key, "SHOP-1");
-  assert.equal((await f.sentry.get(f.owner, f.projectId))!.linkedIssues, 1);
+  assert.equal((await one(f)).linkedIssues, 1);
 });
 
 test("Sentry status changes move the Spectron issue", async (t) => {
@@ -202,12 +235,12 @@ test("failed status updates retry, then show in settings", async (t) => {
   await f.sentry.tick();
   link = (await linked(f, "400"))!.link;
   assert.equal(link.nextAttemptAt, null);
-  const failed = (await f.sentry.get(f.owner, f.projectId))!.failed;
+  const failed = (await one(f)).failed;
   assert.deepEqual(failed.map(x => x.key), ["SHOP-1"]);
   assert.match(failed[0]!.error, /permission/);
   // Moving the issue again queues a fresh attempt.
   await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
   await f.sentry.tick();
   assert.equal((await linked(f, "400"))!.link.remoteStatus, "resolved");
-  assert.deepEqual((await f.sentry.get(f.owner, f.projectId))!.failed, []);
+  assert.deepEqual((await one(f)).failed, []);
 });

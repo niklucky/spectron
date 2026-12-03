@@ -17,7 +17,6 @@ CREATE TABLE "sentry_integrations" (
 	"last_delivery_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "sentry_integrations_project_id_unique" UNIQUE("project_id"),
 	CONSTRAINT "sentry_integrations_connected" CHECK (("sentry_integrations"."encrypted_token" IS NULL) = ("sentry_integrations"."encrypted_secret" IS NULL))
 );
 --> statement-breakpoint
@@ -44,6 +43,7 @@ ALTER TABLE "sentry_integrations" ADD CONSTRAINT "sentry_integrations_project_id
 ALTER TABLE "sentry_integrations" ADD CONSTRAINT "sentry_integrations_actor_id_users_id_fk" FOREIGN KEY ("actor_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "sentry_issues" ADD CONSTRAINT "sentry_issues_integration_id_sentry_integrations_id_fk" FOREIGN KEY ("integration_id") REFERENCES "public"."sentry_integrations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "sentry_issues" ADD CONSTRAINT "sentry_issues_issue_id_issues_id_fk" FOREIGN KEY ("issue_id") REFERENCES "public"."issues"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "sentry_integrations_project" ON "sentry_integrations" USING btree ("project_id");--> statement-breakpoint
 CREATE INDEX "sentry_issues_pending" ON "sentry_issues" USING btree ("next_attempt_at") WHERE "sentry_issues"."pending_status" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "external_identities" ADD CONSTRAINT "external_identities_sentry_integration_id_sentry_integrations_id_fk" FOREIGN KEY ("sentry_integration_id") REFERENCES "public"."sentry_integrations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "external_identities_sentry_unique" ON "external_identities" USING btree ("sentry_integration_id","external_id");--> statement-breakpoint

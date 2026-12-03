@@ -1325,9 +1325,14 @@ export const gitWebhookDelivery = pgTable("git_webhook_deliveries", {
  * cleared) because the "Sentry" author identity and issue links point at it;
  * reconnecting picks the links up again.
  */
+/**
+ * One Sentry internal integration. A project can have several. It is created
+ * first without credentials, so its webhook URL can go into Sentry; the token
+ * and client secret come after. Disconnecting clears them and keeps the row.
+ */
 export const sentryIntegration = pgTable("sentry_integrations", {
   id: text("id").$defaultFn(createId).primaryKey(),
-  projectId: text("project_id").notNull().unique().references(() => project.id, { onDelete: "restrict" }),
+  projectId: text("project_id").notNull().references(() => project.id, { onDelete: "restrict" }),
   /** The owner who connected Sentry; issue history records changes from Sentry as theirs. */
   actorId: text("actor_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   baseUrl: text("base_url").notNull(),
@@ -1338,7 +1343,10 @@ export const sentryIntegration = pgTable("sentry_integrations", {
   sentryProjects: text("sentry_projects").array().default(sql`'{}'::text[]`).notNull(),
   lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
   ...dates(),
-}, t => [check("sentry_integrations_connected", sql`(${t.encryptedToken} IS NULL) = (${t.encryptedSecret} IS NULL)`)]);
+}, t => [
+  index("sentry_integrations_project").on(t.projectId),
+  check("sentry_integrations_connected", sql`(${t.encryptedToken} IS NULL) = (${t.encryptedSecret} IS NULL)`),
+]);
 /**
  * One Sentry issue (a group of events) per Spectron issue. `pendingStatus` is a
  * status change made in Spectron that still has to reach Sentry; while it is set,

@@ -18,7 +18,7 @@ In project settings, drag options into the order you want, and give each one a c
 
 ## Sentry errors arrive as issues
 
-Connect Sentry in Project settings → Integrations, and every new Sentry issue becomes a Spectron issue with the error, where it happened and a link back. Resolving it in either place resolves it in the other, and an error that comes back in Sentry reopens the issue.
+Connect Sentry in Project settings → Integrations, and every new Sentry issue becomes a Spectron issue with the error, where it happened and a link back. Resolving it in either place resolves it in the other, and an error that comes back in Sentry reopens the issue. A project can connect several Sentry organizations or sets of Sentry projects.
 
 ## Smaller improvements
 
