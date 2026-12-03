@@ -430,7 +430,11 @@ test("an integration that takes over a Sentry project takes over its quiet issue
   await f.sentry.webhook(a.id, ...delivery("created", sentryIssue("1400")));
   await f.sentry.disconnect(f.owner, f.projectId, a.id);
   await f.sentry.save(f.owner, { ...settings(f, { projects: ["api"] }), id: a.id });
-  const b = await connect(f, ["web"]);
+  // Created but not connected yet: the issue stays where it is.
+  const b = await f.sentry.create(f.owner, settings(f, { projects: ["web"] }));
+  assert.equal((await linked(f, "1400"))!.link.integrationId, a.id);
+  assert.equal((await f.sentry.list(f.owner, f.projectId)).find(c => c.id === b.id)!.linkedIssues, 0);
+  await f.sentry.save(f.owner, { ...settings(f, { projects: ["web"] }), id: b.id, token: "t", clientSecret });
   assert.equal((await linked(f, "1400"))!.link.integrationId, b.id);
   const { issue } = (await linked(f, "1400"))!;
   await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });

@@ -205,7 +205,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     return moved!;
   }
   /**
-   * After `c` was created or its filter changed: it takes over the links in its
+   * When `c` is connected or its filter changes while connected: it takes over the links in its
    * Spectron project whose Sentry project it now receives and their own integration no longer does.
    */
   async function adoptLinks(tx: Tx, c: Pick<Integration, "id" | "projectId" | "organization" | "sentryProjects">) {
@@ -458,7 +458,6 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         const [row] = await tx.insert(s.sentryIntegration)
           .values({ projectId: input.projectId, actorId: actor, baseUrl, organization, sentryProjects: projects })
           .returning();
-        await adoptLinks(tx, row!);
         return row!;
       });
       return summary(row);
@@ -491,7 +490,6 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           await check(tx);
           await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, updatedAt: new Date() })
             .where(eq(s.sentryIntegration.id, current.id));
-          await adoptLinks(tx, { ...current, organization, sentryProjects: projects });
         });
         return;
       }
@@ -525,6 +523,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           actorId: actor, baseUrl, organization, sentryProjects: projects,
           encryptedToken: seal(token, current, "token"), encryptedSecret: seal(clientSecret, current, "secret"), updatedAt: new Date(),
         }).where(eq(s.sentryIntegration.id, current.id));
+        // Only a connected integration takes links over, so their sync never waits on one that isn't.
         await adoptLinks(tx, { ...current, organization, sentryProjects: projects });
         // Changes that gave up (a revoked token, missing permission) get another try with these credentials.
         await tx.update(s.sentryIssue).set({ nextAttemptAt: new Date(), attempts: 0, error: null })
