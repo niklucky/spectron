@@ -374,6 +374,8 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
           const [row] = await tx.select({ link: s.sentryIssue, integration: s.sentryIntegration })
             .from(s.sentryIssue)
             .innerJoin(s.sentryIntegration, eq(s.sentryIntegration.id, s.sentryIssue.integrationId))
+            // Archived projects don't sync; their changes wait until the project is restored.
+            .innerJoin(s.project, and(eq(s.project.id, s.sentryIntegration.projectId), eq(s.project.state, "active")))
             .where(and(
               isNotNull(s.sentryIssue.pendingStatus),
               lte(s.sentryIssue.nextAttemptAt, now),
@@ -445,8 +447,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         });
         return;
       }
-      const token = newToken || (current.encryptedToken && current.organization === organization && current.baseUrl === baseUrl ? open(current.encryptedToken, current, "token") : "");
-      const clientSecret = newSecret || (current.encryptedSecret ? open(current.encryptedSecret, current, "secret") : "");
+      // Another organization or region means another Sentry integration: neither saved value carries over.
+      const same = current.organization === organization && current.baseUrl === baseUrl;
+      const token = newToken || (current.encryptedToken && same ? open(current.encryptedToken, current, "token") : "");
+      const clientSecret = newSecret || (current.encryptedSecret && same ? open(current.encryptedSecret, current, "secret") : "");
       if (!token) throw new IssueInputError("Enter the token of your Sentry internal integration.");
       if (!clientSecret) throw new IssueInputError("Enter the client secret of your Sentry internal integration.");
       // Fail fast on what doesn't need Sentry; the transaction checks again.
@@ -505,9 +509,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       if (Buffer.byteLength(body) > WEBHOOK_MAX_BYTES) throw new IssueInputError("Webhook too large.");
       const [c] = await db.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, integrationId));
       if (!c?.encryptedSecret) throw new ProjectAccessError("Webhook not configured.");
-      const expected = createHmac("sha256", open(c.encryptedSecret, c, "secret")).update(body, "utf8").digest("hex");
-      const received = headers.get("sentry-hook-signature") ?? "";
-      if (expected.length !== received.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(received)))
+      const expected = createHmac("sha256", open(c.encryptedSecret, c, "secret")).update(body, "utf8").digest();
+      const received = Buffer.from(headers.get("sentry-hook-signature") ?? "", "utf8");
+      const hex = Buffer.from(expected.toString("hex"), "utf8");
+      if (hex.length !== received.length || !timingSafeEqual(hex, received))
         throw new ProjectAccessError("Invalid webhook signature.");
       if (headers.get("sentry-hook-resource") !== "issue") return;
       let payload: { action?: unknown; data?: { issue?: unknown } };

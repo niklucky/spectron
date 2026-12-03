@@ -234,7 +234,7 @@ function Integration({
     setToken("");
     setClientSecret("");
     await onSaved();
-    return connecting ? "Connected. New Sentry issues will arrive here." : "Changes saved.";
+    return connecting ? "Connected. New Sentry issues will arrive here." : c.connected ? "Changes saved." : "Changes saved. Add the token and client secret to connect.";
   });
   const disconnect = () => run(async () => {
     await trpc.sentry.disconnect.mutate({ projectId, id: c.id });
@@ -275,14 +275,14 @@ function Integration({
       >
         <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <Field label="Token" hint={c.connected ? "Saved. Enter a new one to replace it." : undefined}>
-            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} disabled={busy} required={!c.connected} placeholder={c.connected ? "••••••••" : ""} autoComplete="off" />
+            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} disabled={busy} placeholder={c.connected ? "••••••••" : ""} autoComplete="off" />
           </Field>
           <Field label="Client secret" hint={c.connected ? "Saved. Enter a new one to replace it." : undefined}>
-            <Input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} disabled={busy} required={!c.connected} placeholder={c.connected ? "••••••••" : ""} autoComplete="off" />
+            <Input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} disabled={busy} placeholder={c.connected ? "••••••••" : ""} autoComplete="off" />
           </Field>
           <Settings {...{ organization, setOrganization, baseUrl, setBaseUrl, projects, setProjects, busy }} fixed={c.linkedIssues > 0} />
           <div className="flex items-center gap-2 sm:col-span-2">
-            <Button type="submit" disabled={busy}>{c.connected ? "Save changes" : "Connect"}</Button>
+            <Button type="submit" disabled={busy}>{c.connected ? "Save changes" : token.trim() || clientSecret.trim() ? "Connect" : "Save"}</Button>
             {c.connected ? (
               <Button variant="ghost" disabled={busy} onClick={() => void disconnect()}>Disconnect</Button>
             ) : c.linkedIssues === 0 ? (

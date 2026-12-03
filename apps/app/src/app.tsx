@@ -896,7 +896,7 @@ function Workspace({
               localAppSettings={<LocalAppSettings projectId={settingsProject.id} userId={user.id} repositories={issueActions.runs!.repositories} />}
               sentrySettings={
                 settingsProject.role === "owner" ? (
-                  <SentrySettings projectId={settingsProject.id} onBusyChange={setIntegrationBusy} />
+                  <SentrySettings key={settingsProject.id} projectId={settingsProject.id} onBusyChange={setIntegrationBusy} />
                 ) : (
                   <p className="muted">Only the project owner can manage Sentry.</p>
                 )

@@ -318,3 +318,28 @@ test("reconnecting retries changes that gave up, and pending ones are counted", 
   assert.equal(after.pendingStatus, null);
   assert.deepEqual((await one(f)).failed, []);
 });
+
+test("Sentry is never an assignee, odd signatures are rejected, archived projects wait", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await f.sentry.webhook(c.id, ...delivery("created", sentryIssue("900")));
+  const { issue } = (await linked(f, "900"))!;
+  await assert.rejects(f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, assigneeId: issue.externalAuthorId! }), /Assignee must belong/);
+  // 64 characters, more bytes: a mismatch, not a crash.
+  const [headers, body] = delivery("created", sentryIssue("901"));
+  headers.set("sentry-hook-signature", "é".repeat(32) + "0".repeat(32));
+  await assert.rejects(f.sentry.webhook(c.id, headers, body), /signature/);
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.db.update(schema.project).set({ state: "archived" }).where(eq(schema.project.id, f.projectId));
+  await f.sentry.tick();
+  assert.equal(f.calls.filter(call => call.method === "PUT").length, 0);
+  await f.db.update(schema.project).set({ state: "active" }).where(eq(schema.project.id, f.projectId));
+  await f.sentry.tick();
+  assert.equal(f.calls.filter(call => call.method === "PUT").length, 1);
+});
+
+test("a new organization or region needs a new client secret", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  await assert.rejects(f.sentry.save(f.owner, { ...settings(f, { organization: "other" }), id: c.id, token: "t" }), /client secret/);
+});
