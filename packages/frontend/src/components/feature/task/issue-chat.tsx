@@ -8,7 +8,7 @@ import { equalJson, linkHistoryText, type AgentRunView, type SubscribeToFlow } f
 import { formatDateTime } from "../../../lib/date-format";
 import { AttachmentMarkdown, nonInlineFiles } from "./issue-comments";
 import { descriptionPreview } from "./description-preview";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   IssueActivityEvent,
   IssueActivityPage,
@@ -64,6 +64,7 @@ export function IssueChat({
   onChange,
   onSelect,
   valueLabel,
+  notice,
 }: {
   issue: IssueSummary;
   settings: IssueSettings;
@@ -79,6 +80,8 @@ export function IssueChat({
   onChange: () => void;
   onSelect: (id: string, projectId: string) => void;
   valueLabel: (field: string, value: unknown) => string;
+  /** The panel's error or status line; it stacks above the pinned description. */
+  notice?: ReactNode;
 }) {
   const issueRevision = useFlowRevision(live, issue.id, "issue");
   const activityRevision = useFlowRevision(live, issue.id, "activity");
@@ -277,6 +280,14 @@ export function IssueChat({
     return () => observer.disconnect();
   }, [active, hasDescription, issue.id]);
   useEffect(() => { if (!descriptionHidden) setPinOpen(false); }, [descriptionHidden]);
+  // Keyboard focus follows the pin when it is opened or closed by hand.
+  const pinStrip = useRef<HTMLButtonElement>(null), pinPanel = useRef<HTMLDivElement>(null), pinToggled = useRef(false);
+  const togglePin = (open: boolean) => { pinToggled.current = true; setPinOpen(open); };
+  useEffect(() => {
+    if (!pinToggled.current) return;
+    pinToggled.current = false;
+    (pinOpen ? pinPanel.current : pinStrip.current)?.focus();
+  }, [pinOpen]);
   useLayoutEffect(() => {
     const el = stream.current;
     if (!el) return;
@@ -489,11 +500,13 @@ export function IssueChat({
           )}
         </div>
       </div>
-      {descriptionHidden && (
-        <div className="pointer-events-none absolute inset-x-0 top-14 z-[5] px-7 pt-2">
-          <div className="pointer-events-auto mx-auto max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
+      {(notice || descriptionHidden) && (
+        <div className="pointer-events-none absolute inset-x-0 top-14 z-10 flex flex-col items-center gap-2 px-7 pt-2">
+          {notice && <div className="pointer-events-auto">{notice}</div>}
+          {descriptionHidden && (
+          <div className="pointer-events-auto w-full max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
             {pinOpen ? (
-              <div className="relative max-h-[min(50vh,420px)] overflow-y-auto py-2.5 pr-10 pl-3.5" onKeyDown={(e) => { if (e.key === "Escape") setPinOpen(false); }}>
+              <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="relative max-h-[min(50vh,420px)] overflow-y-auto rounded-xl py-2.5 pr-10 pl-3.5 outline-none" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); togglePin(false); } }}>
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
                   <Icon name="pin" size={11} />
                   <span>Description · {authorName}</span>
@@ -502,17 +515,18 @@ export function IssueChat({
                   {issue.description.trim() && <AttachmentMarkdown text={issue.description.trim()} files={descriptionFiles} />}
                   {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
                 </MessageText>
-                <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => setPinOpen(false)} />
+                <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => togglePin(false)} />
               </div>
             ) : (
-              <button type="button" className="flex w-full items-start gap-2.5 rounded-xl px-3.5 py-2 text-left hover:bg-surface-2" aria-expanded={false} title="Show the full description" onClick={() => setPinOpen(true)}>
+              <button ref={pinStrip} type="button" className="flex w-full items-start gap-2.5 rounded-xl px-3.5 py-2 text-left hover:bg-surface-2" aria-expanded={false} title="Show the full description" onClick={() => togglePin(true)}>
                 <Icon name="pin" size={12} className="mt-[3px] shrink-0 text-ink-3" />
                 <span className="clamp-2 min-w-0 flex-1 text-sm leading-[1.45] text-ink-2">
-                  {descriptionPreview(issue.description) || `${descriptionFiles.length} ${descriptionFiles.length === 1 ? "file" : "files"}`}
+                  {descriptionPreview(issue.description) || (descriptionFiles.length ? `${descriptionFiles.length} ${descriptionFiles.length === 1 ? "file" : "files"}` : "Description")}
                 </span>
               </button>
             )}
           </div>
+          )}
         </div>
       )}
       {tool && (
