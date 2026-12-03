@@ -17,7 +17,7 @@ import { AccountMenu, AISettingsPage } from "@spectron/frontend/components/featu
 import { aiActions, apiTokenActions } from "./lib/ai-actions";
 import {
   TaskList,
-  NewIssueChat,
+  NewIssue,
   defaultTaskFilters,
   defaultGanttFilters,
   IssuePanel,
@@ -642,15 +642,22 @@ function Workspace({
     (state) => state.id === workspace.newIssueStateId,
   );
   const newIssueChat = (onClose?: () => void) => (
-    <NewIssueChat
+    <NewIssue
       // Keyed by the link, not the resolved state: a settings refresh must not remount a draft in progress.
       key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueDraftKey}`}
       project={workspace.project}
       projects={projects}
       isFlow={workspace.isFlow}
-      onCreate={workspace.createTask}
-      fileActions={issueActions.files}
+      settings={workspace.settings}
+      issues={workspace.allIssues}
+      stateId={workspace.newIssueStateId}
       stateName={newIssueState && !newIssueState.isDefault ? newIssueState.name : undefined}
+      fileActions={issueActions.files}
+      loadMembers={issueActions.members}
+      canCreateTag={issueActions.canCreateTag}
+      createTag={issueActions.createTag}
+      onCreate={workspace.createIssue}
+      onCancel={workspace.cancelNewIssue}
       onBack={onClose ?? (() => workspace.setMobileChat(false))}
       onClose={onClose}
     />

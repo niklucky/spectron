@@ -26,6 +26,7 @@ import { matchesDatePeriod } from "../task/date-period";
 import { ReleaseNotesDialog, VersionSlot } from "../releases";
 import { TrackerSettingsDemo } from "./tracker-settings-demo";
 import { JiraSettingsDemo } from "./jira-settings-demo";
+import { IssueColumnDemo, IssueFormDemo, IssueWindowDemo } from "./issue-window-demo";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
 import type { ReleaseNote } from "@spectron/shared";
@@ -153,6 +154,7 @@ const nav: { id: string; label: string }[] = [
   { id: "controls", label: "Controls" },
   { id: "tables", label: "Tables" },
   { id: "parent", label: "Parent issue" },
+  { id: "window", label: "Issue window" },
   { id: "gantt", label: "Gantt" },
   { id: "tracker", label: "Tracker settings" },
   { id: "jira", label: "Jira settings" },
@@ -200,7 +202,7 @@ export function DesignSystemPage({
     "at", "slash", "pin", "clock", "bug", "info", "alert", "edit", "trash", "refresh", "copy",
     "reply", "history", "sun", "moon", "user", "globe", "logout", "sidebar", "panel", "eye",
     "eye-off", "terminal", "hash", "volume", "bookmark", "zap", "wrench", "flask", "flag", "layers",
-    "question", "grip",
+    "question", "grip", "window", "dock-right", "maximize", "minimize", "calendar", "tag",
   ];
   return (
     <div className="min-h-dvh bg-bg text-ink">
@@ -315,6 +317,15 @@ export function DesignSystemPage({
 
         <Section id="parent" title="Parent issue" lead="The Parent property opens a search over the project's issues: recent ones first, then matches by key, title or description. The issue itself and its descendants are left out. Enter or a click saves.">
           <ParentPickerDemo />
+        </Section>
+
+        <Section id="window" title="Issue window and form" lead="An issue opened over a board or a chart sits in a window the person arranges: docked to the side or floating as a modal, and maximized when the screen is small. The docked window resizes from its left edge; the modal drags by its header and resizes from every side and corner. The choice is remembered. One form creates and edits: title, description, then properties. Creating starts with three chips and opens the rest on demand; editing shows every field, beside the description when there is room.">
+          <IssueWindowDemo />
+          <div className="mt-6 flex flex-col gap-6">
+            <IssueColumnDemo />
+            <IssueFormDemo wide />
+            <IssueFormDemo wide={false} />
+          </div>
         </Section>
 
         <Section id="gantt" title="Gantt" lead="Issues as a tree by parent, their dates as bars. A click on an empty lane gives the issue a week from that day; a bar moves by its body and resizes by either edge. Rows keep their order when dates change. A parent carries a thin line for the days its sub-issues cover.">

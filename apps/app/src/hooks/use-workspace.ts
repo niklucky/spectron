@@ -1,4 +1,5 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
+import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import {
   defaultGanttFilters,
   defaultTaskFiltersForView,
@@ -6,6 +7,7 @@ import {
   refreshDateClock,
   resolveDatePeriod,
   type TaskFilters,
+  type NewIssueFields,
   snoozeUntilLabel,
 } from "@spectron/frontend/components/feature/task";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -276,16 +278,28 @@ export function useWorkspace(projects: Project[], userId: string) {
    * column.
    */
   const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
+    // An issue form with unsaved changes asks about them first.
+    if (!canLeave()) return false;
     const section: ProjectSection = over && !isFlow ? over : "issues";
     if (section !== "board" || id !== "new") stateId = "";
     history.pushState(null, "", isPeekSection(section) ? peekHash(project, section, id, stateId) : taskHash(project, id, isFlow));
     setRoute({ view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId });
+    return true;
+  };
+  /**
+   * Runs a step that leaves the current view. A form with unsaved changes
+   * stops it and asks; "Discard" there runs the step after all.
+   */
+  const leaving = (step: () => void) => {
+    if (canLeave(step)) step();
   };
   /** Where an issue of `project` opens: over the current view when that view shows this project. */
   const over = (project: string) => (project === route.project ? peekSection : null);
   const navigateSection = (project: string, section: ProjectSection) => {
+    if (!canLeave()) return false;
     history.pushState(null, "", sectionHash(project, section));
     setRoute({ view: "project", isFlow: false, project, section, id: "", stateId: "" });
+    return true;
   };
   const newIssueStateId =
     route.id === "new" && settings[route.project]?.states.some((state) => state.id === route.stateId && !state.deletedAt)
@@ -403,25 +417,30 @@ export function useWorkspace(projects: Project[], userId: string) {
     },
     [apply, projects, refresh],
   );
-  const createTask = async (
-    title: string,
+  /**
+   * Creates an issue from what the person set; the server fills in the rest.
+   * A type left out means the project's default type.
+   */
+  const createIssue = async (
     projectId: string,
+    fields: NewIssueFields,
     projectFileIds: string[] = [],
   ) => {
-    // The column from the draft's link. A link can outlive its column: one that is
-    // unknown or removed falls back to the project's default state. The states may
-    // not have loaded yet when a deep link is submitted at once, so ask for them.
+    // The column from the draft's link, unless the form chose a state itself. A link
+    // can outlive its column: one that is unknown or removed falls back to the
+    // project's default state. The states may not have loaded yet when a deep link
+    // is submitted at once, so ask for them.
     let stateId: string | null = null;
-    if (projectId === route.project && route.id === "new" && route.stateId) {
+    if (!fields.stateId && projectId === route.project && route.id === "new" && route.stateId) {
       const { states } = settings[projectId] ?? (await trpc.issues.settings.query({ projectId }));
       if (states.some((state) => state.id === route.stateId && !state.deletedAt)) stateId = route.stateId;
     }
     const row = await trpc.issues.create.mutate({
       projectId,
-      ...firstMessageFields(title),
+      ...fields,
       ...(stateId ? { stateId } : {}),
       projectFileIds,
-      useDefaultIssueType: true,
+      useDefaultIssueType: fields.issueTypeId === undefined,
     });
     apply(row);
     try {
@@ -447,18 +466,23 @@ export function useWorkspace(projects: Project[], userId: string) {
     task,
     creatingIssue: route.id === "new",
     /** `stateId` starts the issue in that state; it is ignored unless it is a string (click handlers pass events). */
-    startNewIssue: (stateId?: unknown) => {
-      navigate(route.project, "new", route.isFlow, peekSection, typeof stateId === "string" ? stateId : "");
-      setMobileChat(true);
-    },
+    startNewIssue: (stateId?: unknown) =>
+      leaving(() => {
+        if (navigate(route.project, "new", route.isFlow, peekSection, typeof stateId === "string" ? stateId : "")) setMobileChat(true);
+      }),
     newIssueStateId,
     /** The column in the draft's link, checked or not: stable for as long as the draft is open. */
     newIssueDraftKey: route.id === "new" ? route.stateId : "",
     /** Puts away the issue opened over the board or the Gantt chart. */
-    closePeek: () => {
-      navigate(route.project, "", false, peekSection);
-      setMobileChat(false);
-    },
+    closePeek: () =>
+      leaving(() => {
+        if (navigate(route.project, "", false, peekSection)) setMobileChat(false);
+      }),
+    /** Leaves a new issue that was not created: back to the view it was started from. */
+    cancelNewIssue: () =>
+      leaving(() => {
+        if (navigate(route.project, "", route.isFlow, peekSection)) setMobileChat(false);
+      }),
     tasks,
     snoozeActions,
     snoozeClock,
@@ -486,32 +510,38 @@ export function useWorkspace(projects: Project[], userId: string) {
     notice,
     showNotice: setNotice,
     openModal: setModal,
-    createTask,
-    selectTask: (id: string, project: string) => {
-      navigate(project, id, route.isFlow, over(project));
-      setMobileChat(true);
-    },
-    selectFlow: () => {
-      navigate(route.project, task?.id ?? "", true);
-      setQuery("");
-      setMobileChat(false);
-    },
-    selectProject: (id: string, section: ProjectSection = defaultProjectSection) => {
-      navigateSection(id, section);
-      setQuery("");
-      setMobileChat(false);
-    },
-    selectSection: (section: ProjectSection) => {
-      navigateSection(route.project, section);
-      setQuery("");
-      setMobileChat(false);
-    },
-    selectOverview: () => {
-      history.pushState(null, "", "#overview");
-      setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
-      setQuery("");
-      setMobileChat(false);
-    },
+    createIssue,
+    /** A one-line issue, from the quick dialog. */
+    createTask: (title: string, projectId: string) => createIssue(projectId, firstMessageFields(title)),
+    selectTask: (id: string, project: string) =>
+      leaving(() => {
+        if (navigate(project, id, route.isFlow, over(project))) setMobileChat(true);
+      }),
+    selectFlow: () =>
+      leaving(() => {
+        if (!navigate(route.project, task?.id ?? "", true)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    selectProject: (id: string, section: ProjectSection = defaultProjectSection) =>
+      leaving(() => {
+        if (!navigateSection(id, section)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    selectSection: (section: ProjectSection) =>
+      leaving(() => {
+        if (!navigateSection(route.project, section)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    selectOverview: () =>
+      leaving(() => {
+        history.pushState(null, "", "#overview");
+        setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
+        setQuery("");
+        setMobileChat(false);
+      }),
     copyTaskLink: () => {
       if (task)
         void navigator.clipboard

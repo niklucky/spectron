@@ -10,8 +10,17 @@ In a long issue chat, the description now stays pinned under the header as two l
 
 Connect Sentry in Project settings → Integrations, and every new Sentry issue becomes a Spectron issue with the error, where it happened and a link back. Resolving it in either place resolves it in the other, and an error that comes back in Sentry reopens the issue. A project can connect several Sentry organizations or sets of Sentry projects.
 
+## Open an issue your way: sidebar, modal or full screen
+
+An issue opened over the board or the Gantt chart now has two buttons in its header: one turns the side panel into a floating window and back, the other maximizes it to almost the whole screen. Drag the window by its header, resize it from any side or corner, and drag the left edge of the side panel or of the issue details to make them wider. Spectron remembers what you chose.
+
+## A new form for creating and editing issues
+
+Editing an issue is now one clean page: the title, the description, and every property (status, assignee, type, priority, parent, tags, estimate, dates and your custom fields) in a quiet list beside it. A new issue has a **Chat | Form** switch: Chat is the one-message way you know, Form adds a title, a description, assignee, type and priority, with **All fields** for the rest. If you leave with unsaved changes, the form asks before it throws them away.
+
 ## Smaller improvements
 
+- The message box for a new issue grows as you type, up to the height of the window, instead of scrolling after four lines.
 - The issue board now scrolls vertically as one view, with column headings staying visible.
 - Field mapping, import schedule and export settings for Jira and Yandex Tracker no longer need an Edit click: change something and Save appears.
 - Stopping a Jira full import that is still queued takes effect at once.
