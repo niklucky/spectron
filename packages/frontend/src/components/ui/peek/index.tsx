@@ -389,12 +389,12 @@ export function PeekFrame({
   const drag = usePointerDrag();
   const resetDrag = drag.reset;
   useEffect(() => {
-    if (open) return;
-    // Closed in the middle of a drag (Escape, say): nothing of it is left to finish.
+    // Closed, docked or maximized in the middle of a drag (from the keyboard, say): the handle that held the
+    // pointer is gone, so nothing of the drag is left to finish.
     resetDrag();
     setDraftRect(null);
     setDraftWidth(null);
-  }, [open, resetDrag]);
+  }, [open, layout.mode, layout.maximized, resetDrag]);
 
   const floating = layout.mode === "modal" && !layout.maximized;
   const docked = layout.mode === "sidebar" && !layout.maximized;

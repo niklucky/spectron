@@ -44,9 +44,10 @@ export type IssueFormDraft = {
 };
 
 /** Whether the draft holds anything besides its text and its board column: a priority, an assignee, dates… */
-export function draftHasFields(draft: IssueFormDraft) {
-  const fields: FormFields = { ...emptyFields, ...draft.fields, title: "", description: "", stateId: "" };
-  return !sameFields(fields, emptyFields) || !!draft.estimate.trim() || Object.keys(draft.jsonDrafts).length > 0;
+export function draftHasFields(draft: IssueFormDraft, column = "") {
+  const fields: FormFields = { ...emptyFields, ...draft.fields, title: "", description: "" };
+  // The column the issue was started from is where it begins anyway; any other status was chosen.
+  return !sameFields(fields, { ...emptyFields, stateId: fields.stateId && fields.stateId !== column ? "" : fields.stateId }) || !!draft.estimate.trim() || Object.keys(draft.jsonDrafts).length > 0;
 }
 
 const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
@@ -94,6 +95,7 @@ function setFieldsOf(next: FormFields): NewIssueFields {
  */
 export function draftSetFields(draft: IssueFormDraft, settings: IssueSettings): Partial<IssueFields> {
   const { title: _title, description: _description, ...rest } = setFieldsOf(typedFields({ ...draft, fields: { ...emptyFields, ...draft.fields } }, emptyFields, settings));
+  if (rest.startAt && rest.finishAt && dayOf(rest.finishAt) < dayOf(rest.startAt)) throw new Error("The due date is before the start. Correct it in the form.");
   return rest;
 }
 
@@ -283,7 +285,7 @@ export function IssueForm({
   const dirty = !sameFields(fields, initial) || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0 || (!editing && hasAttachments);
   useUnsavedChanges(dirty);
   // A submit in flight holds the form too, without a question: if it fails, the text and the reason must still be here.
-  const guard = useLeaveGuard(dirty || busy, () => { if (!busy) setConfirming(true); });
+  const guard = useLeaveGuard(dirty, () => setConfirming(true), busy);
   const cancel = () => {
     // A save in flight is neither cancelled nor walked away from: it ends first.
     if (busy) return;

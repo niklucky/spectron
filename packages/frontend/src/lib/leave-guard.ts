@@ -22,20 +22,26 @@ export function canLeave(retry?: () => void): boolean {
 
 /**
  * While `dirty`, navigation asks before leaving and `onBlocked` runs so the
- * form can show its question (or nothing, while it is saving and simply must
- * not be left). `discard(leave)` is the "Discard" answer: it finishes the
- * navigation that was stopped, or runs `leave` when the form asked on its
- * own. `keep()` is "Keep editing". After a save the form is taken away by
- * whoever saved it, without asking here.
+ * form can show its question. `discard(leave)` is the "Discard" answer: it
+ * finishes the navigation that was stopped, or runs `leave` when the form
+ * asked on its own. `keep()` is "Keep editing".
+ *
+ * While `locked` (a save in flight) the form can't be left at all: nothing is
+ * asked and nothing is remembered to finish later. After the save the form is
+ * taken away by whoever saved it, without asking here.
  */
-export function useLeaveGuard(dirty: boolean, onBlocked: () => void) {
+export function useLeaveGuard(dirty: boolean, onBlocked: () => void, locked = false) {
   const released = useRef(false);
   const stopped = useRef<(() => void) | undefined>(undefined);
   const blocked = useRef(onBlocked);
   blocked.current = onBlocked;
+  const lock = useRef(locked);
+  lock.current = locked;
+  const guarding = dirty || locked;
   useEffect(() => {
-    if (!dirty) return;
+    if (!guarding) return;
     const guard = (retry?: () => void) => {
+      if (lock.current) return false;
       if (released.current) return true;
       stopped.current = retry;
       blocked.current();
@@ -43,7 +49,7 @@ export function useLeaveGuard(dirty: boolean, onBlocked: () => void) {
     };
     guards.add(guard);
     return () => void guards.delete(guard);
-  }, [dirty]);
+  }, [guarding]);
   return {
     keep: () => { stopped.current = undefined; },
     discard: (leave: () => void) => {

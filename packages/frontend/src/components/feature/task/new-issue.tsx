@@ -95,10 +95,30 @@ export function NewIssue({
   // The Chat view shows the text and the files, not what else the form set. Leaving it with such fields
   // would lose them unseen, so it asks; a draft of text alone closes as it always has.
   const held = formDraft.current;
-  const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft);
+  const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft, stateId && destination.id === project ? stateId : "");
   const [confirming, setConfirming] = useState(false);
   // While an issue is being created the view is held without a question: if it fails, the draft must still be here.
-  const guard = useLeaveGuard(creating || carried, () => { if (!creating) setConfirming(true); });
+  const guard = useLeaveGuard(carried, () => setConfirming(true), creating);
+  const keepDraft = () => {
+    guard.keep();
+    setConfirming(false);
+  };
+  // The question goes away with what it asked about (another project was chosen), and Escape answers "Keep editing".
+  const asking = confirming && carried;
+  useEffect(() => {
+    if (confirming && !carried) keepDraft();
+  });
+  useEffect(() => {
+    if (!asking) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Handled here, so the window around the draft doesn't take it as "close".
+      event.preventDefault();
+      keepDraft();
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  });
   const once = async (run: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
@@ -179,10 +199,10 @@ export function NewIssue({
         stateName={stateName}
         switcher={switcher}
         note={
-          confirming ? (
+          asking ? (
             <span role="alert" className="flex items-center justify-center gap-1.5 text-sm text-ink-2">
               <span className="mr-1.5">Discard this draft? It has fields set in the form.</span>
-              <Button variant="ghost" autoFocus onClick={() => { guard.keep(); setConfirming(false); }}>Keep editing</Button>
+              <Button variant="ghost" autoFocus onClick={keepDraft}>Keep editing</Button>
               <Button variant="danger" onClick={() => { setConfirming(false); guard.discard(onCancel); }}>Discard</Button>
             </span>
           ) : carried ? "The fields you set in the form are kept." : undefined

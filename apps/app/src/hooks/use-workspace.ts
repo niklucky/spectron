@@ -62,6 +62,12 @@ const entryStamp = (state: unknown): number | null => {
   return typeof stamp === "number" ? stamp : null;
 };
 
+/** The current entry's place in the browser's history list, where the Navigation API is there to tell it. */
+const entryIndex = (): number | null => {
+  const at = (window as { navigation?: { currentEntry?: { index?: number } | null } }).navigation?.currentEntry?.index;
+  return typeof at === "number" && at >= 0 ? at : null;
+};
+
 function readRoute(projects: Project[]): Route {
   const parts = window.location.hash.slice(1).split("/");
   const project =
@@ -114,10 +120,13 @@ export function useWorkspace(projects: Project[], userId: string) {
     position.current = stamp ?? 0;
   }
   /** A move through history the app itself asked for: back to a form that objected, or the same move again after "Discard". */
-  const stepping = useRef<"back" | "again" | null>(null);
+  const stepping = useRef<{ kind: "back"; url: string } | { kind: "again" } | null>(null);
+  // Where that entry is in the browser's own list, in browsers that tell.
+  const index = useRef(entryIndex());
   const push = (url: string) => {
     position.current += 1;
     history.pushState({ spectron: position.current }, "", url);
+    index.current = entryIndex();
   };
   const [mobileChat, setMobileChat] = useState(() => !!route.id);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
@@ -291,30 +300,33 @@ export function useWorkspace(projects: Project[], userId: string) {
       const stamp = entryStamp(history.state);
       const step = stepping.current;
       stepping.current = null;
-      // Our own step back to the form that objected: nothing changed for the app.
-      if (step === "back" && stamp === position.current) return;
-      // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
-      // moved, so it is moved back to where the form is while the form asks; "Discard" repeats the move.
-      if (stamp === null) {
-        // An entry the app didn't make: a typed address or a plain link, so a new one right after the form's.
-        const asked = event.newURL;
-        if (step === "again" || canLeave(() => { push(asked); apply(); })) {
-          position.current += 1;
-          history.replaceState({ spectron: position.current }, "");
-          apply();
-        } else push(event.oldURL);
+      if (step?.kind === "back") {
+        // Our own step back to the form that objected: nothing changed for the app.
+        if (stamp === position.current) return;
+        // It landed somewhere else: the distance was a guess that was wrong. The form's address is put back as a new entry.
+        push(step.url);
         return;
       }
-      const delta = stamp - position.current;
+      // How far the browser moved. Entries the app made say so themselves. Any other entry (a typed address,
+      // a plain link) is placed by the browser's own count where it has one, and else taken for a new entry
+      // right after this one, which is what it is unless it was made before the app started.
+      const at = entryIndex();
+      const delta = stamp !== null ? stamp - position.current : at !== null && index.current !== null ? at - index.current : 1;
+      const arrive = () => {
+        position.current += delta;
+        index.current = at;
+        if (stamp === null) history.replaceState({ spectron: position.current }, "");
+        apply();
+      };
+      // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
+      // moved, so it is moved back to where the form is while the form asks; "Discard" repeats the move.
       const again = () => {
-        stepping.current = "again";
+        stepping.current = { kind: "again" };
         history.go(delta);
       };
-      if (step === "again" || !delta || canLeave(again)) {
-        position.current = stamp;
-        apply();
-      } else {
-        stepping.current = "back";
+      if (step?.kind === "again" || !delta || canLeave(again)) arrive();
+      else {
+        stepping.current = { kind: "back", url: event.oldURL };
         history.go(-delta);
       }
     };
@@ -342,9 +354,9 @@ export function useWorkspace(projects: Project[], userId: string) {
     const section: ProjectSection = over && !isFlow ? over : "issues";
     return { view: isFlow ? "flow" : "project", isFlow, project, section, id, stateId: section === "board" && id === "new" ? stateId : "" };
   };
-  /** Already there: nothing to leave, so nothing to ask a form about. */
+  /** Already there (an issue opened by its key is the same issue): nothing to leave, so nothing to ask a form about. */
   const here = (to: Route) =>
-    to.view === route.view && to.isFlow === route.isFlow && to.project === route.project && to.section === route.section && to.id === route.id && to.stateId === route.stateId;
+    to.view === route.view && to.isFlow === route.isFlow && to.project === route.project && to.section === route.section && to.id === (task?.id ?? route.id) && to.stateId === route.stateId;
   const navigate = (project: string, id: string, isFlow: boolean, over: PeekSection | null = null, stateId = "") => {
     // An issue form with unsaved changes asks about them first.
     if (!canLeave()) return false;
