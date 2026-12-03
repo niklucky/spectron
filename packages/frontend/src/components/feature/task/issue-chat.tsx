@@ -509,11 +509,16 @@ export function IssueChat({
           {descriptionHidden && (
           <div className="pointer-events-auto w-full max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
             {pinOpen ? (
-              <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="relative rounded-xl outline-none" onKeyDown={(e) => {
-                // Handled here, so a peek around the issue does not close as well.
-                if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); togglePin(false); }
+              <div className="relative" onKeyDown={(e) => {
+                // An attachment viewer opened from the pin closes first: it listens on window while focus stays here.
+                // Otherwise handled, so a peek around the issue does not close as well.
+                if (e.key !== "Escape" || e.defaultPrevented || !e.currentTarget.contains(e.target as Node) ||
+                    document.querySelector("dialog[open], [aria-modal='true'], :popover-open")) return;
+                e.preventDefault();
+                e.stopPropagation();
+                togglePin(false);
               }}>
-                <div className="max-h-[min(50vh,420px)] overflow-y-auto py-2.5 pr-10 pl-3.5">
+                <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="max-h-[min(50vh,420px)] overflow-y-auto rounded-xl py-2.5 pr-10 pl-3.5 outline-none">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
                   <Icon name="pin" size={11} />
                   <span>Description · {authorName}</span>

@@ -12,7 +12,8 @@ export function descriptionPreview(markdown: string): string {
     .replace(/<\/?[a-z][\w-]*(\s[^<>]*)?\/?>/gi, " ")
     .replace(/^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-*:?\s*$/gm, " ")
     .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/gm, "")
-    .replace(/(\*\*|__|~~)/g, "")
+    .replace(/(\*\*|~~)/g, "")
+    .replace(/(^|[^\p{L}\p{N}_])__(?!\s)(.+?)(?<!\s)__(?![\p{L}\p{N}_])/gu, "$1$2")
     // Emphasis only where markdown sees it: not inside words, so snake_case keeps its underscores in any script.
     .replace(/(^|[^\p{L}\p{N}*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\p{L}\p{N}*])/gu, "$1$2")
     .replace(/(^|[^\p{L}\p{N}_])_(?!\s)([^_\n]+?)(?<!\s)_(?![\p{L}\p{N}_])/gu, "$1$2")
