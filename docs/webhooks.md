@@ -99,7 +99,7 @@ def verify_spectron_signature(raw_body: bytes, header: str, secret: str, now=Non
 
 ## Manage endpoints and deliveries
 
-Use `spectron webhooks --help` for the CLI commands. MCP tools use the `webhooks_` prefix and take the same settings. The REST API uses your Spectron personal access token in `Authorization: Bearer <token>`.
+Use `spectron webhooks --help` for the CLI commands. MCP tools use the `webhooks_` prefix. The REST API uses your Spectron personal access token in `Authorization: Bearer <token>`.
 
 | Method | Path under `/api/webhooks` | Result |
 | --- | --- | --- |
@@ -115,6 +115,8 @@ Use `spectron webhooks --help` for the CLI commands. MCP tools use the `webhooks
 | GET | `/stats` | Read your scoped counters, histogram buckets and pending backlog. |
 
 For a create or update request, use `url`, `name`, `enabled`, `event_types`, `filter_min_priority`, `filter_projects`, `filter_user`, `filter_mode`, and optionally `extra_header` with `name` and `value`. Set optional filters or the extra header to `null` to remove them. Use `["*"]` for all events or a prefix wildcard such as `["issue.*"]`. The extra header can carry receiver credentials such as Authorization. Spectron masks it in settings and attempt logs and encrypts it with the signing secrets.
+
+For `webhooks_create` and `webhooks_update` in MCP, use `min_priority`, `projects`, `user`, and `match` for the four filters. The other fields use the REST names.
 
 The receiver should acknowledge an event with a 2xx response. Spectron allows 5 seconds to connect and 10 seconds for the full request, and it reads up to 64 KiB of response with a 2 KiB snippet in the log. Redirects fail the attempt. Most failures receive up to eleven retries over roughly a day. On 429 responses, Spectron honors a longer `Retry-After` up to an hour. HTTP 410 disables the endpoint and cancels other pending deliveries. A streak of 50 failures with the first more than 24 hours ago also disables it. Re-enabling clears the streak and resumes pending deliveries up to 72 hours old. To replay a delivery on a paused endpoint, queue it and re-enable the endpoint.
 

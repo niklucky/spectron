@@ -24,11 +24,15 @@ const webhookBase = "/api/webhooks";
 type Endpoint = {
   id: string; url: string; secret: string; enabled: boolean; disabled_reason: string; name: string;
   consecutive_failures: number; extra_header: { name: string; value: string } | null;
+  filter_min_priority_rank: number | null; filter_project_ids: string[] | null; filter_user_id: string | null;
+  filter_mode: "all" | "any";
 };
 type Delivery = {
   id: string; event_id: string; status: string; attempt_count: number;
+  last_error: string | null; last_status_code: number | null;
   attempts: {
     id: string; attempt_no: number; duration_ms: number; error: string | null;
+    response_status: number | null;
     request_headers: Record<string, string>; response_body_snippet: string;
   }[];
 };
@@ -40,6 +44,13 @@ type Received = {
 };
 type Issue = { id: string; key: string };
 type Person = { id: string; cookie: string; token: string };
+type ReceiverReply = { status: number; body?: string; headers?: Record<string, string>; delay?: number };
+
+function holdResponse(status: number) {
+  let release!: () => void;
+  const reply = new Promise<ReceiverReply>(resolve => { release = () => resolve({ status }); });
+  return { reply, release };
+}
 
 async function fixture(t: TestContext) {
   const connection = new URL(process.env.TEST_DATABASE_URL || "postgresql://spectron:spectron@127.0.0.1:5442/spectron");
@@ -50,7 +61,7 @@ async function fixture(t: TestContext) {
   const { db, pool } = createDatabase(connection.toString());
 
   const received: Received[] = [];
-  const handlers = new Map<string, (received: Received) => { status: number; body?: string; headers?: Record<string, string>; delay?: number }>();
+  const handlers = new Map<string, (received: Received) => ReceiverReply | Promise<ReceiverReply>>();
   const receiver = createServer(async (req, res) => {
     try {
       const chunks = [];
@@ -58,7 +69,7 @@ async function fixture(t: TestContext) {
       const raw = Buffer.concat(chunks);
       const message = { path: req.url!, headers: req.headers, raw, body: JSON.parse(raw.toString("utf8")) as WebhookEnvelope };
       received.push(message);
-      const behavior = handlers.get(message.path)?.(message) ?? { status: 200 };
+      const behavior = await handlers.get(message.path)?.(message) ?? { status: 200 };
       if (behavior.delay) await delay(behavior.delay, undefined, { ref: false });
       if (!res.destroyed) res.writeHead(behavior.status, behavior.headers).end(behavior.body ?? "ok");
     } catch { res.destroy(); }
@@ -485,28 +496,91 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     assert.equal(f.got("/changed").length, 0);
   });
 
-  await t.test("expired leases are recovered and manual redelivery keeps body and event ID", async () => {
-    await f.stop();
+  await t.test("lease recovery consumes an in-flight replay and fences the expired attempt", async () => {
+    const late = holdResponse(410);
+    f.handlers.set("/lease", message => message.headers["spectron-attempt"] === "1" ? late.reply : { status: 200 });
     const sub = await f.createEndpoint("/lease", { enabled: false });
     const test = await f.queued(sub.id);
-    const claimed = await f.makeWorker().claimDue();
-    assert.ok(claimed.some(row => row.id === test.delivery_id));
-    assert.equal(f.got("/lease").length, 0);
-    await f.pool.query("UPDATE webhook_deliveries SET locked_until=now()-interval '1 second' WHERE id=$1", [test.delivery_id]);
-    f.start();
-    const recovered = await until(async () => {
-      const current = await f.delivery(test.delivery_id);
-      return current.status === "succeeded" ? current : undefined;
-    }, "Expired lease was not recovered");
+    try {
+      await until(() => f.got("/lease")[0], "First attempt never reached the receiver");
+      await f.call("POST", f.deliveryPath(test.delivery_id) + "/redeliver", undefined, 202);
+      await f.pool.query("UPDATE webhook_deliveries SET locked_until=now()-interval '1 second' WHERE id=$1", [test.delivery_id]);
+      await until(async () => (await f.delivery(test.delivery_id)).status === "succeeded", "Expired lease was not recovered");
+    } finally {
+      late.release();
+    }
+    await f.stop();
+    const recovered = await f.delivery(test.delivery_id);
+    assert.equal(recovered.attempt_count, 2);
     assert.equal(recovered.attempts[0]!.error, "lease_expired");
+    assert.equal(recovered.attempts[0]!.response_status, null);
     assert.equal(recovered.attempts[1]!.attempt_no, 2);
+    assert.equal(recovered.status, "succeeded");
     const original = f.got("/lease")[0]!;
+    assert.deepEqual(f.got("/lease")[1]!.raw, original.raw);
+    f.start();
     await f.call("POST", f.deliveryPath(test.delivery_id) + "/redeliver", undefined, 202);
-    await until(() => f.got("/lease").length === 2, "No manual redelivery");
-    const replay = f.got("/lease")[1]!;
+    const replay = await until(() => f.got("/lease")[2], "No manual redelivery");
     assert.deepEqual(replay.raw, original.raw);
     assert.equal(replay.body.id, original.body.id);
     assert.notEqual(replay.headers["spectron-delivery-id"], original.headers["spectron-delivery-id"]);
+  });
+
+  await t.test("an old destination's 410 preserves the replay and a late success preserves cancellation", async () => {
+    const gone = holdResponse(410);
+    f.handlers.set("/old-url", () => gone.reply);
+    const moved = await f.createEndpoint("/old-url", { event_types: ["ping"] });
+    const ping = await f.queued(moved.id);
+    let original: Received;
+    try {
+      original = await until(() => f.got("/old-url")[0], "Old destination received nothing");
+      await f.call("PATCH", f.endpointPath(moved.id), { url: f.receiverURL + "/new-url" });
+      await f.call("POST", f.deliveryPath(ping.delivery_id) + "/redeliver", undefined, 202);
+    } finally {
+      gone.release();
+    }
+    const replay = await until(() => f.got("/new-url")[0], "The old destination's 410 discarded the replay");
+    assert.deepEqual(replay.raw, original.raw);
+    assert.equal((await f.endpoint(moved.id)).enabled, true);
+
+    const success = holdResponse(200);
+    f.handlers.set("/deleted-in-flight", () => success.reply);
+    const removed = await f.createEndpoint("/deleted-in-flight", { event_types: ["ping"] });
+    const inFlight = await f.queued(removed.id);
+    try {
+      await until(() => f.got("/deleted-in-flight")[0], "Receiver never got the request before deletion");
+      await f.call("DELETE", f.endpointPath(removed.id));
+    } finally {
+      success.release();
+    }
+    const cancelled = await until(async () => {
+      const row = await f.delivery(inFlight.delivery_id);
+      return row.attempts[0]?.response_status === 200 ? row : undefined;
+    }, "The late response did not reach the attempt log");
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(cancelled.last_error, "endpoint_deleted");
+    assert.equal(cancelled.last_status_code, null);
+  });
+
+  await t.test("the worker honors Retry-After on HTTP 429", async () => {
+    let firstAt = 0;
+    let secondAt = 0;
+    f.handlers.set("/rate-limit", () => {
+      if (!firstAt) {
+        firstAt = Date.now();
+        return { status: 429, headers: { "Retry-After": "1" } };
+      }
+      secondAt = Date.now();
+      return { status: 200 };
+    });
+    const sub = await f.createEndpoint("/rate-limit", { event_types: ["ping"] });
+    const ping = await f.queued(sub.id);
+    const sent = await until(async () => {
+      const row = await f.delivery(ping.delivery_id);
+      return row.status === "succeeded" ? row : undefined;
+    }, "Receiver never got its rate-limit retry");
+    assert.deepEqual(sent.attempts.map(row => row.response_status), [429, 200]);
+    assert.ok(secondAt - firstAt >= 1000, "Retry-After must take precedence over the test retry schedule");
   });
 
   await t.test("re-enabling a paused endpoint preserves a fresh replay of an old delivery", async () => {
@@ -572,8 +646,14 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     assert.equal(list.endpoints.find(endpoint => endpoint.id === created.id)?.extra_header?.value, "[redacted]");
     assert.ok(!JSON.stringify(list).includes("cli-only"));
     assert.deepEqual(await f.cli(["webhooks", "update", created.id, "--name", "CLI receiver", "--clear-header"]).then(result => (result as Endpoint).extra_header), null);
+    assert.equal((await f.cli<Endpoint>(["webhooks", "get", created.id])).name, "CLI receiver");
+    await f.cli(["webhooks", "enable", created.id]);
+    assert.equal((await f.cli<Endpoint>(["webhooks", "get", created.id])).enabled, true);
+    await f.cli(["webhooks", "disable", created.id]);
+    assert.equal((await f.cli<Endpoint>(["webhooks", "get", created.id])).enabled, false);
     const rotated = await f.cli<Endpoint>(["webhooks", "rotate-secret", created.id, "--overlap", "0h"]);
     assert.notEqual(rotated.secret, created.secret);
+    assert.equal((await f.cli<Endpoint>(["webhooks", "secret", created.id])).secret, rotated.secret);
     const ping = await f.cli<Ping>(["webhooks", "test", created.id, "--wait"]);
     assert.equal(ping.attempt?.response_status, 200);
     const log = await f.cli<{ deliveries: Delivery[] }>(["webhooks", "deliveries", created.id]);
@@ -583,17 +663,37 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     await f.cli(["webhooks", "delete", created.id, "--yes"]);
     await f.cli(["webhooks", "create", "--url", "http://example.test"], 2);
 
-    const hook = await f.mcp<Endpoint>("webhooks_create", { url: f.receiverURL + "/mcp", enabled: false, event_types: ["ping"] });
+    const hook = await f.mcp<Endpoint>("webhooks_create", {
+      url: f.receiverURL + "/mcp", enabled: false, event_types: ["ping"], min_priority: "high",
+      projects: ["LA"], user: "nik", match: "any", extra_header: { name: "X-Test", value: "from-mcp" },
+    });
     assert.ok((await f.mcp<{ endpoints: Endpoint[] }>("webhooks_list")).endpoints.some(row => row.id === hook.id));
-    assert.equal((await f.mcp<Endpoint>("webhooks_update", { id: hook.id, name: "MCP receiver" })).name, "MCP receiver");
+    const settings = await f.mcp<Endpoint>("webhooks_get", { id: hook.id });
+    assert.equal(settings.filter_min_priority_rank, 3);
+    assert.deepEqual(settings.filter_project_ids, [f.project.id]);
+    assert.equal(settings.filter_user_id, f.nik.id);
+    assert.equal(settings.filter_mode, "any");
+    assert.deepEqual(settings.extra_header, { name: "X-Test", value: "[redacted]" });
+    const updated = await f.mcp<Endpoint>("webhooks_update", {
+      id: hook.id, name: "MCP receiver", min_priority: "low", projects: null, user: null, match: "all",
+    });
+    assert.equal(updated.name, "MCP receiver");
+    assert.equal(updated.filter_min_priority_rank, 1);
+    assert.equal(updated.filter_project_ids, null);
+    assert.equal(updated.filter_user_id, null);
+    assert.equal(updated.filter_mode, "all");
     const fresh = await f.mcp<Endpoint>("webhooks_rotate_secret", { id: hook.id, overlap_hours: 0 });
     assert.equal((await f.mcp<Endpoint>("webhooks_get_secret", { id: hook.id })).secret, fresh.secret);
     const mcpPing = await f.mcp<Ping>("webhooks_test", { id: hook.id });
     assert.equal(mcpPing.attempt?.response_status, 200);
+    assert.equal(f.got("/mcp")[0]?.headers["x-test"], "from-mcp");
     assert.equal((await f.mcp<{ deliveries: Delivery[] }>("webhooks_deliveries", { endpoint_id: hook.id })).deliveries.length, 1);
     assert.equal((await f.mcp<Delivery>("webhooks_delivery", { delivery_id: mcpPing.delivery_id })).status, "succeeded");
     await f.mcp("webhooks_redeliver", { delivery_id: mcpPing.delivery_id });
     await f.mcp("webhooks_delete", { id: hook.id });
+    const eventTypes = await f.mcp<{ event_types: string[] }>("webhooks_event_types");
+    assert.ok(eventTypes.event_types.includes("mention.created"));
+    assert.deepEqual(await f.cli(["webhooks", "event-types"]), eventTypes);
 
     const cliIssue = await f.cli<Issue>(["issue", "create", "--project", "LA", "--title", "From CLI"]);
     assert.equal((await findMain("issue.created", body => body.subject.id === cliIssue.id)).body.actor.type, "bot");
@@ -621,6 +721,30 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
       await f.call("DELETE", f.endpointPath(endpoint.id));
     }
     await f.pool.query("UPDATE webhook_deliveries SET locked_until=now()-interval '1 second' WHERE id=ANY($1::text[])", [claims.map(claim => claim.id)]);
+    f.start();
+  });
+
+  await t.test("retention prunes attempts and expired secrets before deliveries and keeps pending events", async () => {
+    const sub = await f.createEndpoint("/retention", { enabled: false });
+    await f.call("POST", f.endpointPath(sub.id) + "/rotate-secret", { overlap_hours: 1 });
+    const delivered = await f.call<Ping>("POST", f.endpointPath(sub.id) + "/test?wait=true");
+    assert.equal(delivered.attempt?.response_status, 200);
+    await f.stop();
+    const pending = await f.queued(sub.id);
+    const now = Date.now();
+    const cleanupAt = (days: number) => f.makeWorker().cleanup(new Date(now + days * 86_400_000));
+    await cleanupAt(15);
+    assert.deepEqual((await f.delivery(delivered.delivery_id)).attempts, []);
+    assert.equal((await f.delivery(delivered.delivery_id)).event_id, delivered.event_id);
+    const [secrets] = await f.db.select({
+      previous: schema.webhookEndpoint.secretPrevious, expires: schema.webhookEndpoint.secretPreviousExpiresAt,
+    }).from(schema.webhookEndpoint).where(eq(schema.webhookEndpoint.id, sub.id));
+    assert.deepEqual(secrets, { previous: null, expires: null });
+    await cleanupAt(31);
+    assert.equal((await f.request("GET", f.deliveryPath(delivered.delivery_id))).status, 404);
+    assert.equal((await f.delivery(pending.delivery_id)).event_id, pending.event_id);
+    assert.equal((await f.db.select().from(schema.webhookEvent).where(eq(schema.webhookEvent.id, delivered.event_id))).length, 0);
+    await f.call("DELETE", f.endpointPath(sub.id));
     f.start();
   });
 

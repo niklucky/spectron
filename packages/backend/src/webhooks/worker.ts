@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { schema, PostgresClient, type Database } from "@spectron/db";
 import { retryDelay, webhookLog, webhookSpecVersion, type WebhookConfig } from "./config";
 import { limitUtf8 } from "./envelope";
@@ -59,6 +59,8 @@ export function createWebhookWorker(
         const number = row.attempt_count + 1;
         await tx.update(delivery).set({
           lockedBy: attemptId, lockedUntil: sql`now() + interval '60 seconds'`, attemptCount: number,
+          // A replay requested before this lease is satisfied by this attempt.
+          redeliverRequested: false,
         }).where(eq(delivery.id, row.id));
         await tx.insert(attempt).values({ id: attemptId, deliveryId: row.id, attemptNo: number, requestedAt: new Date() });
         claimed.push({ id: row.id, attemptId, number });
@@ -88,19 +90,20 @@ export function createWebhookWorker(
       await tx.update(attempt).set(result).where(eq(attempt.id, claim.attemptId));
       const release = { lockedBy: null, lockedUntil: null };
       const recorded = { lastStatusCode: result.responseStatus ?? null, lastError: result.error ?? null };
-      if (row.status !== "pending" || target.deletedAt || cancelled || deferred) {
-        await tx.update(delivery).set({
-          ...release,
-          ...(cancelled && { status: "cancelled" }),
-          ...(!deferred && recorded),
-          ...((cancelled || row.status !== "pending") && { redeliverRequested: false }),
-        }).where(eq(delivery.id, row.id));
+      if (row.status !== "pending") {
+        await tx.update(delivery).set({ ...release, redeliverRequested: false }).where(eq(delivery.id, row.id));
+        return { row, target, reason: null };
+      }
+      if (target.deletedAt || cancelled || deferred) {
+        const changes = deferred ? release : { ...release, ...recorded, status: "cancelled" as const, redeliverRequested: false };
+        await tx.update(delivery).set(changes).where(eq(delivery.id, row.id));
         return { row, target, reason: null };
       }
 
       const status = result.responseStatus ?? 0;
       const success = !result.error && status >= 200 && status < 300;
-      const gone = status === 410;
+      const currentDestination = target.url === targetUrl;
+      const gone = status === 410 && currentDestination;
       const permanent = result.error === "ssrf_blocked" || result.error === "invalid_url";
       const next = retryDelay(row.retryCount + 1, status === 429 ? retryAfter : undefined, now.getTime(), Math.random(), options.schedule);
       const redeliver = row.redeliverRequested && !gone;
@@ -115,7 +118,7 @@ export function createWebhookWorker(
       // Results from a request already in flight to a previous destination
       // must not change the new destination's health or enabled state.
       let reason: "gone_410" | "too_many_failures" | null = null;
-      if (target.url === targetUrl) {
+      if (currentDestination) {
         const failures = success ? 0 : target.consecutiveFailures + 1;
         const first = success ? null : target.firstFailureAt ?? now;
         reason = gone ? "gone_410" :
@@ -260,14 +263,25 @@ export function createWebhookWorker(
 
   async function cleanup(now = new Date()) {
     await db.transaction(async tx => {
+      const lock = await tx.execute<{ locked: boolean }>(sql`SELECT pg_try_advisory_xact_lock(981752, 2) AS locked`);
+      if (!lock.rows[0]?.locked) return;
       const cutoff = new Date(now.getTime() - 30 * day);
       await tx.delete(delivery).where(and(lt(delivery.updatedAt, cutoff), sql`${delivery.status} <> 'pending'`));
       await tx.delete(attempt).where(lt(attempt.requestedAt, new Date(now.getTime() - 14 * day)));
       await tx.delete(event).where(and(lt(event.createdAt, cutoff), sql`NOT EXISTS (
         SELECT 1 FROM webhook_deliveries d WHERE d.event_id = ${event.id}
       )`));
-      await tx.update(endpoint).set({ secretPrevious: null, secretPreviousExpiresAt: null })
-        .where(lt(endpoint.secretPreviousExpiresAt, now));
+    });
+    // Keep endpoint locks separate from delivery retention. Management and
+    // attempt completion may lock an endpoint and then one of its deliveries.
+    await db.transaction(async tx => {
+      const lock = await tx.execute<{ locked: boolean }>(sql`SELECT pg_try_advisory_xact_lock(981752, 3) AS locked`);
+      if (!lock.rows[0]?.locked) return;
+      const expired = await tx.select({ id: endpoint.id }).from(endpoint)
+        .where(lt(endpoint.secretPreviousExpiresAt, now)).for("update", { skipLocked: true });
+      if (expired.length)
+        await tx.update(endpoint).set({ secretPrevious: null, secretPreviousExpiresAt: null })
+          .where(inArray(endpoint.id, expired.map(({ id }) => id)));
     });
   }
 
