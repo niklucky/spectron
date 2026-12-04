@@ -6,8 +6,9 @@
  * anywhere else keeps its own revision, so real conflicts still fail.
  */
 export function createIssueSaveQueue() {
-  // The last save queued on each issue, the revision it returns (null if it
-  // fails), and every revision this run of the queue started from or produced.
+  // The last save queued on each issue, the newest revision once it settles
+  // (its own, or the one before it if it fails; null if none succeeded), and
+  // every revision this run of the queue started from or produced.
   const pending = new Map<string, { own: Set<string>; result: Promise<string | null> }>();
   return async function save<Saved extends { updatedAt: string }>(
     row: { id: string; updatedAt: string },
@@ -24,7 +25,7 @@ export function createIssueSaveQueue() {
       own.add(saved.updatedAt);
       return saved;
     })();
-    const entry = { own, result: result.then((saved) => saved.updatedAt, () => null) };
+    const entry = { own, result: result.then((saved) => saved.updatedAt, () => previous?.result ?? null) };
     pending.set(row.id, entry);
     try {
       return await result;

@@ -85,3 +85,14 @@ test("issues do not wait for each other", async () => {
   release();
   await slow;
 });
+
+test("a failed save in the middle passes on the revision before it", async () => {
+  const save = createIssueSaveQueue();
+  const sent: string[] = [];
+  const ok = (next: string) => async (expected: string) => { sent.push(expected); return { updatedAt: next }; };
+  const first = save({ id: "a", updatedAt: "v1" }, ok("v2"));
+  const failing = assert.rejects(save({ id: "a", updatedAt: "v1" }, async (expected) => { sent.push(expected); throw new Error("invalid"); }), /invalid/);
+  const third = save({ id: "a", updatedAt: "v1" }, ok("v3"));
+  await Promise.all([first, failing, third]);
+  assert.deepEqual(sent, ["v1", "v2", "v2"]);
+});
