@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { IssueSettings, IssueState } from "@spectron/shared";
+import { createIssueClassificationFilter } from "../src/lib/issue-classification-filter";
+
+function option(projectId: string, id: string) {
+  return { id, projectId, name: id, position: 0, color: null, isDefault: false, deletedAt: null };
+}
+
+function state(projectId: string, id: string, trigger: IssueState["trigger"]) {
+  return { ...option(projectId, id), trigger };
+}
+
+const settings: Record<string, IssueSettings> = {
+  first: {
+    issueTypes: [option("first", "bug"), option("first", "story")],
+    states: [state("first", "todo", "opened"), state("first", "done", "finished")],
+    priorities: [],
+  },
+  second: {
+    issueTypes: [option("second", "task")],
+    states: [state("second", "ready", "opened"), state("second", "shipped", "finished")],
+    priorities: [],
+  },
+  third: {
+    states: [state("third", "queue", "opened")],
+    priorities: [],
+  },
+};
+
+const first = { projectId: "first", issueTypeId: "bug", stateId: "todo", statusTrigger: "opened" } as const;
+const second = { projectId: "second", stateId: "ready", statusTrigger: "opened" } as const;
+const third = { projectId: "third", issueTypeId: null, stateId: "queue", statusTrigger: "opened" } as const;
+
+test("Flow includes issues from projects with no selected types, including untyped issues", () => {
+  const matches = createIssueClassificationFilter({ field: "trigger", values: ["opened"], typeIds: ["bug"] }, settings);
+
+  assert.ok(matches(first));
+  assert.ok(!matches({ ...first, issueTypeId: "story" }));
+  assert.ok(!matches({ ...first, issueTypeId: null }));
+  assert.ok(matches(second));
+  assert.ok(matches({ ...second, issueTypeId: "task" }));
+  assert.ok(matches(third));
+  assert.ok(!matches({ ...second, stateId: "shipped", statusTrigger: "finished" }));
+});
+
+test("Flow applies type and state selections independently per project", () => {
+  const matches = createIssueClassificationFilter({ field: "state", values: ["todo"], typeIds: ["task"] }, settings);
+
+  assert.ok(matches({ ...first, issueTypeId: null }));
+  assert.ok(!matches({ ...first, stateId: "done", statusTrigger: "finished" }));
+  assert.ok(matches({ ...second, issueTypeId: "task", stateId: "shipped", statusTrigger: "finished" }));
+  assert.ok(!matches(second));
+  assert.ok(matches(third));
+});
+
+test("Flow can require different states and types in multiple projects", () => {
+  const matches = createIssueClassificationFilter({ field: "state", values: ["todo", "shipped"], typeIds: ["bug", "task"] }, settings);
+
+  assert.ok(matches(first));
+  assert.ok(matches({ ...second, issueTypeId: "task", stateId: "shipped", statusTrigger: "finished" }));
+  assert.ok(!matches({ ...second, issueTypeId: "task" }));
+  assert.ok(!matches({ ...second, stateId: "shipped", statusTrigger: "finished" }));
+});
+
+test("Without Flow settings, explicit type and state selections still restrict the issue list", () => {
+  const matches = createIssueClassificationFilter({ field: "state", values: ["todo"], typeIds: ["bug"] });
+
+  assert.ok(matches(first));
+  assert.ok(!matches({ ...first, issueTypeId: null }));
+  assert.ok(!matches({ ...first, stateId: "done", statusTrigger: "finished" }));
+});
