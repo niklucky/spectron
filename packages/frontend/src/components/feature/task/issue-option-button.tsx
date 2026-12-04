@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
@@ -36,8 +36,9 @@ export function IssueOptionButton({
   /** Classes of the trigger, e.g. to show an empty value only on hover. */
   className?: string | undefined;
 }) {
-  // The choice being saved: undefined when none is.
+  // The latest choice being saved: undefined when none is.
   const [pending, setPending] = useState<string | null | undefined>(undefined);
+  const latest = useRef(0);
   const current = pending !== undefined ? pending : (value ?? null);
   const all = (kind === "type" ? settings?.issueTypes : settings?.priorities) ?? [];
   const chosen = all.find((option) => option.id === current);
@@ -71,25 +72,44 @@ export function IssueOptionButton({
     }));
   return (
     // Keeps the card or row under it from opening; the panel is inside this subtree too.
-    <span className="inline-flex shrink-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+    <span data-card-control className="inline-flex shrink-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
       <OptionPicker
         label={label}
         value={current}
         options={options}
         clearLabel={clear}
-        disabled={disabled || pending !== undefined}
+        disabled={disabled}
         width={220}
         className={trigger}
         title={title}
         onChange={(id) => {
+          const request = ++latest.current;
           setPending(id);
           onChange(id)
             .catch(() => {})
-            .finally(() => setPending(undefined));
+            // An earlier save settling must not hide a later choice still on its way.
+            .finally(() => { if (request === latest.current) setPending(undefined); });
         }}
       >
         {mark}
       </OptionPicker>
     </span>
   );
+}
+
+/**
+ * Runs a card's or row's saves one after another, each through the latest
+ * `onUpdate`: it carries the issue as last saved, so a second pick made while
+ * the first is saving does not reuse the first one's `updatedAt` and conflict.
+ */
+export function useSerialUpdate<T>(onUpdate: ((fields: T) => Promise<void>) | undefined) {
+  const current = useRef(onUpdate);
+  current.current = onUpdate;
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const run = useCallback((fields: T): Promise<void> => {
+    const next = queue.current.catch(() => {}).then(() => current.current?.(fields));
+    queue.current = next;
+    return next;
+  }, []);
+  return onUpdate ? run : undefined;
 }

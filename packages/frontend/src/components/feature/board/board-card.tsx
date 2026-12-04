@@ -1,9 +1,9 @@
-import { useId, useState, type DragEvent } from "react";
+import { useId, useRef, useState, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
-import { IssueOptionButton } from "../task/issue-option-button";
+import { IssueOptionButton, useSerialUpdate } from "../task/issue-option-button";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -34,7 +34,7 @@ export function BoardCard({
   onOpen,
   onDragStart,
   onDragEnd,
-  onUpdate,
+  onUpdate: saveFields,
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
@@ -53,6 +53,9 @@ export function BoardCard({
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const cover = item.cover && item.cover.projectFileId !== failedCover ? item.cover : null;
   const detailsId = useId();
+  const onUpdate = useSerialUpdate(saveFields);
+  // Whether the pointer went down on a type or priority picker, so it does not drag the card.
+  const fromControl = useRef(false);
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
   const type = settings?.issueTypes?.find((t) => t.id === item.issueTypeId);
   const tags = (item.tagIds ?? [])
@@ -80,26 +83,26 @@ export function BoardCard({
     files > 0 && `${files} ${files === 1 ? "attachment" : "attachments"}`,
   ].filter(Boolean).join(". ");
   return (
+    // The title is the card's button; a click anywhere else lands here. The
+    // type and priority are buttons of their own, so the card cannot be one.
     <div
-      role="button"
-      tabIndex={0}
       data-board-card
       draggable={draggable}
-      aria-current={selected || undefined}
-      aria-label={`${item.key} ${item.title}`}
-      aria-describedby={detailsId}
       onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
+      onPointerDownCapture={(event) => {
+        fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");
       }}
-      onDragStart={onDragStart}
+      onDragStart={(event) => {
+        // A drag that starts on a picker, its list included, selects instead of moving the card.
+        if (fromControl.current) {
+          event.preventDefault();
+          return;
+        }
+        onDragStart?.(event);
+      }}
       onDragEnd={onDragEnd}
       className={cn(
-        "group/card flex cursor-pointer flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
+        "group/card flex cursor-pointer has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-accent flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
         "border shadow-[0_1px_1px_rgb(var(--sp-shadow-rgb)/0.04)]",
         selected ? "border-accent" : "border-line-soft hover:border-line-2",
         dragging && "opacity-40",
@@ -152,9 +155,20 @@ export function BoardCard({
             <Avatar name={item.assignee.name} image={item.assignee.image} size="sm" title={`Assignee: ${item.assignee.name}`} className="ml-auto" />
           )}
         </div>
-        <p className={cn("line-clamp-3 text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere]", attention === "read" ? "font-medium" : "font-semibold")}>
+        <button
+          type="button"
+          data-card-open
+          aria-current={selected || undefined}
+          aria-label={`${item.key} ${item.title}`}
+          aria-describedby={detailsId}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+          className={cn("line-clamp-3 cursor-pointer text-left text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere] focus-visible:outline-none", attention === "read" ? "font-medium" : "font-semibold")}
+        >
           {item.title}
-        </p>
+        </button>
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
             {(editable || priority) && !priorityOnKeyLine && (

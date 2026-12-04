@@ -6,7 +6,7 @@ import { cn } from "../../ui/cn";
 import { ProjectMark } from "../project";
 import { Avatar } from "../../ui/avatar";
 import { IssueRow } from "../../ui/list";
-import { IssueOptionButton } from "./issue-option-button";
+import { IssueOptionButton, useSerialUpdate } from "./issue-option-button";
 import type { Project, TaskListItem } from "./types";
 
 export function formatIssueDate(value: string, now = new Date()): string {
@@ -71,7 +71,7 @@ export function TaskItem({
   snoozeActions,
   onCustomSnooze,
   settings,
-  onUpdate,
+  onUpdate: saveFields,
 }: {
   item: TaskListItem;
   project: Project;
@@ -87,6 +87,7 @@ export function TaskItem({
   /** Saves a type or priority picked on the row; rejects when it could not be saved. */
   onUpdate?: ((fields: IssueMarkFields) => Promise<void>) | undefined;
 }) {
+  const onUpdate = useSerialUpdate(saveFields);
   // Snoozes only shape Flow; project lists keep activity times.
   const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
   const wakeLabel = snooze && (
