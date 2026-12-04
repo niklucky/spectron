@@ -3,7 +3,7 @@ import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/sh
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
-import { IssueOptionButton, useSerialUpdate } from "../task/issue-option-button";
+import { IssueOptionButton } from "../task/issue-option-button";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -34,7 +34,7 @@ export function BoardCard({
   onOpen,
   onDragStart,
   onDragEnd,
-  onUpdate: saveFields,
+  onUpdate,
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
@@ -53,7 +53,6 @@ export function BoardCard({
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const cover = item.cover && item.cover.projectFileId !== failedCover ? item.cover : null;
   const detailsId = useId();
-  const onUpdate = useSerialUpdate(saveFields);
   // Whether the pointer went down on a type or priority picker, so it does not drag the card.
   const fromControl = useRef(false);
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
@@ -91,9 +90,11 @@ export function BoardCard({
       onClick={onOpen}
       onPointerDownCapture={(event) => {
         fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");
+        // Set before the gesture starts: a draggable card would also stop text selection in the picker's search box.
+        event.currentTarget.draggable = draggable && !fromControl.current;
       }}
       onDragStart={(event) => {
-        // A drag that starts on a picker, its list included, selects instead of moving the card.
+        // A drag that starts on a picker, its list included, never moves the card.
         if (fromControl.current) {
           event.preventDefault();
           return;
@@ -128,7 +129,7 @@ export function BoardCard({
             settings={settings}
             value={item.issueTypeId}
             onChange={editable ? (issueTypeId) => onUpdate({ issueTypeId }) : undefined}
-            className={type ? "" : unsetHidden}
+            emptyClassName={unsetHidden}
           />
           <span className="mono min-w-0 truncate text-xs text-ink-3">
             {item.key}
@@ -148,7 +149,7 @@ export function BoardCard({
               settings={settings}
               value={item.priorityId}
               onChange={(priorityId) => onUpdate({ priorityId })}
-              className={unsetHidden}
+              emptyClassName={unsetHidden}
             />
           )}
           {item.assignee && (
@@ -165,9 +166,10 @@ export function BoardCard({
             event.stopPropagation();
             onOpen();
           }}
-          className={cn("line-clamp-3 cursor-pointer text-left text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere] focus-visible:outline-none", attention === "read" ? "font-medium" : "font-semibold")}
+          className={cn("block w-full cursor-pointer text-left text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere] focus-visible:outline-none", attention === "read" ? "font-medium" : "font-semibold")}
         >
-          {item.title}
+          {/* Clamped inside: line clamping on a button itself fails in Safari and Firefox. */}
+          <span className="line-clamp-3">{item.title}</span>
         </button>
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
@@ -178,7 +180,7 @@ export function BoardCard({
                   settings={settings}
                   value={item.priorityId}
                   onChange={editable ? (priorityId) => onUpdate({ priorityId }) : undefined}
-                  className={priority ? "" : unsetHidden}
+                  emptyClassName={unsetHidden}
                 />
               </span>
             )}

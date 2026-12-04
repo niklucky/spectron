@@ -127,11 +127,12 @@ export function IssueRow({
             onClick?.();
           }}
           className={cn(
-            "clamp-2 cursor-pointer text-left text-base leading-[1.3] tracking-[-0.01em] focus-visible:outline-none",
+            "block w-full cursor-pointer text-left text-base leading-[1.3] tracking-[-0.01em] focus-visible:outline-none",
             attention === "read" ? "font-normal text-ink-2" : hasUnread ? "font-bold text-ink" : "font-medium text-ink",
           )}
         >
-          {title}
+          {/* Clamped inside: line clamping on a button itself fails in Safari and Firefox. */}
+          <span className="clamp-2">{title}</span>
         </button>
         {(preview || unread > 0) && (
           <span id={previewId} className="flex min-w-0 items-center gap-2.5">

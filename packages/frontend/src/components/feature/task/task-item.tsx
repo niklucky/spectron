@@ -6,7 +6,7 @@ import { cn } from "../../ui/cn";
 import { ProjectMark } from "../project";
 import { Avatar } from "../../ui/avatar";
 import { IssueRow } from "../../ui/list";
-import { IssueOptionButton, useSerialUpdate } from "./issue-option-button";
+import { IssueOptionButton } from "./issue-option-button";
 import type { Project, TaskListItem } from "./types";
 
 export function formatIssueDate(value: string, now = new Date()): string {
@@ -41,14 +41,13 @@ export function IssueMark({ kind, item, settings, onUpdate }: {
   if (!settings) return null;
   const editable = !!onUpdate && !item.deletedAt;
   const value = kind === "type" ? item.issueTypeId : item.priorityId;
-  const set = kind === "type" ? settings.issueTypes?.some((t) => t.id === value) : settings.priorities.some((p) => p.id === value);
   return (
     <IssueOptionButton
       kind={kind}
       settings={settings}
       value={value}
       onChange={editable ? (id) => onUpdate(kind === "type" ? { issueTypeId: id } : { priorityId: id }) : undefined}
-      className={set ? "" : unsetIssueMark}
+      emptyClassName={unsetIssueMark}
     />
   );
 }
@@ -71,7 +70,7 @@ export function TaskItem({
   snoozeActions,
   onCustomSnooze,
   settings,
-  onUpdate: saveFields,
+  onUpdate,
 }: {
   item: TaskListItem;
   project: Project;
@@ -87,7 +86,6 @@ export function TaskItem({
   /** Saves a type or priority picked on the row; rejects when it could not be saved. */
   onUpdate?: ((fields: IssueMarkFields) => Promise<void>) | undefined;
 }) {
-  const onUpdate = useSerialUpdate(saveFields);
   // Snoozes only shape Flow; project lists keep activity times.
   const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
   const wakeLabel = snooze && (

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
@@ -24,7 +24,7 @@ export function IssueOptionButton({
   onChange,
   disabled = false,
   size = 14,
-  className = "",
+  emptyClassName = "",
 }: {
   kind: "type" | "priority";
   settings: IssueSettings | undefined;
@@ -33,8 +33,11 @@ export function IssueOptionButton({
   onChange?: ((id: string | null) => Promise<void>) | undefined;
   disabled?: boolean | undefined;
   size?: number | undefined;
-  /** Classes of the trigger, e.g. to show an empty value only on hover. */
-  className?: string | undefined;
+  /**
+   * Classes of the trigger while no value is chosen, e.g. to show it only on
+   * hover. Follows the choice being saved, so a new pick shows at once.
+   */
+  emptyClassName?: string | undefined;
 }) {
   // The latest choice being saved: undefined when none is.
   const [pending, setPending] = useState<string | null | undefined>(undefined);
@@ -54,11 +57,11 @@ export function IssueOptionButton({
   const trigger = cn(
     "-m-0.5 inline-grid shrink-0 place-items-center rounded p-0.5 transition-colors",
     "hover:bg-[color-mix(in_srgb,var(--sp-ink)_9%,transparent)] aria-expanded:bg-[color-mix(in_srgb,var(--sp-ink)_9%,transparent)]",
-    className,
+    !chosen && emptyClassName,
   );
   if (!onChange || !settings)
     return chosen ? (
-      <span className={cn("inline-grid shrink-0 place-items-center", className)} title={title}>
+      <span className="inline-grid shrink-0 place-items-center" title={title}>
         {mark}
       </span>
     ) : null;
@@ -97,19 +100,3 @@ export function IssueOptionButton({
   );
 }
 
-/**
- * Runs a card's or row's saves one after another, each through the latest
- * `onUpdate`: it carries the issue as last saved, so a second pick made while
- * the first is saving does not reuse the first one's `updatedAt` and conflict.
- */
-export function useSerialUpdate<T>(onUpdate: ((fields: T) => Promise<void>) | undefined) {
-  const current = useRef(onUpdate);
-  current.current = onUpdate;
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const run = useCallback((fields: T): Promise<void> => {
-    const next = queue.current.catch(() => {}).then(() => current.current?.(fields));
-    queue.current = next;
-    return next;
-  }, []);
-  return onUpdate ? run : undefined;
-}

@@ -19,8 +19,8 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
   // Percent of the fitted size: 100 fits the image to the screen.
   const [zoom, setZoom] = useState(100);
   const [error, setError] = useState("");
-  // The image's own size and the room it has; together they give the fitted (100%) size.
-  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
+  // The loaded image's own size (0 for an SVG without one) and the room it has; together they give the fitted (100%) size.
+  const [natural, setNatural] = useState<{ id: string; width: number; height: number } | null>(null);
   const [room, setRoom] = useState<{ width: number; height: number } | null>(null);
   const request = useRef(0);
   const viewport = useRef<HTMLDivElement>(null);
@@ -28,7 +28,7 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
   const file = files[index];
   const close = () => { request.current++; setSelected(null); };
   useEffect(() => { close(); return () => { request.current++; }; }, [projectId, issueId]);
-  useEffect(() => { setZoom(100); setNatural(null); viewport.current?.scrollTo(0, 0); setError(""); }, [selected]);
+  useEffect(() => { setZoom(100); viewport.current?.scrollTo(0, 0); setError(""); }, [selected]);
   function navigate(direction: number) {
     if (files.length > 1) setSelected(files[(index + direction + files.length) % files.length]!.projectFileId);
   }
@@ -57,22 +57,28 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
   const shown = !!file;
   useEffect(() => {
     const element = viewport.current;
-    if (!shown || !element) return;
+    // Measured on the frame around the scroller: its scrollbars, shown once zoomed in, must not change the fit.
+    const frame = element?.parentElement;
+    if (!shown || !element || !frame) return;
     const measure = () => {
       const style = getComputedStyle(element);
       setRoom({
-        width: element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-        height: element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+        width: frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        height: frame.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
       });
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    observer.observe(frame);
     return () => observer.disconnect();
   }, [shown]);
+  // Only the size of the image on screen counts; a new one is sized by CSS until it loads.
+  const loaded = natural && natural.id === file?.projectFileId ? natural : null;
+  // An SVG without its own size takes the whole room as its 100%.
+  const base = loaded && (loaded.width > 0 && loaded.height > 0 ? loaded : room);
   // 100% is the image fitted into the room, never enlarged; other levels scale that size.
-  const fit = natural && room ? Math.min(1, room.width / natural.width, room.height / natural.height) : null;
-  const imageWidth = natural && fit ? Math.max(1, Math.round(natural.width * fit * zoom / 100)) : null;
+  const fit = base && room ? Math.min(1, room.width / base.width, room.height / base.height) : null;
+  const imageWidth = base && fit ? Math.max(1, Math.floor(base.width * fit * zoom / 100)) : null;
   const tool = "grid size-8 place-items-center rounded-md text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30";
   return <GalleryContext.Provider value={open}>
     {children}
@@ -105,9 +111,8 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
               <div className="grid min-h-full w-max min-w-full place-items-center">
                 <img key={file.projectFileId} src={projectFileURL(file.projectId, file.projectFileId)} alt={file.filename} onLoad={(event) => {
                   const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-                  // An SVG without a size keeps fitting by CSS.
-                  if (width > 0 && height > 0) setNatural({ width, height });
-                }} onError={() => setError("Could not load this image.")} className="max-h-full max-w-full rounded-md object-contain" style={{ cursor: zoom === 100 ? "zoom-in" : "zoom-out", ...(imageWidth ? { width: imageWidth, height: "auto", maxWidth: "none", maxHeight: "none" } : {}) }} onClick={() => setZoom(z => z === 100 ? 200 : 100)} />
+                  setNatural({ id: file.projectFileId, width, height });
+                }} onError={() => setError("Could not load this image.")} className="max-h-full max-w-full rounded-md object-contain" style={{ cursor: zoom > 100 ? "zoom-out" : "zoom-in", ...(imageWidth ? { width: imageWidth, height: "auto", maxWidth: "none", maxHeight: "none" } : {}) }} onClick={() => setZoom(z => z === 100 ? 200 : 100)} />
               </div>
             ) : kind === "video" ? (
               <div className="grid size-full place-items-center"><video key={file.projectFileId} controls autoPlay src={projectFileURL(file.projectId, file.projectFileId)} className="max-h-full max-w-full rounded-md" /></div>

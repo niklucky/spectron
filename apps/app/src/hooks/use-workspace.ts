@@ -401,15 +401,35 @@ export function useWorkspace(projects: Project[], userId: string) {
       ];
     });
   }, []);
+  // The save running on each issue: the copy it was made from and the revision it returns (null if it fails).
+  const pendingSaves = useRef(new Map<string, { from: string; result: Promise<string | null> }>());
+  /**
+   * Saves run one after another per issue. A save made from the same copy as
+   * the one still running (a type and a priority picked in a row, a card
+   * dragged right after) follows it with the revision it returned, instead of
+   * conflicting on a stale `updatedAt`.
+   */
   const saveIssue = useCallback(
     async (row: IssueSummary, fields: Partial<IssueFields>) => {
-      const updated = await trpc.issues.update.mutate({
-        ...fields,
-        id: row.id,
-        projectId: row.projectId,
-        expectedUpdatedAt: row.updatedAt,
-      });
-      apply(updated);
+      const previous = pendingSaves.current.get(row.id);
+      const result = (async () => {
+        const after = previous ? await previous.result : null;
+        const updated = await trpc.issues.update.mutate({
+          ...fields,
+          id: row.id,
+          projectId: row.projectId,
+          expectedUpdatedAt: after && previous?.from === row.updatedAt ? after : row.updatedAt,
+        });
+        apply(updated);
+        return updated.updatedAt;
+      })();
+      const entry = { from: row.updatedAt, result: result.catch(() => null) };
+      pendingSaves.current.set(row.id, entry);
+      try {
+        await result;
+      } finally {
+        if (pendingSaves.current.get(row.id) === entry) pendingSaves.current.delete(row.id);
+      }
       await refresh();
     },
     [apply, refresh],
