@@ -8,7 +8,7 @@
 export function createIssueSaveQueue() {
   // The last save queued on each issue, the newest revision once it settles
   // (its own, or the one before it if it fails; null if none succeeded), and
-  // every revision this run of the queue started from or produced.
+  // the revision this run of the queue started from and every one it produced.
   const pending = new Map<string, { own: Set<string>; result: Promise<string | null> }>();
   return async function save<Saved extends { updatedAt: string }>(
     row: { id: string; updatedAt: string },
@@ -16,9 +16,10 @@ export function createIssueSaveQueue() {
   ): Promise<Saved> {
     const previous = pending.get(row.id);
     const own = previous?.own ?? new Set<string>();
-    // Checked before this copy joins: an outside copy must not vouch for itself.
     const fromQueue = own.has(row.updatedAt);
-    own.add(row.updatedAt);
+    // Only the first save's copy and revisions the server returned are the queue's own:
+    // a copy from elsewhere (even one that then fails) must not vouch for the next save.
+    if (!previous) own.add(row.updatedAt);
     const result = (async () => {
       const after = previous ? await previous.result : null;
       const saved = await send(after && fromQueue ? after : row.updatedAt);

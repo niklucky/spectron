@@ -99,6 +99,15 @@ export function BoardCard({
       onFocusCapture={(event) => {
         priorityFocused.current = event.target instanceof Element && !!event.target.closest("[data-priority-control]");
       }}
+      onBlurCapture={(event) => {
+        // Focus left on purpose when the element is still there a moment later; a picker
+        // being replaced is gone by then (browsers report its removal as a blur too).
+        const left = event.target;
+        queueMicrotask(() => {
+          const now = document.activeElement;
+          if (left.isConnected) priorityFocused.current = !!now && !!card.current?.contains(now) && !!now.closest("[data-priority-control]");
+        });
+      }}
       onClick={onOpen}
       onPointerDownCapture={(event) => {
         fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");

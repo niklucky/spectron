@@ -96,3 +96,16 @@ test("a failed save in the middle passes on the revision before it", async () =>
   await Promise.all([first, failing, third]);
   assert.deepEqual(sent, ["v1", "v2", "v2"]);
 });
+
+test("a stale copy stays stale for every save made from it", async () => {
+  const { send, sent, answer } = server();
+  const save = createIssueSaveQueue();
+  const first = save({ id: "a", updatedAt: "v1" }, send);
+  const stale = assert.rejects(save({ id: "a", updatedAt: "v0" }, send), /conflict/);
+  const staleAgain = assert.rejects(save({ id: "a", updatedAt: "v0" }, send), /conflict/);
+  await answer();
+  await answer();
+  await answer();
+  await Promise.all([first, stale, staleAgain]);
+  assert.deepEqual(sent, ["v1", "v0", "v0"]);
+});
