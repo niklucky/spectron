@@ -1,3 +1,7 @@
+export function issueWebURL(origin: string, projectId: string, issueId: string) {
+  return `${origin}/#project/${projectId}/issues/${issueId}`;
+}
+
 export const ISSUE_TITLE_MAX_LENGTH = 255;
 export const ISSUE_DESCRIPTION_MAX_LENGTH = 1_000_000;
 export const issueTriggers = [

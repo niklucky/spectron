@@ -1,3 +1,4 @@
+import { domainWebhookActor, type WebhookActorType, type WebhookEmitter } from "./webhooks/emitter";
 import { commentSyncStates } from "./integrations/comment-sync-state";
 import { enqueueExport } from "./integrations/export-events";
 import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
@@ -274,7 +275,7 @@ async function syncRelations(
         set: { deletedAt: null, position },
       });
 }
-export function createCommentService(db: Database) {
+export function createCommentService(db: Database, webhooks?: WebhookEmitter) {
   return {
     async list(
       actor: string,
@@ -375,6 +376,7 @@ export function createCommentService(db: Database) {
           parentId?: string | null | undefined;
           expectedUpdatedAt?: string | undefined;
         },
+      actorType: WebhookActorType = "user",
     ) {
       return db.transaction(async (tx) => {
         await access(
@@ -457,6 +459,7 @@ export function createCommentService(db: Database) {
           changes,
         });
         await enqueueExport(tx, input.projectId, input.issueId, row!.id, old ? "comment.update" : "comment.create");
+        await webhooks?.commentChanged(tx, domainWebhookActor(actor, actorType), row!, old);
         return { id: row!.id };
       });
     },

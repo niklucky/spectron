@@ -1,3 +1,4 @@
+import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, trackerReservedFields } from "@spectron/shared";
 import { exportWorklog } from "./export-worklogs";
@@ -150,6 +151,7 @@ export function createTrackerService(
       c.organizationType === "cloud" ? c.organizationId : undefined,
     ),
   files?: ReturnType<typeof createFileService>,
+  webhooks?: WebhookEmitter,
 ) {
   async function lock(tx: Tx, projectId: string) {
     const result = await tx.execute(
@@ -459,6 +461,7 @@ export function createTrackerService(
           target: [entity.integrationId, entity.entityType, entity.localId],
           set: checkpoint,
         });
+      await webhooks?.issueChanged(tx, { type: "system" }, row, current);
       return row.id;
     });
   }
@@ -601,6 +604,7 @@ export function createTrackerService(
           action: current ? "updated" : "created",
           changes: { body: { before: current?.body ?? null, after: body } },
         });
+        await webhooks?.commentChanged(tx, { type: "system" }, row!, current);
       });
   }
   return {

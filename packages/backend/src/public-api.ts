@@ -25,6 +25,7 @@ import { schema, type Database } from "@spectron/db";
 import {
   applicationIdPattern,
   issueTimestamp,
+  issueWebURL,
   type IssueFields,
   type IssueTrigger,
 } from "@spectron/shared";
@@ -99,8 +100,7 @@ export function createPublicApiService(db: Database, appURL: string) {
   const authorLinked = alias(user, "author_linked");
   const parentIssue = alias(issue, "parent_issue");
 
-  const issueURL = (projectId: string, issueId: string) =>
-    `${appURL}/#project/${projectId}/issues/${issueId}`;
+  const issueURL = (projectId: string, issueId: string) => issueWebURL(appURL, projectId, issueId);
 
   async function memberProjects(userId: string) {
     return db

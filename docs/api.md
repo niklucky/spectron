@@ -191,3 +191,5 @@ curl -X POST "${auth[@]}" -H 'content-type: application/json' \
 
 - Writes go through the same services as the app, including links. History, validation, read state and Jira/Tracker export all behave as if you had made the edit in the UI. History is attributed to the token's owner.
 - Status changes are plain field updates. Spectron does not restrict which status can follow which.
+
+Project owners can manage [outgoing webhooks](webhooks.md) for issue and comment events.

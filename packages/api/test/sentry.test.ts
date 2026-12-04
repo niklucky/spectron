@@ -1,3 +1,4 @@
+import { webhookTestEmitter } from "./webhook-test-emitter";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
@@ -60,7 +61,7 @@ async function fixture(t: TestContext) {
     const status = replies.shift() ?? 200;
     return status === 200 ? Response.json({ status: "ok" }) : new Response("{}", { status });
   }) as typeof fetch;
-  const sentry = createSentryService(db, secret, fakeFetch);
+  const sentry = createSentryService(db, secret, fakeFetch, webhookTestEmitter());
   const issues = createIssueService(db);
   return { db, sentry, issues, owner, member, projectId, states, bug, calls, replies, during, projectIds };
 }
@@ -165,6 +166,9 @@ test("new Sentry issues become Spectron issues once", async (t) => {
   const issues = await f.db.select().from(schema.issue).where(eq(schema.issue.projectId, f.projectId));
   assert.equal(issues.length, 1);
   const issue = issues[0]!;
+  const events = await f.db.select().from(schema.webhookEvent);
+  assert.deepEqual(events.map(event => [event.type, event.subjectId]), [["issue.created", issue.id]]);
+  assert.deepEqual(JSON.parse(events[0]!.payload).actor, { type: "system", id: null });
   assert.equal(issue.title, "TypeError: Cannot read properties of undefined (reading 'total')");
   assert.equal(issue.stateId, f.states.open);
   assert.equal(issue.issueTypeId, f.bug);
@@ -192,6 +196,9 @@ test("Sentry status changes move the Spectron issue", async (t) => {
   const comments = await f.db.select().from(schema.issueComment).where(eq(schema.issueComment.issueId, reopened.issue.id));
   assert.equal(comments.length, 1);
   assert.match(JSON.stringify(comments[0]!.body), /happening again/);
+  const events = await f.db.select().from(schema.webhookEvent).where(eq(schema.webhookEvent.subjectId, comments[0]!.id));
+  assert.deepEqual(events.map(event => event.type), ["comment.created"]);
+  assert.deepEqual(JSON.parse(events[0]!.payload).actor, { type: "system", id: null });
   await f.sentry.webhook(id, ...delivery("archived", sentryIssue("200")));
   assert.equal((await linked(f, "200"))!.issue.stateId, f.states.cancelled);
   // Nothing went back to Sentry: these changes came from it.

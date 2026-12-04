@@ -21,6 +21,7 @@
     "file-type": "21.0.0",
     "icojs": "1.0.1",
     "ipaddr.js": "2.5.0",
+    "mdast-util-from-markdown": "2.0.3",
     "resend": "6.26.0",
     "sharp": "0.35.4"
   },

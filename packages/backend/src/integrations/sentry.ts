@@ -1,3 +1,4 @@
+import type { WebhookEmitter } from "../webhooks/emitter";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
@@ -134,7 +135,7 @@ function statusOf(action: string): SentryStatus | null {
   return null;
 }
 
-export function createSentryService(db: Database, secret?: string, fetchImpl: Fetch = fetch) {
+export function createSentryService(db: Database, secret?: string, fetchImpl: Fetch = fetch, webhooks?: WebhookEmitter) {
   const binding = (c: { id: string; projectId: string }, kind: "token" | "secret") => JSON.stringify(["sentry", kind, c.projectId, c.id]);
   const seal = (value: string, c: { id: string; projectId: string }, kind: "token" | "secret") => {
     if (!secret || secret.length < 32) throw new IssueInputError("Sentry requires INTEGRATION_SECRET (at least 32 characters) on the API server.");
@@ -314,6 +315,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     });
     await tx.insert(s.sentryIssue).values({ integrationId: c.id, sentryIssueId: remote.id, shortId: remote.shortId, sentryProjectId: remote.projectId, issueId: row!.id, remoteStatus: status });
     await enqueueExport(tx, p.id, row!.id, row!.id, "issue.create");
+    await webhooks?.issueChanged(tx, { type: "system" }, row!);
   }
 
   async function comment(tx: Tx, c: Integration, issue: typeof s.issue.$inferSelect, text: string) {
@@ -326,6 +328,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       changes: { body: { before: null, after: body } },
     });
     await enqueueExport(tx, issue.projectId, issue.id, row!.id, "comment.create");
+    await webhooks?.commentChanged(tx, { type: "system" }, row!);
   }
 
   async function moveIssue(tx: Tx, c: Integration, issue: typeof s.issue.$inferSelect, stateId: string) {

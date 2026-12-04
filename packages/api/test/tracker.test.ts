@@ -1,3 +1,4 @@
+import { webhookTestEmitter } from "./webhook-test-emitter";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -288,6 +289,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     db,
     Buffer.alloc(32).toString("base64"),
     () => new Fake("unused"),
+    undefined,
+    webhookTestEmitter(),
   );
   const input = {
     projectId: p.id,
@@ -410,6 +413,10 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   assert.equal(repaired.author?.name, "Remote Author");
   assert.equal(repaired.updatedAt, originalTimestamp);
   const importedComment = (await db.select().from(schema.issueComment))[0]!;
+  const importedWebhooks = await db.select().from(schema.webhookEvent);
+  assert.deepEqual(importedWebhooks.map(event => event.type).sort(), ["comment.created", "issue.created"]);
+  assert.ok(importedWebhooks.every(event => JSON.parse(event.payload).actor.type === "system"));
+  assert.equal(importedWebhooks.find(event => event.type === "comment.created")?.subjectId, importedComment.id);
   assert.equal(importedComment.authorId, null);
   assert.ok(importedComment.externalAuthorId);
   const mappedIdentity = (await db.select().from(schema.externalIdentity)).find(identity => identity.id === importedComment.externalAuthorId)!;
@@ -439,13 +446,16 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   assert.equal(local.fieldValues?.[number.id], 3);
   assert.equal(local.fieldValues?.[person.id], "owner");
   assert.equal((await db.select().from(schema.issueComment)).length, 1);
-  comments[0]!.text = "Comment-only update";
+  comments[0]!.text = "Comment-only update @owner";
   comments[0]!.updatedAt = "comment-only-v2";
   await tracker.run("owner", p.id, "import");
   assert.match(
     JSON.stringify((await db.select().from(schema.issueComment))[0]!.body),
     /Comment-only update/,
   );
+  const addedMention = (await db.select().from(schema.webhookEvent)).find(event => event.type === "mention.created");
+  assert.equal(addedMention?.subjectId, local.id);
+  assert.equal(JSON.parse(addedMention!.payload).data.in.id, importedComment.id);
   comments[0]!.text = "Script\n\n```bash\n  echo \"$body\"\n```";
   comments[0]!.updatedAt = "comment-markdown-v3";
   await tracker.run("owner", p.id, "import");

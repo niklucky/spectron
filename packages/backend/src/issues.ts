@@ -1,3 +1,4 @@
+import { domainWebhookActor, type WebhookActorType, type WebhookEmitter } from "./webhooks/emitter";
 import { recordLinkChange, visibleLinkHistory } from "./link-history";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SNOOZE_MAX_DAYS, isOptionIcon, linkHistoryText, type IssueOptionKind } from "@spectron/shared";
 import { enqueueExport, removedLinkHash } from "./integrations/export-events";
@@ -395,7 +396,7 @@ function activityPreview(entry: typeof issueHistory.$inferSelect): string {
   ).slice(0, 240);
 }
 
-export function createIssueService(db: Database) {
+export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
   return {
     async list(userId: string, projectId: string): Promise<IssueSummary[]> {
       return db.transaction(async (tx) => {
@@ -792,6 +793,7 @@ export function createIssueService(db: Database) {
         projectFileIds?: string[] | undefined;
         useDefaultIssueType?: boolean | undefined;
       } & Omit<OptionalFields, "title">,
+      actorType: WebhookActorType = "user",
     ) {
       return db.transaction(async (tx) => {
         const p = await issueAccess(tx, userId, input.projectId, true);
@@ -918,6 +920,7 @@ export function createIssueService(db: Database) {
           });
         }
         await enqueueExport(tx, p.id, row!.id, row!.id, "issue.create");
+        await webhooks?.issueChanged(tx, domainWebhookActor(userId, actorType), row!);
         return result;
       });
     },
@@ -929,6 +932,7 @@ export function createIssueService(db: Database) {
         /** Omit to apply only the given fields to whatever is current. */
         expectedUpdatedAt?: string | undefined;
       } & OptionalFields,
+      actorType: WebhookActorType = "user",
     ) {
       return db.transaction(async (tx) => {
         const p = await issueAccess(tx, userId, input.projectId, true);
@@ -1002,6 +1006,7 @@ export function createIssueService(db: Database) {
         if (values.tagIds !== undefined) await setIssueTags(tx, p.id, row.id, values.tagIds);
         if (diff.stateId) await queueSentryStatus(tx, row.id, updated!.stateId);
         await enqueueExport(tx, p.id, row.id, row.id, "issue.update");
+        await webhooks?.issueChanged(tx, domainWebhookActor(userId, actorType), updated!, row);
         return { ...summary(updated!, p.key), tagIds: values.tagIds ?? oldTagIds };
       });
     },

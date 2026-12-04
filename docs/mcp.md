@@ -74,3 +74,5 @@ When something goes wrong, a tool returns a readable error (for example `invalid
 - Requests from a browser must come from Spectron's own origin. Native and server-side clients send no `Origin` and are unaffected.
 - Registrations may not set `backchannel_logout_uri` or `jwks_uri`, since the server would fetch those URLs. MCP clients are public clients and need neither.
 - The OAuth provider's own client, consent, logout, UserInfo and introspection endpoints are switched off. Spectron manages connected apps itself.
+
+Project owners can manage [outgoing webhooks](webhooks.md) for issue and comment events.

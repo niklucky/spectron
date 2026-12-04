@@ -31,6 +31,9 @@ import {
   createPublicApiService,
   createOAuthAppService,
   createOAuthResume,
+  createWebhookEmitter,
+  createWebhookService,
+  type WebhookConfig,
   profileAvatarPath,
   readProfileAvatar,
 } from "@spectron/backend";
@@ -43,6 +46,7 @@ import { createV1Routes } from "./v1";
 import { createOperations } from "./operations";
 import { createMcpRoute, MCP_MAX_BODY_BYTES } from "./mcp";
 import { createCliRoutes } from "./cli-install";
+import { createWebhookRoutes } from "./webhooks";
 
 export function createAPI(
   auth: Auth,
@@ -58,6 +62,7 @@ export function createAPI(
     gitlabAllowedPrivateOrigins = [],
     gitProviderDNS = "system",
     cliDist,
+    webhookOptions,
     sendInvitationEmail = async () => {
       throw new Error("Invitation email is unavailable.");
     },
@@ -74,6 +79,7 @@ export function createAPI(
     gitProviderDNS?: "system" | "cloudflare";
     /** Built CLI (apps/cli/dist), served with its installer at /cli/. */
     cliDist?: string;
+    webhookOptions?: WebhookConfig | undefined;
     sendInvitationEmail?: InvitationConfig["sendInvitationEmail"];
   },
 ) {
@@ -85,17 +91,19 @@ export function createAPI(
   );
   const git = createGitService(db, integrationSecret, factory);
   const worklogs = createWorklogService(db);
-  const comments = createCommentService(db);
+  const emitter = webhookOptions && createWebhookEmitter(webhookOptions);
+  const webhooks = webhookOptions && createWebhookService(db, webhookOptions);
+  const comments = createCommentService(db, emitter);
   const files = createFileService(db, fileStorage);
   const handoffs = createLocalHandoffService(db, files, appURL);
   const gitWorkflow = createGitWorkflow(db, integrationSecret, factory);
-  const runs = createAgentRunService(db, files, { secret: integrationSecret, factory });
-  const tracker = createTrackerService(db, undefined, undefined, files);
-  const issues = createIssueService(db);
+  const runs = createAgentRunService(db, files, { secret: integrationSecret, factory, webhooks: emitter });
+  const tracker = createTrackerService(db, undefined, undefined, files, emitter);
+  const issues = createIssueService(db, emitter);
   const fields = createFieldService(db);
-  const jira = createJiraService(db, files, integrationSecret);
+  const jira = createJiraService(db, files, integrationSecret, emitter);
   const exports = createExportService(db, jira, tracker);
-  const sentry = createSentryService(db, integrationSecret);
+  const sentry = createSentryService(db, integrationSecret, undefined, emitter);
   const projects = createProjectService(db);
   const invitations = createInvitationService(db, {
     appURL,
@@ -120,6 +128,7 @@ export function createAPI(
           maxSize:
             c.req.path === "/api/mcp"
               ? MCP_MAX_BODY_BYTES
+              : c.req.path.startsWith("/api/webhooks/") ? 64 * 1024
               : c.req.path.startsWith("/api/trpc/") || c.req.path.startsWith("/api/v1/")
               ? 3 * 1024 * 1024
               // A 128×128 RGBA PNG can exceed the small default once base64-encoded.
@@ -153,12 +162,13 @@ export function createAPI(
   // Login links land here to resume an MCP client's authorization.
   const resumeOAuth = createOAuthResume(auth);
   api.get("/api/oauth/resume", (c) => resumeOAuth(c.req.raw));
-  const mcp = createMcpRoute({ auth, tokens: apiTokens, apps: oauthApps, files, operations, appURL });
+  const mcp = createMcpRoute({ auth, tokens: apiTokens, apps: oauthApps, files, operations, appURL, webhooks });
   api.on(["GET", "POST", "DELETE"], "/api/mcp", (c) => mcp(c.req.raw));
   api.route(
     "/api/v1",
     createV1Routes({ tokens: apiTokens, operations, files }),
   );
+  if (webhooks) api.route("/api/webhooks", createWebhookRoutes(apiTokens, webhooks));
   if (cliDist) api.route("/cli", createCliRoutes({ appURL, dist: cliDist }));
   api.post("/api/git/webhooks/:connectionId", async c => {
     try { await gitWorkflow.webhook(c.req.param("connectionId"), c.req.raw.headers, await c.req.text()); return c.json({ accepted: true }); }

@@ -1,3 +1,4 @@
+import { webhookTestEmitter } from "./webhook-test-emitter";
 import { createAPI } from "../src/index";
 import { createAuth } from "@spectron/backend";
 import assert from "node:assert/strict";
@@ -215,7 +216,7 @@ test("durable agent runs, permissions, snapshots, steering, cancellation and rec
     externalId: "1",
   });
   const files = createFileService(db),
-    runs = createAgentRunService(db, files);
+    runs = createAgentRunService(db, files, { webhooks: webhookTestEmitter() });
   const args = (): AgentInvocation => ({
     ...scope,
     requestId: createId(),
@@ -1080,7 +1081,7 @@ test("durable agent runs, permissions, snapshots, steering, cancellation and rec
       turn = async () => ({
         summary: "Rewrite",
         details: "Improved",
-        rewrite: { title: "Better title", description: "Better description" },
+        rewrite: { title: "Better title", description: "Better description @owner" },
       });
       const rewrite = await runs.invoke(owner, {
         ...args(),
@@ -1094,6 +1095,11 @@ test("durable agent runs, permissions, snapshots, steering, cancellation and rec
       );
       await runs.apply(owner, { ...scope, id: rewrite.id });
       assert.equal((await view(rewrite.id)).appliedAt !== null, true);
+      const events = await db.select().from(schema.webhookEvent).where(eq(schema.webhookEvent.subjectId, issueId));
+      assert.deepEqual(events.map(event => event.type), ["mention.created"]);
+      const payload = JSON.parse(events[0]!.payload);
+      assert.deepEqual(payload.actor, { type: "system", id: null });
+      assert.equal(payload.data.mentioned.id, owner);
       const stale = await runs.invoke(owner, {
         ...args(),
         command: "rewrite-issue",
