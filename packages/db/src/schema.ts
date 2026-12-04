@@ -1125,6 +1125,16 @@ export const integrationEntity = pgTable(
   ],
 );
 
+export const trackerImportRetry = pgTable("tracker_import_retries", {
+  integrationId: text("integration_id").notNull().references(() => projectIntegration.id, { onDelete: "cascade" }),
+  externalId: text("external_id").notNull(),
+  externalKey: text("external_key").notNull(),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull(),
+}, t => [
+  primaryKey({ columns: [t.integrationId, t.externalId] }),
+  index("tracker_import_retries_due_idx").on(t.integrationId, t.availableAt),
+]);
+
 export const exportSetting = pgTable("export_settings", {
   id: text("id").$defaultFn(createId).primaryKey(),
   projectId: text("project_id").notNull().references(() => project.id),

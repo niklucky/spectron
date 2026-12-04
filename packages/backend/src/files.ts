@@ -195,7 +195,7 @@ async function attachInTx(tx: Tx, userId: string, input: AttachInput, imported?:
       }
     }
   }
-  if (existing && !existing.deletedAt) return { id: existing.id, file: attachedFile(source.file, target!) };
+  if (existing && (imported || !existing.deletedAt)) return { id: existing.id, file: attachedFile(source.file, target!) };
   const [last] = await tx
     .select({ position: issueAttachment.position })
     .from(issueAttachment)

@@ -193,6 +193,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     failIssue = false;
   const attachment = { id: "original-file", name: "notes.txt", size: 5, createdAt: "2026-01-03T10:00:00.000+0300" };
   let downloads = 0;
+  let commentReads = 0;
+  let failImportComments = false;
   const importBounds: (Date | undefined)[] = [];
   class Fake extends YandexTrackerClient {
     override async getQueue() {
@@ -250,7 +252,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       );
     }
     override async getIssue(key: string) {
-      return { ...remoteIssues.find((r) => r.key === key)! };
+      return { ...remoteIssues.find((r) => r.key === key || r.id === key)! };
     }
     override async findByUnique(unique: string) {
       return remoteIssues.find((r) => r.unique === unique);
@@ -283,6 +285,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       return { ...r };
     }
     override async getComments() {
+      commentReads++;
+      if (failImportComments) throw new Error("Tracker temporarily unavailable");
       return comments.map((c) => ({ ...c }));
     }
     override async createComment(_key: string, text: string) {
@@ -462,29 +466,53 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   await tracker.runScheduledImports(() => false);
   assert.equal(importBounds.length, callsBefore, "The schedule waits until it is due");
   const makeDue = () => pool.query("update project_integrations set next_import_at=now() - interval '1 minute' where project_id=$1", [p.id]);
+  for (const actor of [null, "outsider"]) {
+    await pool.query("update project_integrations set schedule_user_id=$1 where project_id=$2", [actor, p.id]);
+    await makeDue();
+    const paused = (await tracker.get("owner", p.id))!;
+    assert.equal(paused.scheduleNeedsOwner, true);
+    assert.equal(paused.nextImportAt, null);
+    await tracker.runScheduledImports(() => false);
+    assert.equal(importBounds.length, callsBefore);
+  }
+  await tracker.schedule("owner", p.id, 1);
+  assert.equal((await tracker.get("owner", p.id))!.scheduleNeedsOwner, false);
   await makeDue();
   await tracker.setEnabled("owner", p.id, false);
   await tracker.runScheduledImports(() => false);
   assert.equal(importBounds.length, callsBefore, "A disabled integration keeps its schedule paused");
   await tracker.setEnabled("owner", p.id, true);
+  failImportComments = true;
   await Promise.all([tracker.runScheduledImports(() => false), tracker.runScheduledImports(() => false)]);
   assert.deepEqual(importBounds.slice(callsBefore), [undefined], "Workers claim the first full import once");
   const scheduled = (await tracker.get("owner", p.id))!;
-  assert.equal(scheduled.lastScheduleResult, "1 processed, 0 problems.");
+  assert.match(scheduled.lastScheduleResult!, /1 awaiting retry.*TEAM-1/);
   assert.equal(Date.parse(scheduled.nextImportAt!) - Date.parse(scheduled.lastScheduledAt!), 60_000);
+  assert.equal((await db.select().from(schema.trackerImportRetry))[0]!.externalId, remote.id);
+  const readsAfterFailure = commentReads;
+  await makeDue();
+  await tracker.runScheduledImports(() => false);
+  assert.equal(importBounds.at(-1)?.getTime(), Date.parse(scheduled.lastScheduledAt!) - 5 * 60_000,
+    "An issue failure must not stop incremental searches");
+  assert.equal(commentReads, readsAfterFailure, "The overlap must respect retry backoff");
+
+  await db.update(schema.trackerImportRetry).set({ availableAt: new Date(0) });
+  failImportComments = false;
   await makeDue();
   class ScheduleChanged extends Fake {
     override async getIssuesPaginated(options?: Parameters<YandexTrackerClient["getIssuesPaginated"]>[0]) {
       await tracker.schedule("owner", p.id, null);
-      return super.getIssuesPaginated(options);
+      assert.ok(options?.updatedAfter);
+      return { issues: [], total: 0, hasMore: false };
     }
   }
   await createTrackerService(db, Buffer.alloc(32).toString("base64"), () => new ScheduleChanged("unused"))
     .runScheduledImports(() => false);
-  assert.equal(importBounds.at(-1)?.getTime(), Date.parse(scheduled.lastScheduledAt!) - 5 * 60_000);
   const disabledSchedule = (await tracker.get("owner", p.id))!;
   assert.equal(disabledSchedule.scheduleMinutes, null);
   assert.equal(disabledSchedule.nextImportAt, null);
+  assert.equal(disabledSchedule.lastScheduleResult, "1 processed, 0 problems.");
+  assert.deepEqual(await db.select().from(schema.trackerImportRetry), []);
 
   assert.equal(local.externalId, "remote1");
   assert.notEqual(local.authorId, "owner");
@@ -781,6 +809,11 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       number.id,
     ]);
   }
+  const [linkedFile] = await files.attachments("owner", p.id, local.id);
+  await files.unlink("owner", { projectId: p.id, issueId: local.id, attachmentId: linkedFile!.attachmentId });
+  assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
+  assert.deepEqual(await files.attachments("owner", p.id, local.id), []);
+  assert.equal(downloads, 1);
 });
 
 test("Tracker suggestions match Russian names and keys without overwriting choices or ambiguous pairs", async () => {

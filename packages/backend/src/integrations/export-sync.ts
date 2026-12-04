@@ -3,7 +3,7 @@ import { schema as s, type Database } from "@spectron/db";
 import { exportActions, providerExportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import type { JiraService } from "./jira";
-import type { TrackerService } from "./tracker";
+import { TrackerSyncBusyError, type TrackerService } from "./tracker";
 import { removedLinkHash } from "./export-events";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Setting = typeof s.exportSetting.$inferSelect;
@@ -174,6 +174,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
           // Any running job left after its session lock disappeared was interrupted.
           await db.update(s.exportJob).set({ status: "pending" }).where(and(eq(s.exportJob.settingId, candidate.id), eq(s.exportJob.status, "running")));
           const jobs = await db.select().from(s.exportJob).where(and(eq(s.exportJob.settingId, candidate.id), eq(s.exportJob.status, "pending"), lte(s.exportJob.availableAt, new Date()))).orderBy(asc(s.exportJob.createdAt), asc(s.exportJob.id)).limit(100);
+          let waitingForTracker = false;
           for (const job of jobs) {
             if (stopped || broken) break;
             const c = await setting(candidate.projectId, candidate.provider);
@@ -201,13 +202,22 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
                 break;
               }
               const message = error instanceof Error ? error.message : "Export failed.";
+              if (error instanceof TrackerSyncBusyError) {
+                // Contention prevented the request, so it does not count as an attempt.
+                await db.update(s.exportJob).set({
+                  status: "pending", attempts: job.attempts, error: message,
+                  availableAt: new Date(Date.now() + 5_000), updatedAt: new Date(),
+                }).where(claim);
+                waitingForTracker = true;
+                break;
+              }
               const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
-              const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request|Two Tracker sync/.test(message);
+              const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request/.test(message);
               const retry = transient && job.attempts < 4;
               await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(claim);
             }
           }
-          if (candidate.config.mode === "scheduled" && jobs.length < 100) {
+          if (!waitingForTracker && candidate.config.mode === "scheduled" && jobs.length < 100) {
             await db.update(s.exportSetting).set({ nextRunAt: new Date(Date.now() + candidate.config.intervalMinutes * 60_000) }).where(and(eq(s.exportSetting.id, candidate.id), eq(s.exportSetting.updatedAt, candidate.updatedAt)));
           }
         } finally {

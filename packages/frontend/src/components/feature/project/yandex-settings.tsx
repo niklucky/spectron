@@ -425,9 +425,10 @@ export function YandexSettings({
     }, "mapping");
   }
   function saveSchedule() {
-    if (scheduleDraft === undefined) return;
+    const minutes = scheduleDraft === undefined ? connection?.scheduleMinutes : scheduleDraft;
+    if (minutes === undefined) return;
     void run(async () => {
-      await actions.schedule(scheduleDraft);
+      await actions.schedule(minutes);
       setConnection(await actions.get());
       setScheduleDraft(undefined);
       setFeedback("Import schedule saved.");
@@ -830,9 +831,9 @@ export function YandexSettings({
           <SettingsSection
             title="Sync"
             description="Automatic imports run in the background. Keep this page open for a manual import or push."
-            actions={scheduleDraft !== undefined && (
+            actions={(scheduleDraft !== undefined || connection.scheduleNeedsOwner) && (
               <>
-                <Button variant="ghost" size="sm" disabled={locked} onClick={() => setScheduleDraft(undefined)}>Discard</Button>
+                {scheduleDraft !== undefined && <Button variant="ghost" size="sm" disabled={locked} onClick={() => setScheduleDraft(undefined)}>Discard</Button>}
                 <Button variant="primary" size="sm" disabled={locked} onClick={saveSchedule}>Save</Button>
               </>
             )}
@@ -855,9 +856,10 @@ export function YandexSettings({
               </Select>
             </Field>
             <Note>
-              The first scheduled run imports the whole queue. Later runs import issues updated since the last successful run.
+              The first scheduled run imports the whole queue. Later runs import recently updated issues and retry any issues that could not be imported.
               {connection.lastScheduleResult !== "Running…" && connection.nextImportAt && <> Next run {formatDateTime(connection.nextImportAt)}.</>}
             </Note>
+            {connection.scheduleNeedsOwner && <Note>Automatic import is paused because the previous owner no longer has access. Save the schedule to resume it under your account.</Note>}
             {scope === "schedule" && <Feedback error={error} feedback={feedback} />}
             <ul className="overflow-hidden rounded-xl hairline">
               {(["import", "push"] as const).map((direction) => {

@@ -86,7 +86,28 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await worker.save("owner", p.id, provider, config);
   let issue = await newIssue("First");
   assert.equal((await status()).counts.pending, 1);
-  await db.update(s.exportJob).set({ status: "running" }).where(eq(s.exportJob.entityId, issue.id));
+  if (provider === "tracker") {
+    await tracker.schedule("owner", p.id, 1);
+    await db.update(s.projectIntegration).set({ nextImportAt: new Date(0) }).where(eq(s.projectIntegration.projectId, p.id));
+    await tracker.runScheduledImports(() => false);
+    assert.equal((await tracker.get("owner", p.id))!.lastScheduledAt, null, "Due exports take priority");
+    const guard = await pool.connect();
+    try {
+      await guard.query("select pg_advisory_lock(hashtext($1))", [`tracker:${p.id}`]);
+      for (let i = 0; i < 5; i++) {
+        await db.update(s.exportJob).set({ availableAt: new Date(0) }).where(eq(s.exportJob.entityId, issue.id));
+        await worker.tick();
+      }
+      const [waiting] = await db.select().from(s.exportJob).where(eq(s.exportJob.entityId, issue.id));
+      assert.equal(waiting?.status, "pending");
+      assert.equal(waiting.attempts, 0, "Busy imports do not consume export attempts");
+    } finally {
+      await guard.query("select pg_advisory_unlock(hashtext($1))", [`tracker:${p.id}`]);
+      guard.release();
+    }
+    await tracker.schedule("owner", p.id, null);
+  }
+  await db.update(s.exportJob).set({ status: "running", availableAt: new Date(0) }).where(eq(s.exportJob.entityId, issue.id));
   worker = createExportService(db, jira, tracker); // Recover an interrupted claim after restart.
   await Promise.all([worker.tick(), createExportService(db, jira, tracker).tick()]);
   assert.equal(issueCreates, 1, JSON.stringify(await status()));

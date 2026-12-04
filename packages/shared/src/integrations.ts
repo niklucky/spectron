@@ -158,6 +158,7 @@ export type TrackerConnection = Omit<TrackerConfigInput, "token"> & {
   synced: boolean;
   linkedIssues: number;
   scheduleMinutes: TrackerImportInterval | null;
+  scheduleNeedsOwner: boolean;
   nextImportAt: string | null;
   lastScheduledAt: string | null;
   lastScheduleResult: string | null;
