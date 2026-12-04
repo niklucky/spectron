@@ -372,6 +372,13 @@
       "when": 1796420960136,
       "tag": "0052_tracker_import_retries",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796421488556,
+      "tag": "0053_tracker_full_scan_progress",
+      "breakpoints": true
     }
   ]
 }

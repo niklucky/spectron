@@ -1089,6 +1089,8 @@ export const projectIntegration = pgTable("project_integrations", {
   scheduleUserId: text("schedule_user_id").references(() => user.id, { onDelete: "set null" }),
   nextImportAt: timestamp("next_import_at", { withTimezone: true }),
   scheduledImportWatermark: timestamp("scheduled_import_watermark", { withTimezone: true }),
+  scheduledFullScanCursor: text("scheduled_full_scan_cursor"),
+  scheduledFullScanStartedAt: timestamp("scheduled_full_scan_started_at", { withTimezone: true }),
   lastScheduledAt: timestamp("last_scheduled_at", { withTimezone: true }),
   lastScheduleResult: text("last_schedule_result"),
   // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
@@ -1129,6 +1131,7 @@ export const trackerImportRetry = pgTable("tracker_import_retries", {
   integrationId: text("integration_id").notNull().references(() => projectIntegration.id, { onDelete: "cascade" }),
   externalId: text("external_id").notNull(),
   externalKey: text("external_key").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
   availableAt: timestamp("available_at", { withTimezone: true }).notNull(),
 }, t => [
   primaryKey({ columns: [t.integrationId, t.externalId] }),

@@ -3,7 +3,7 @@ import { schema as s, type Database } from "@spectron/db";
 import { exportActions, providerExportActions, type ExportConfig, type ExportProvider, type ExportStatus } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import type { JiraService } from "./jira";
-import { TrackerSyncBusyError, type TrackerService } from "./tracker";
+import { TrackerSyncBusyError, trackerBusyRetryDelayMs, type TrackerService } from "./tracker";
 import { removedLinkHash } from "./export-events";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Setting = typeof s.exportSetting.$inferSelect;
@@ -206,7 +206,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
                 // Contention prevented the request, so it does not count as an attempt.
                 await db.update(s.exportJob).set({
                   status: "pending", attempts: job.attempts, error: message,
-                  availableAt: new Date(Date.now() + 5_000), updatedAt: new Date(),
+                  availableAt: new Date(Date.now() + trackerBusyRetryDelayMs), updatedAt: new Date(),
                 }).where(claim);
                 waitingForTracker = true;
                 break;

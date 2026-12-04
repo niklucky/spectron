@@ -44,6 +44,11 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     calls.push({ url, init });
+    if (url.includes("_search") && JSON.parse(String(init.body)).queue === "RELATIVE") {
+      return Response.json([], new URL(url).searchParams.has("id") ? undefined : {
+        headers: { Link: '<api.tracker.yandex.net/v3/issues/_search?id=opaque%2Bcursor&perPage=10>; rel="next"' },
+      });
+    }
     if (url.includes("comments"))
       return Response.json(
         calls.filter((c) => c.url.includes("comments")).length === 1
@@ -78,6 +83,12 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
     client.getIssue("SECRET"),
     (e) => e instanceof Error && !e.message.includes("TOKEN"),
   );
+  assert.equal((await client.getQueueIssuesPage("RELATIVE")).nextCursor, "opaque+cursor");
+  assert.equal((await client.getQueueIssuesPage("RELATIVE", "opaque+cursor")).nextCursor, null);
+  const resumedURL = new URL(calls.at(-1)!.url);
+  assert.equal(resumedURL.hostname, "api.tracker.yandex.net");
+  assert.equal(resumedURL.searchParams.get("id"), "opaque+cursor");
+  assert.equal(resumedURL.searchParams.has("page"), false);
 });
 test("database import/push, mappings, typed fields, permissions, repeat sync and conflicts", async (t) => {
   const connection =
@@ -222,6 +233,10 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
         total: remoteIssues.length,
         hasMore: false,
       };
+    }
+    override async getQueueIssuesPage(queue: string) {
+      const { issues } = await this.getIssuesPaginated({ queue });
+      return { issues, nextCursor: null as string | null };
     }
     override async getAttachments(key: string) {
       return key === remote.key ? [attachment] : [];
@@ -466,6 +481,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   await tracker.runScheduledImports(() => false);
   assert.equal(importBounds.length, callsBefore, "The schedule waits until it is due");
   const makeDue = () => pool.query("update project_integrations set next_import_at=now() - interval '1 minute' where project_id=$1", [p.id]);
+  await createProjectService(db).create("outsider", { name: "Other project", key: "OTHER" });
   for (const actor of [null, "outsider"]) {
     await pool.query("update project_integrations set schedule_user_id=$1 where project_id=$2", [actor, p.id]);
     await makeDue();
@@ -483,19 +499,69 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   assert.equal(importBounds.length, callsBefore, "A disabled integration keeps its schedule paused");
   await tracker.setEnabled("owner", p.id, true);
   failImportComments = true;
-  await Promise.all([tracker.runScheduledImports(() => false), tracker.runScheduledImports(() => false)]);
+  const [exportSetting] = await db.insert(schema.exportSetting).values({
+    projectId: p.id, provider: "tracker", actorId: "owner",
+    config: { mode: "on_save", actions: ["issue.update"], intervalMinutes: 15 },
+  }).returning();
+  class ExportInterrupted extends Fake {
+    override async getQueueIssuesPage(queue: string, cursor?: string) {
+      assert.equal(cursor, undefined);
+      await db.insert(schema.exportJob).values({
+        settingId: exportSetting!.id, issueId: local.id, entityId: local.id,
+        action: "issue.update", availableAt: new Date(Date.now() + 4_000),
+      });
+      const { issues } = await super.getQueueIssuesPage(queue);
+      return { issues, nextCursor: "page-two" };
+    }
+  }
+  const scheduler = (client: YandexTrackerClient) => createTrackerService(db, Buffer.alloc(32).toString("base64"), () => client);
+  await Promise.all([scheduler(new ExportInterrupted("unused")).runScheduledImports(() => false),
+    scheduler(new ExportInterrupted("unused")).runScheduledImports(() => false)]);
   assert.deepEqual(importBounds.slice(callsBefore), [undefined], "Workers claim the first full import once");
+  const [partial] = await db.select().from(schema.projectIntegration);
+  assert.equal(partial?.scheduledFullScanCursor, "page-two");
+  assert.equal(partial.scheduledImportWatermark, null);
+  assert.match((await tracker.get("owner", p.id))!.lastScheduleResult!, /Paused for pending exports/);
+  await db.update(schema.exportJob).set({ status: "succeeded" });
+
+  let stopping = false;
+  const resumedCursors: string[] = [];
+  class ResumedScan extends Fake {
+    override async getQueueIssuesPage(_queue: string, cursor?: string) {
+      assert.equal(cursor, "page-two");
+      resumedCursors.push(cursor);
+      if (resumedCursors.length === 1) stopping = true;
+      return { issues: [], nextCursor: null };
+    }
+  }
+  await makeDue();
+  await scheduler(new ResumedScan("unused")).runScheduledImports(() => stopping);
+  assert.equal((await db.select().from(schema.projectIntegration))[0]!.scheduledFullScanCursor, "page-two");
+  await makeDue();
+  await scheduler(new ResumedScan("unused")).runScheduledImports(() => false);
+  assert.deepEqual(resumedCursors, ["page-two", "page-two"]);
+  const [finished] = await db.select().from(schema.projectIntegration);
+  assert.equal(finished?.scheduledFullScanCursor, null);
+  assert.equal(finished.scheduledImportWatermark?.getTime(), partial.scheduledFullScanStartedAt?.getTime(),
+    "Use the start of the entire scan, including changes made while it was paused");
   const scheduled = (await tracker.get("owner", p.id))!;
-  assert.match(scheduled.lastScheduleResult!, /1 awaiting retry.*TEAM-1/);
+  assert.match(scheduled.lastScheduleResult!, /1 awaiting retry/);
   assert.equal(Date.parse(scheduled.nextImportAt!) - Date.parse(scheduled.lastScheduledAt!), 60_000);
   assert.equal((await db.select().from(schema.trackerImportRetry))[0]!.externalId, remote.id);
   const readsAfterFailure = commentReads;
   await makeDue();
   await tracker.runScheduledImports(() => false);
-  assert.equal(importBounds.at(-1)?.getTime(), Date.parse(scheduled.lastScheduledAt!) - 5 * 60_000,
+  assert.equal(importBounds.at(-1)?.getTime(), finished.scheduledImportWatermark!.getTime() - 5 * 60_000,
     "An issue failure must not stop incremental searches");
   assert.equal(commentReads, readsAfterFailure, "The overlap must respect retry backoff");
 
+  const beforeRetry = Date.now();
+  await db.update(schema.trackerImportRetry).set({ availableAt: new Date(0) });
+  await makeDue();
+  await tracker.runScheduledImports(() => false);
+  const [retried] = await db.select().from(schema.trackerImportRetry);
+  assert.equal(retried?.attempts, 2);
+  assert.ok(retried.availableAt.getTime() >= beforeRetry + 10 * 60_000, "A second failure doubles the delay");
   await db.update(schema.trackerImportRetry).set({ availableAt: new Date(0) });
   failImportComments = false;
   await makeDue();

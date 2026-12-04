@@ -5,7 +5,7 @@ MCP issue responses now return the integration key as `externalKey`, replacing `
 
 ## Import from Yandex Tracker on a schedule
 
-Open **Project settings → Integrations → Yandex Tracker → Sync** to import every minute, every 5 or 15 minutes, hourly, or daily. **Activity** shows the latest result, and issues that could not be imported are retried separately.
+Open **Project settings → Integrations → Yandex Tracker → Sync** to import every minute, every 5 or 15 minutes, hourly, or daily. The first import can pause for outgoing changes and resume where it left off, and **Activity** shows the latest result and any issues awaiting retry.
 
 ## Keep original dates when importing from Yandex Tracker
 

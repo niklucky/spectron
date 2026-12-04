@@ -160,12 +160,12 @@ export class YandexTrackerClient {
     return headers;
   }
 
-  private async request<T>(
+  private async requestResponse(
     method: string,
     path: string,
     body?: unknown,
     params?: Record<string, string>,
-  ): Promise<T> {
+  ) {
     const url = new URL(`${BASE_URL}${path}`);
     if (params) {
       for (const [k, v] of Object.entries(params)) {
@@ -197,11 +197,29 @@ export class YandexTrackerClient {
       );
     }
 
-    if (res.status === 204) return undefined as T;
-    return res.json() as Promise<T>;
+    return res;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, params?: Record<string, string>): Promise<T> {
+    const response = await this.requestResponse(method, path, body, params);
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
   }
 
   // ── Issues ──────────────────────────────────────────────────────────────────
+
+  async getQueueIssuesPage(queue: string, cursor?: string, perPage = 10) {
+    const path = "/issues/_search";
+    const response = await this.requestResponse("POST", path, { queue }, {
+      perPage: String(perPage), ...(cursor && { id: cursor }),
+    });
+    const nextLink = response.headers.get("Link")?.match(/<([^>]+)>\s*;\s*rel="?next"?(?=[\s;,]|$)/i)?.[1];
+    // Use only the cursor. Every request goes to the same Tracker endpoint.
+    const nextCursor = nextLink ? new URL(nextLink, BASE_URL).searchParams.get("id") : null;
+    if (nextLink && (!nextCursor || nextCursor === cursor))
+      throw new YTApiError(502, "Tracker returned an invalid continuation for the queue.", path);
+    return { issues: await response.json() as YTIssue[], nextCursor };
+  }
 
   async getIssuesPaginated(options: {
     queue: string;
