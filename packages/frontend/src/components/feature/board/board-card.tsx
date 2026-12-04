@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type DragEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
@@ -68,6 +68,14 @@ export function BoardCard({
   const hasMeta = !!priority || tags.length > 0 || files > 0 || !!item.finishAt;
   // Without a properties row an empty priority waits on the key line instead, so the card does not grow.
   const priorityOnKeyLine = editable && !hasMeta;
+  const card = useRef<HTMLDivElement>(null);
+  // Whether focus was last on the priority: setting or clearing it moves the picker between rows.
+  const priorityFocused = useRef(false);
+  useLayoutEffect(() => {
+    // The moved picker is a new element; focus left with the old one, so bring it to the new one.
+    if (priorityFocused.current && (!document.activeElement || document.activeElement === document.body))
+      card.current?.querySelector<HTMLElement>("[data-priority-control] button")?.focus();
+  }, [priorityOnKeyLine]);
   // An empty value shows only while the card is hovered or focused.
   const unsetHidden = "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100";
   // The label names the card; this carries the rest of what it shows.
@@ -85,8 +93,12 @@ export function BoardCard({
     // The title is the card's button; a click anywhere else lands here. The
     // type and priority are buttons of their own, so the card cannot be one.
     <div
+      ref={card}
       data-board-card
       draggable={draggable}
+      onFocusCapture={(event) => {
+        priorityFocused.current = event.target instanceof Element && !!event.target.closest("[data-priority-control]");
+      }}
       onClick={onOpen}
       onPointerDownCapture={(event) => {
         fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");
@@ -144,13 +156,15 @@ export function BoardCard({
             </span>
           )}
           {priorityOnKeyLine && (
-            <IssueOptionButton
-              kind="priority"
-              settings={settings}
-              value={item.priorityId}
-              onChange={(priorityId) => onUpdate({ priorityId })}
-              emptyClassName={unsetHidden}
-            />
+            <span data-priority-control className="flex">
+              <IssueOptionButton
+                kind="priority"
+                settings={settings}
+                value={item.priorityId}
+                onChange={(priorityId) => onUpdate({ priorityId })}
+                emptyClassName={unsetHidden}
+              />
+            </span>
           )}
           {item.assignee && (
             <Avatar name={item.assignee.name} image={item.assignee.image} size="sm" title={`Assignee: ${item.assignee.name}`} className="ml-auto" />
@@ -174,7 +188,7 @@ export function BoardCard({
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
             {(editable || priority) && !priorityOnKeyLine && (
-              <span className="mr-0.5 flex h-5 items-center">
+              <span data-priority-control className="mr-0.5 flex h-5 items-center">
                 <IssueOptionButton
                   kind="priority"
                   settings={settings}
