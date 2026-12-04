@@ -184,11 +184,11 @@ async function fixture(t: TestContext) {
     assert.equal(Boolean(result?.isError), failure, text);
     return failure ? result.content[0]!.text as T : result.structuredContent!;
   }
-  async function cli<T>(args: string[], expected = 0) {
+  async function cli<T>(args: string[], expected = 0, token = owner.token) {
     let output = "";
     let error = "";
     const code = await run([...args, "--json"], {
-      cwd: process.cwd(), env: { SPECTRON_URL: origin, SPECTRON_TOKEN: owner.token },
+      cwd: process.cwd(), env: { SPECTRON_URL: origin, SPECTRON_TOKEN: token },
       stdin: Readable.from([]),
       stdout: new Writable({ write(chunk, _, done) { output += chunk.toString(); done(); } }),
       stderr: new Writable({ write(chunk, _, done) { error += chunk.toString(); done(); } }),
@@ -640,6 +640,8 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
   });
 
   await t.test("CLI and MCP manage endpoints and emit issue events through their normal entry points", async () => {
+    const rejected = await f.cli<{ error: { status: number } }>(["webhooks", "list"], 4, "spk_rejected");
+    assert.equal(rejected.error.status, 401);
     const created = await f.cli<Endpoint>(["webhooks", "create", "--url", f.receiverURL + "/cli", "--events", "ping", "--header", "Authorization: Bearer cli-only", "--disabled"]);
     assert.match(created.secret, /^whsec_/);
     const list = await f.cli<{ endpoints: Endpoint[] }>(["webhooks", "list"]);

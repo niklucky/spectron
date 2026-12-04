@@ -99,7 +99,7 @@ def verify_spectron_signature(raw_body: bytes, header: str, secret: str, now=Non
 
 ## Manage endpoints and deliveries
 
-Use `spectron webhooks --help` for the CLI commands. MCP tools use the `webhooks_` prefix. The REST API uses your Spectron personal access token in `Authorization: Bearer <token>`.
+Use `spectron webhooks --help` for the CLI commands. The CLI returns exit code `4` when you are signed out or your token is rejected. MCP tools use the `webhooks_` prefix. The REST API uses your Spectron personal access token in `Authorization: Bearer <token>`.
 
 | Method | Path under `/api/webhooks` | Result |
 | --- | --- | --- |

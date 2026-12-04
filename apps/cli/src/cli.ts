@@ -1291,8 +1291,9 @@ export async function run(argv: string[], io: IO): Promise<number> {
       // `status` only when a server actually answered; local failures carry just a code.
       const answered = error.status > 0 && error.code !== "not_signed_in";
       // 4 is for the token; the upgrade routes take none.
-      const webhook = command.group === webhookGroup;
-      const exit = webhook ? (error.status === 422 ? 2 : 1) : error.status === 401 && error.code !== "upgrade_unavailable" ? 4 : 1;
+      const signedOut = error.status === 401 && error.code !== "upgrade_unavailable";
+      const invalidWebhookInput = command.group === webhookGroup && error.status === 422;
+      const exit = signedOut ? 4 : invalidWebhookInput ? 2 : 1;
       return fail(exit, message, {
         ...(answered ? { status: error.status } : {}),
         code: error.code,
