@@ -61,6 +61,10 @@ const json = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }],
   structuredContent: value as Record<string, unknown>,
 });
+function presentIssue<T extends { jiraKey: string | null }>({ jiraKey, ...issue }: T) {
+  return { ...issue, externalKey: jiraKey };
+}
+
 async function run(action: () => Promise<unknown>) {
   try {
     return json(await action());
@@ -119,6 +123,8 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
         status: z.array(z.string().min(1).max(80)).max(50).optional().describe("Status names or ids."),
         statusCategory: z.array(z.enum(issueTriggers)).max(5).optional(),
         assignee: z.string().max(254).optional().describe('"me", "none", an email or a member id.'),
+        externalKey: z.string().trim().min(1).max(255).optional()
+          .describe("Exact integration issue key, case-insensitive (for example TPTIKETS-308)."),
         q: z.string().max(255).optional().describe("Case-insensitive title search."),
         createdAfter: dateFilter,
         createdBefore: dateFilter,
@@ -135,14 +141,15 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
       annotations: read,
     },
     (input) =>
-      run(() => {
+      run(async () => {
         const date = (value: string | undefined) => (value === undefined ? undefined : new Date(value));
-        return ops.searchIssues(me, {
+        const result = await ops.searchIssues(me, {
           projects: input.project,
           statuses: input.status,
           statusCategories: input.statusCategory,
           assignee: input.assignee,
           q: input.q,
+          externalKey: input.externalKey,
           createdAfter: date(input.createdAfter),
           createdBefore: date(input.createdBefore),
           updatedAfter: date(input.updatedAfter),
@@ -155,6 +162,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
           limit: input.limit ?? 25,
           cursor: input.cursor,
         });
+        return { ...result, issues: result.issues.map(presentIssue) };
       }),
   );
   server.registerTool(
@@ -165,7 +173,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
       inputSchema: z.object({ issue: issueRef }),
       annotations: read,
     },
-    ({ issue }) => run(() => ops.getIssue(me, issue)),
+    ({ issue }) => run(async () => presentIssue(await ops.getIssue(me, issue))),
   );
   server.registerTool(
     "create_issue",
@@ -175,7 +183,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
       inputSchema: createIssueInput,
       annotations: write,
     },
-    (input) => run(() => ops.createIssue(me, input)),
+    (input) => run(async () => presentIssue(await ops.createIssue(me, input))),
   );
   server.registerTool(
     "update_issue",
@@ -189,7 +197,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
       run(async () => {
         if (!Object.keys(fields).some((key) => key !== "expectedUpdatedAt"))
           throw new ApiError(400, "invalid_request", "Send at least one field to change.");
-        return ops.updateIssue(me, issue, fields);
+        return presentIssue(await ops.updateIssue(me, issue, fields));
       }),
   );
   server.registerTool(

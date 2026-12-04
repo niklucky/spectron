@@ -42,7 +42,7 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 | `whoami` | You and your projects |
 | `list_projects` | Projects you belong to |
 | `get_project` | Statuses (with categories), priorities, types, tags, custom fields and members |
-| `search_issues` | Filter by project, status, status category, assignee, title, and created, updated, due and start dates. Supports sorting and cursors |
+| `search_issues` | Filter by project, status, status category, assignee, title, external issue key, and created, updated, due and start dates. Supports sorting and cursors |
 | `get_issue` | Issue with description, tags, custom fields and linked issues |
 | `create_issue` | Create an issue |
 | `update_issue` | Change fields, including status. `null` clears a field |
@@ -53,6 +53,12 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 | `list_attachments` | Files on an issue |
 | `read_file` | Read an attached file: text as text, images as images, anything else as base64 (up to 3 MB) |
 | `upload_file` | Upload a base64 file (up to 3 MB) to an issue, or to a project for use in a comment |
+
+To find an issue by its integration key, call `search_issues` with
+`{"externalKey":"TPTIKETS-308"}`. The match is exact and case-insensitive.
+If multiple projects use the same external key, add a `project` filter.
+Issue responses expose the integration key as `externalKey`.
+`get_issue` accepts the Spectron key or id returned by the search.
 
 When something goes wrong, a tool returns a readable error (for example `invalid_input: Unknown status "Shipped". Available: …`), so the agent can correct the call and retry.
 

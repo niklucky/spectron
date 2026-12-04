@@ -55,6 +55,7 @@ export type IssueSearch = {
   categories?: IssueTrigger[] | undefined;
   assignee?: string | undefined;
   q?: string | undefined;
+  externalKey?: string | undefined;
   createdAfter?: Date | undefined;
   createdBefore?: Date | undefined;
   updatedAfter?: Date | undefined;
@@ -498,6 +499,8 @@ export function createPublicApiService(db: Database, appURL: string) {
         );
       }
       if (input.q?.trim()) where.push(ilike(issue.title, `%${escapeLike(input.q.trim())}%`));
+      if (input.externalKey !== undefined)
+        where.push(ilike(issue.externalKey, escapeLike(input.externalKey.trim())));
       const range = (column: Parameters<typeof gte>[0], after?: Date, before?: Date, text = false) => {
         if (after) where.push(gte(column, text ? after.toISOString() : after));
         if (before) where.push(lt(column, text ? before.toISOString() : before));
