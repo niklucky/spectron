@@ -1,6 +1,7 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
 import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import { historyMoves, type HistoryMoves } from "../lib/history-moves";
+import { createIssueClassificationFilter } from "../lib/issue-classification-filter";
 import {
   defaultGanttFilters,
   defaultTaskFiltersForView,
@@ -361,6 +362,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       i.projectId === route.project &&
       (i.id === route.id || i.key === route.id),
   );
+  const matchesClassification = createIssueClassificationFilter(filter, route.isFlow ? settings : undefined);
   const matching = allTasks
     .filter(
       (i) =>
@@ -368,11 +370,7 @@ export function useWorkspace(projects: Project[], userId: string) {
         (!route.isFlow || !filter.projectIds?.length || filter.projectIds.includes(i.projectId)) &&
         (filter.deleted ? !!i.deletedAt : !i.deletedAt) &&
         matchesResolvedDatePeriod(i, filter) &&
-        (!filter.typeIds?.length || filter.typeIds.includes(i.issueTypeId ?? "")) &&
-        (!filter.values.length ||
-          filter.values.includes(
-            filter.field === "trigger" ? i.statusTrigger : filter.field === "type" ? (i.issueTypeId ?? "") : i.stateId,
-          )) &&
+        matchesClassification(i) &&
         `${i.key} ${i.title} ${i.description}`
           .toLowerCase()
           .includes(query.toLowerCase()),

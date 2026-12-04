@@ -163,7 +163,11 @@ export function TaskFiltersSelect({
                   </fieldset>
                 ))}
           </div>
-          <p className="mt-1 text-xs text-ink-3">{value.field === "trigger" ? "Shared across all projects." : "Choose states from each project."} Any selected value matches.</p>
+          <p className="mt-1 text-xs text-ink-3">
+            {value.field === "trigger" ? "Shared across all projects. Any selected trigger matches."
+              : isFlow ? "Leave a project’s states unchecked to include all its states."
+              : "Any selected state matches."}
+          </p>
         </div>
         <div className="mb-3" role="group" aria-label="Issue types">
           <div className="label-caps mb-1">Issue types</div>
@@ -181,7 +185,9 @@ export function TaskFiltersSelect({
               </div>
             </fieldset>
           ))}
-          <p className="mt-1 text-xs text-ink-3">Leave empty for all types.</p>
+          <p className="mt-1 text-xs text-ink-3">
+            {isFlow ? "Leave a project’s types unchecked to include issues with any type or no type." : "Leave empty for all types."}
+          </p>
         </div>
         <div className="mb-3 pt-3 hairline-t">
           <label className="flex items-center justify-between gap-3">
