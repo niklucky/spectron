@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
 import { cn } from "../cn";
 import { Avatar } from "../avatar";
 import { Icon } from "../icon";
@@ -15,7 +15,9 @@ export function ListGroup({ children }: { children: ReactNode }) {
 /**
  * One conversation in the issue list. Left column stacks the assignee's
  * avatar (a placeholder when unassigned) over the project mark; the text
- * column has key line, title, and preview.
+ * column has key line, title, and preview. The key line opens with `marks`
+ * (the type) and ends with `meta` (the priority) before the time; both may
+ * hold their own buttons.
  */
 export function IssueRow({
   assignee,
@@ -34,6 +36,8 @@ export function IssueRow({
   ariaCurrent,
   actions,
   timeIcon,
+  marks,
+  meta,
 }: {
   assignee?: { name: string; image?: string | null | undefined } | null | undefined;
   project: Pick<Project, "name" | "initial" | "logo">;
@@ -52,15 +56,26 @@ export function IssueRow({
   /** Hover controls over the time slot, e.g. snooze. Kept outside the row button. */
   actions?: ReactNode;
   timeIcon?: ComponentProps<typeof Icon>["name"] | undefined;
+  /** Small icons before the status dot, e.g. the type; their clicks must not reach the row. */
+  marks?: ReactNode;
+  /** Small icons before the time, e.g. the priority; their clicks must not reach the row. */
+  meta?: ReactNode;
 }) {
   const hasUnread = unread > 0 || attention === "unread" || attention === "mention";
   const row = (
-    <button
-      type="button"
+    // Not a <button>: the marks inside it are buttons of their own.
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        onClick?.();
+      }}
       aria-current={ariaCurrent ? "true" : undefined}
       className={cn(
-        "grid w-full grid-cols-[34px_minmax(0,1fr)] items-start gap-x-3 rounded-[11px] px-3 pt-3 pb-[13px] text-left transition-colors",
+        "group/issue grid w-full cursor-pointer select-none grid-cols-[34px_minmax(0,1fr)] items-start gap-x-3 rounded-[11px] px-3 pt-3 pb-[13px] text-left transition-colors",
         active
           ? "bg-surface-2"
           : "hover:bg-[color-mix(in_srgb,var(--sp-surface-2)_70%,transparent)]",
@@ -83,6 +98,7 @@ export function IssueRow({
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs text-ink-3">
+          {marks}
           <StatusDot trigger={statusTrigger} color={statusColor} />
           <span className="mono text-xs text-ink-2">{issueKey}</span>
           {attention === "mention" && (
@@ -91,9 +107,11 @@ export function IssueRow({
             </span>
           )}
           {attention === "unread" && <span className="sr-only">Unread activity</span>}
+          {meta && <span className="ml-auto flex shrink-0 items-center gap-1.5">{meta}</span>}
           <time
             className={cn(
-              "ml-auto inline-flex shrink-0 items-center gap-1",
+              "inline-flex shrink-0 items-center gap-1",
+              !meta && "ml-auto",
               // Hide the time only while the action over it is shown.
               !!actions && "group-hover/row:invisible group-has-[[data-row-actions]:focus-within]/row:invisible group-has-[[aria-expanded=true]]/row:invisible",
             )}
@@ -125,7 +143,7 @@ export function IssueRow({
           </span>
         )}
       </span>
-    </button>
+    </div>
   );
   if (!actions) return row;
   return (

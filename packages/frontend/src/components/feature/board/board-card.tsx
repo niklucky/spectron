@@ -3,7 +3,7 @@ import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/sh
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
-import { OptionMark } from "../../ui/option";
+import { IssueOptionButton } from "../task/issue-option-button";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -20,8 +20,9 @@ function dueLabel(value: string, now: Date): string {
 
 /**
  * One issue on the board. The first image attachment becomes the cover; the
- * rest is the key, the title and one quiet line of properties. Only tags are
- * boxed: type and priority repeat on most cards and stay plain text.
+ * rest is the key, the title and one quiet line of properties. Type and
+ * priority are bare icons (type before the key, priority first in the
+ * properties) that change on click; only tags are boxed.
  */
 export function BoardCard({
   item,
@@ -33,6 +34,7 @@ export function BoardCard({
   onOpen,
   onDragStart,
   onDragEnd,
+  onUpdate,
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
@@ -44,6 +46,8 @@ export function BoardCard({
   onOpen: () => void;
   onDragStart?: ((event: DragEvent<HTMLDivElement>) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
+  /** Saves a new type or priority; rejects when it could not be saved. Without it both are read-only. */
+  onUpdate?: ((fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
 }) {
   // Remembers which image failed, so a replacement cover still gets its chance.
   const [failedCover, setFailedCover] = useState<string | null>(null);
@@ -58,7 +62,12 @@ export function BoardCard({
   const overdue = !closed && !!item.finishAt && Date.parse(item.finishAt) < now.getTime();
   const attention = item.readState ? issueAttention(item.readState) : "read";
   const files = item.attachmentCount ?? 0;
-  const hasMeta = !!priority || !!type || tags.length > 0 || files > 0 || !!item.finishAt;
+  const editable = !!onUpdate && !!settings && !item.deletedAt;
+  const hasMeta = !!priority || tags.length > 0 || files > 0 || !!item.finishAt;
+  // Without a properties row an empty priority waits on the key line instead, so the card does not grow.
+  const priorityOnKeyLine = editable && !hasMeta;
+  // An empty value shows only while the card is hovered or focused.
+  const unsetHidden = "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100";
   // The label names the card; this carries the rest of what it shows.
   const details = [
     item.deletedAt && "Deleted",
@@ -111,6 +120,13 @@ export function BoardCard({
       <span id={detailsId} className="sr-only">{details}</span>
       <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
         <div className="flex h-5 items-center gap-1.5">
+          <IssueOptionButton
+            kind="type"
+            settings={settings}
+            value={item.issueTypeId}
+            onChange={editable ? (issueTypeId) => onUpdate({ issueTypeId }) : undefined}
+            className={type ? "" : unsetHidden}
+          />
           <span className="mono min-w-0 truncate text-xs text-ink-3">
             {item.key}
             {item.deletedAt ? " · deleted" : ""}
@@ -123,6 +139,15 @@ export function BoardCard({
               <span className="sr-only">{attention === "mention" ? "Unread mention" : "Unread activity"}</span>
             </span>
           )}
+          {priorityOnKeyLine && (
+            <IssueOptionButton
+              kind="priority"
+              settings={settings}
+              value={item.priorityId}
+              onChange={(priorityId) => onUpdate({ priorityId })}
+              className={unsetHidden}
+            />
+          )}
           {item.assignee && (
             <Avatar name={item.assignee.name} image={item.assignee.image} size="sm" title={`Assignee: ${item.assignee.name}`} className="ml-auto" />
           )}
@@ -132,21 +157,15 @@ export function BoardCard({
         </p>
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
-            {(type || priority) && (
-              <span className="flex h-5 min-w-0 items-center gap-1 text-xs text-ink-3">
-                {type && (
-                  <span className="inline-flex min-w-0 items-center gap-1" title={`Type: ${type.name}`}>
-                    <OptionMark kind="type" option={type} size={12} />
-                    <span className="truncate">{type.name}</span>
-                  </span>
-                )}
-                {type && priority && <span aria-hidden="true">·</span>}
-                {priority && (
-                  <span className="inline-flex min-w-0 items-center gap-1" title={`Priority: ${priority.name}`}>
-                    <OptionMark kind="priority" option={priority} size={12} />
-                    <span className="truncate">{priority.name}</span>
-                  </span>
-                )}
+            {(editable || priority) && !priorityOnKeyLine && (
+              <span className="mr-0.5 flex h-5 items-center">
+                <IssueOptionButton
+                  kind="priority"
+                  settings={settings}
+                  value={item.priorityId}
+                  onChange={editable ? (priorityId) => onUpdate({ priorityId }) : undefined}
+                  className={priority ? "" : unsetHidden}
+                />
               </span>
             )}
             {tags.slice(0, 2).map((tag) => (

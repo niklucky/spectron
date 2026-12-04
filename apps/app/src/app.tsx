@@ -700,6 +700,12 @@ function Workspace({
         onSelectTask={workspace.selectTask}
         onNewTask={workspace.startNewIssue}
         snoozeActions={workspace.snoozeActions}
+        onUpdateIssue={(item, fields) =>
+          workspace.saveIssue(item, fields).catch((cause: unknown) => {
+            workspace.showNotice(cause instanceof Error ? cause.message : "Could not update the issue.");
+            throw cause;
+          })
+        }
         now={workspace.snoozeClock}
       />
       {workspace.creatingIssue ? (
@@ -855,6 +861,7 @@ function Workspace({
               onClearFilters={clearFilters}
               onOpen={(id) => workspace.selectTask(id, project.id)}
               onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
+              onUpdate={workspace.saveIssue}
               onNewIssue={workspace.startNewIssue}
               onError={workspace.showNotice}
               onClosePeek={workspace.closePeek}

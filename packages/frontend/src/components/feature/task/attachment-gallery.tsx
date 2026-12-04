@@ -4,6 +4,9 @@ import { IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import type { IssueFileActions } from "./issue-files";
 
+/** Zoom range and step, in percent of the fitted size. */
+const zoomMin = 10, zoomMax = 300, zoomStep = 10;
+
 const GalleryContext = createContext<((file: ProjectFileSummary) => void) | null>(null);
 export const useAttachmentGallery = () => useContext(GalleryContext);
 
@@ -13,7 +16,8 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
 }) {
   const [files, setFiles] = useState<ProjectFileSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
+  // Percent of the fitted size: 100 fits the image to the screen.
+  const [zoom, setZoom] = useState(100);
   const [error, setError] = useState("");
   const request = useRef(0);
   const viewport = useRef<HTMLDivElement>(null);
@@ -21,7 +25,7 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
   const file = files[index];
   const close = () => { request.current++; setSelected(null); };
   useEffect(() => { close(); return () => { request.current++; }; }, [projectId, issueId]);
-  useEffect(() => { setZoom(1); viewport.current?.scrollTo(0, 0); setError(""); }, [selected]);
+  useEffect(() => { setZoom(100); viewport.current?.scrollTo(0, 0); setError(""); }, [selected]);
   function navigate(direction: number) {
     if (files.length > 1) setSelected(files[(index + direction + files.length) % files.length]!.projectFileId);
   }
@@ -60,9 +64,9 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
         <div className="flex h-14 items-center gap-1 px-3">
           <span className="min-w-0 flex-1 truncate px-2 text-sm font-medium">{file.filename}</span>
           {kind === "image" && <>
-            <button type="button" className={tool} aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(z => Math.max(1, z - .5))}>−</button>
-            <button type="button" className="mono h-8 rounded-md px-2 text-xs text-white/80 hover:bg-white/10" onClick={() => setZoom(1)} aria-label="Fit image">{Math.round(zoom * 100)}%</button>
-            <button type="button" className={tool} aria-label="Zoom in" disabled={zoom >= 4} onClick={() => setZoom(z => Math.min(4, z + .5))}>+</button>
+            <button type="button" className={tool} aria-label="Zoom out" disabled={zoom <= zoomMin} onClick={() => setZoom(z => Math.max(zoomMin, z - zoomStep))}>−</button>
+            <button type="button" className="mono h-8 rounded-md px-2 text-xs text-white/80 hover:bg-white/10" onClick={() => setZoom(100)} aria-label="Fit image">{zoom}%</button>
+            <button type="button" className={tool} aria-label="Zoom in" disabled={zoom >= zoomMax} onClick={() => setZoom(z => Math.min(zoomMax, z + zoomStep))}>+</button>
           </>}
           <a href={projectFileURL(file.projectId, file.projectFileId, true)} className={tool} aria-label="Download" title="Download"><Icon name="download" size={16} /></a>
           <button type="button" className={tool} aria-label="Close" onClick={close}><Icon name="close" size={16} /></button>
@@ -76,8 +80,8 @@ export function AttachmentGallery({ children, projectId, issueId, actions }: {
           )}
           <div className="size-full overflow-auto p-4" ref={viewport} tabIndex={0} aria-label="Attachment preview">
             {kind === "image" ? (
-              <div className="grid min-h-full place-items-center" style={{ width: `${zoom * 100}%`, minWidth: "100%" }}>
-                <img key={file.projectFileId} src={projectFileURL(file.projectId, file.projectFileId)} alt={file.filename} onError={() => setError("Could not load this image.")} className="max-h-full max-w-full rounded-md object-contain" style={{ cursor: zoom === 1 ? "zoom-in" : "zoom-out", ...(zoom > 1 ? { maxWidth: "none", width: "100%", maxHeight: "none" } : {}) }} onClick={() => setZoom(z => z === 1 ? 2 : 1)} />
+              <div className="grid min-h-full place-items-center" style={{ width: `${Math.max(zoom, 100)}%` }}>
+                <img key={file.projectFileId} src={projectFileURL(file.projectId, file.projectFileId)} alt={file.filename} onError={() => setError("Could not load this image.")} className="max-h-full max-w-full rounded-md object-contain" style={{ cursor: zoom === 100 ? "zoom-in" : "zoom-out", ...(zoom > 100 ? { maxWidth: "none", width: "100%", maxHeight: "none" } : { maxWidth: `${zoom}%`, maxHeight: `${zoom}%` }) }} onClick={() => setZoom(z => z === 100 ? 200 : 100)} />
               </div>
             ) : kind === "video" ? (
               <div className="grid size-full place-items-center"><video key={file.projectFileId} controls autoPlay src={projectFileURL(file.projectId, file.projectFileId)} className="max-h-full max-w-full rounded-md" /></div>
