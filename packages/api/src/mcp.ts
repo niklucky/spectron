@@ -111,7 +111,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
       inputSchema: z.object({ project: z.string().min(1).max(64).describe("Project key (SP) or id.") }),
       annotations: read,
     },
-    ({ project }) => run(async () => ops.project(me, project)),
+    ({ project }) => run(() => ops.project(me, project)),
   );
   server.registerTool(
     "search_issues",

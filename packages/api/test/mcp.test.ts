@@ -426,7 +426,7 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
   assert.equal(external.issues[0].externalKey, "TRACK_1-308");
   assert.equal(Object.hasOwn(external.issues[0], "jiraKey"), false);
   assert.equal((await ok(access, "get_issue", { issue: "SP-1" })).externalKey, "TRACK_1-308");
-  for (const externalKey of ["TRACK_1", "TRACK%308", "TRACK_1-321"]) {
+  for (const externalKey of ["TRACK_1", "TRACK_1_308", "TRACK%308", "TRACK_1-321"]) {
     assert.deepEqual((await ok(access, "search_issues", { externalKey })).issues, []);
   }
   const notFound = await tool(access, "get_issue", { issue: "SP-404" });
