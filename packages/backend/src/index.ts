@@ -73,3 +73,8 @@ export {
   type IssueSortField,
 } from "./public-api";
 export { createOAuthAppService, type OAuthAppService } from "./oauth-apps";
+export { createWebhookEmitter } from "./webhooks/emitter";
+export { createWebhookWorker } from "./webhooks/worker";
+export { createWebhookService, type WebhookService } from "./webhooks/service";
+export { WebhookError, webhookConfig, type WebhookConfig } from "./webhooks/config";
+export { verifySpectronSignature } from "./webhooks/signature";

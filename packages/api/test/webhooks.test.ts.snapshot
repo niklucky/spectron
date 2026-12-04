@@ -1,0 +1,444 @@
+exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 1`] = `
+{
+  "issue.created": {
+    "id": "<generated>",
+    "type": "issue.created",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 1,
+    "actor": {
+      "type": "bot",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": "Anna"
+    },
+    "subject": {
+      "type": "issue",
+      "id": "<issue-1>",
+      "key": "LA-1",
+      "title": "A high priority issue",
+      "url": "http://localhost:5173/#project/<project>/issues/<issue-1>"
+    },
+    "context": {
+      "project": {
+        "id": "<project>",
+        "key": "LA",
+        "name": "Launch"
+      }
+    },
+    "mentions": [
+      {
+        "type": "user",
+        "id": "<nik>",
+        "handle": "Nik"
+      }
+    ],
+    "relevance": {
+      "user_ids": [
+        "<nik>",
+        "<anna>"
+      ],
+      "reasons": {
+        "<nik>": [
+          "mentioned"
+        ],
+        "<anna>": [
+          "reporter"
+        ]
+      },
+      "priority": "high",
+      "priority_rank": 3
+    },
+    "data": {
+      "issue": {
+        "id": "<issue-1>",
+        "key": "LA-1",
+        "title": "A high priority issue",
+        "status": "Todo",
+        "description": "Please investigate, @nik.",
+        "status_category": "open",
+        "priority": "high",
+        "priority_rank": 3,
+        "assignees": [],
+        "labels": [],
+        "reporter": {
+          "id": "<anna>",
+          "handle": "Anna"
+        },
+        "due_date": null,
+        "created_at": "<timestamp>",
+        "updated_at": "<timestamp>"
+      }
+    },
+    "links": {
+      "html": "http://localhost:5173/#project/<project>/issues/<issue-1>",
+      "api": "http://localhost:5173/api/v1/issues/LA-1"
+    }
+  },
+  "mention.created": {
+    "id": "<generated>",
+    "type": "mention.created",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 2,
+    "actor": {
+      "type": "bot",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": "Anna"
+    },
+    "subject": {
+      "type": "issue",
+      "id": "<issue-1>",
+      "key": "LA-1",
+      "title": "A high priority issue",
+      "url": "http://localhost:5173/#project/<project>/issues/<issue-1>"
+    },
+    "context": {
+      "project": {
+        "id": "<project>",
+        "key": "LA",
+        "name": "Launch"
+      }
+    },
+    "mentions": [
+      {
+        "type": "user",
+        "id": "<nik>",
+        "handle": "Nik"
+      }
+    ],
+    "relevance": {
+      "user_ids": [
+        "<nik>"
+      ],
+      "reasons": {
+        "<nik>": [
+          "mentioned"
+        ]
+      },
+      "priority": "high",
+      "priority_rank": 3
+    },
+    "data": {
+      "mentioned": {
+        "type": "user",
+        "id": "<nik>",
+        "handle": "Nik"
+      },
+      "in": {
+        "type": "issue_description",
+        "id": "<issue-1>"
+      },
+      "excerpt": "Please investigate, @nik.",
+      "issue": {
+        "id": "<issue-1>",
+        "key": "LA-1",
+        "title": "A high priority issue",
+        "status": "Todo",
+        "priority": "high",
+        "priority_rank": 3
+      },
+      "comment": null
+    },
+    "links": {
+      "html": "http://localhost:5173/#project/<project>/issues/<issue-1>",
+      "api": "http://localhost:5173/api/v1/issues/LA-1"
+    }
+  },
+  "issue.priority_changed": {
+    "id": "<generated>",
+    "type": "issue.priority_changed",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 2,
+    "actor": {
+      "type": "bot",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": "Anna"
+    },
+    "subject": {
+      "type": "issue",
+      "id": "<issue-2>",
+      "key": "LA-2",
+      "title": "Priority goes up",
+      "url": "http://localhost:5173/#project/<project>/issues/<issue-2>"
+    },
+    "context": {
+      "project": {
+        "id": "<project>",
+        "key": "LA",
+        "name": "Launch"
+      }
+    },
+    "mentions": [],
+    "relevance": {
+      "user_ids": [
+        "<anna>"
+      ],
+      "reasons": {
+        "<anna>": [
+          "reporter"
+        ]
+      },
+      "priority": "high",
+      "priority_rank": 3
+    },
+    "data": {
+      "issue": {
+        "id": "<issue-2>",
+        "key": "LA-2",
+        "title": "Priority goes up",
+        "status": "Todo",
+        "description": "",
+        "status_category": "open",
+        "priority": "high",
+        "priority_rank": 3,
+        "assignees": [],
+        "labels": [],
+        "reporter": {
+          "id": "<anna>",
+          "handle": "Anna"
+        },
+        "due_date": null,
+        "created_at": "<timestamp>",
+        "updated_at": "<timestamp>"
+      },
+      "priority": {
+        "from": "medium",
+        "to": "high",
+        "from_rank": 2,
+        "to_rank": 3
+      },
+      "direction": "raised"
+    },
+    "links": {
+      "html": "http://localhost:5173/#project/<project>/issues/<issue-2>",
+      "api": "http://localhost:5173/api/v1/issues/LA-2"
+    }
+  },
+  "comment.created": {
+    "id": "<generated>",
+    "type": "comment.created",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 1,
+    "actor": {
+      "type": "bot",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": "Anna"
+    },
+    "subject": {
+      "type": "comment",
+      "id": "<comment>",
+      "url": "http://localhost:5173/#project/<project>/issues/<issue-1>"
+    },
+    "context": {
+      "project": {
+        "id": "<project>",
+        "key": "LA",
+        "name": "Launch"
+      },
+      "issue": {
+        "id": "<issue-1>",
+        "key": "LA-1",
+        "title": "A high priority issue"
+      }
+    },
+    "mentions": [
+      {
+        "type": "user",
+        "id": "<nik>",
+        "handle": "Nik"
+      }
+    ],
+    "relevance": {
+      "user_ids": [
+        "<nik>",
+        "<anna>"
+      ],
+      "reasons": {
+        "<nik>": [
+          "mentioned"
+        ],
+        "<anna>": [
+          "reporter",
+          "author_of_parent"
+        ]
+      },
+      "priority": "high",
+      "priority_rank": 3
+    },
+    "data": {
+      "comment": {
+        "id": "<comment>",
+        "body": "Can <@<nik>> take a look?",
+        "body_format": "markdown",
+        "author": {
+          "id": "<anna>",
+          "handle": "Anna"
+        },
+        "created_at": "<timestamp>",
+        "url": "http://localhost:5173/#project/<project>/issues/<issue-1>"
+      },
+      "issue": {
+        "id": "<issue-1>",
+        "key": "LA-1",
+        "title": "A high priority issue",
+        "status": "Todo",
+        "priority": "high",
+        "priority_rank": 3
+      }
+    },
+    "links": {
+      "html": "http://localhost:5173/#project/<project>/issues/<issue-1>",
+      "api": "http://localhost:5173/api/v1/issues/LA-1/comments"
+    }
+  },
+  "issue.assigned": {
+    "id": "<generated>",
+    "type": "issue.assigned",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 4,
+    "actor": {
+      "type": "bot",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": "Anna"
+    },
+    "subject": {
+      "type": "issue",
+      "id": "<issue-1>",
+      "key": "LA-1",
+      "title": "A high priority issue",
+      "url": "http://localhost:5173/#project/<project>/issues/<issue-1>"
+    },
+    "context": {
+      "project": {
+        "id": "<project>",
+        "key": "LA",
+        "name": "Launch"
+      }
+    },
+    "mentions": [
+      {
+        "type": "user",
+        "id": "<nik>",
+        "handle": "Nik"
+      }
+    ],
+    "relevance": {
+      "user_ids": [
+        "<nik>",
+        "<anna>"
+      ],
+      "reasons": {
+        "<nik>": [
+          "mentioned",
+          "assigned"
+        ],
+        "<anna>": [
+          "reporter"
+        ]
+      },
+      "priority": "high",
+      "priority_rank": 3
+    },
+    "data": {
+      "issue": {
+        "id": "<issue-1>",
+        "key": "LA-1",
+        "title": "A high priority issue",
+        "status": "Todo",
+        "description": "Now assigned to @nik.",
+        "status_category": "open",
+        "priority": "high",
+        "priority_rank": 3,
+        "assignees": [
+          {
+            "id": "<nik>",
+            "handle": "Nik"
+          }
+        ],
+        "labels": [],
+        "reporter": {
+          "id": "<anna>",
+          "handle": "Anna"
+        },
+        "due_date": null,
+        "created_at": "<timestamp>",
+        "updated_at": "<timestamp>"
+      },
+      "added": [
+        {
+          "id": "<nik>",
+          "handle": "Nik"
+        }
+      ],
+      "removed": [],
+      "assignees": [
+        {
+          "id": "<nik>",
+          "handle": "Nik"
+        }
+      ]
+    },
+    "links": {
+      "html": "http://localhost:5173/#project/<project>/issues/<issue-1>",
+      "api": "http://localhost:5173/api/v1/issues/LA-1"
+    }
+  },
+  "ping": {
+    "id": "<generated>",
+    "type": "ping",
+    "spec_version": "1.0",
+    "created_at": "<timestamp>",
+    "source": "spectron",
+    "source_instance": "localhost:5173",
+    "correlation_id": "<generated>",
+    "sequence": 1,
+    "actor": {
+      "type": "user",
+      "id": "<anna>",
+      "display_name": "Anna",
+      "handle": null
+    },
+    "subject": {
+      "type": "webhook_endpoint",
+      "id": "<endpoint>"
+    },
+    "mentions": [],
+    "relevance": {
+      "user_ids": [],
+      "reasons": {},
+      "priority": null,
+      "priority_rank": null
+    },
+    "data": {
+      "message": "Test event from Spectron",
+      "endpoint_id": "<endpoint>"
+    },
+    "links": {
+      "html": "http://localhost:5173"
+    }
+  }
+}
+`;

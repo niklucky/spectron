@@ -1,3 +1,4 @@
+import type { WebhookEmitter } from "../webhooks/emitter";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
@@ -234,6 +235,7 @@ export function createJiraService(
   db: Database,
   files: FileService,
   secret?: string,
+  webhooks?: WebhookEmitter,
 ) {
   const client = (c: Connection) =>
     new JiraClient(c.baseUrl, c.email, decryptToken(c.encryptedToken, secret));
@@ -769,6 +771,7 @@ export function createJiraService(
         localIssue(row, tagIds),
         snapshot,
       );
+      await webhooks?.issueChanged(tx, { type: "system" }, row, existing);
       return row;
     });
   }
@@ -993,6 +996,7 @@ export function createJiraService(
           row!.body,
           remoteComment.body,
         );
+        await webhooks?.commentChanged(tx, { type: "system" }, row!, existing);
       });
     for (const remoteLog of worklogs)
       await db.transaction(async (tx) => {

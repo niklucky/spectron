@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectron.dev/schemas/webhook-envelope-1.0.json",
+  "type": "object",
+  "required": ["id", "type", "spec_version", "created_at", "source", "source_instance", "sequence", "actor", "subject", "mentions", "relevance", "data", "links"],
+  "additionalProperties": true,
+  "properties": {
+    "id": { "type": "string", "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "type": { "type": "string", "pattern": "^[a-z_]+(\\.[a-z_]+)+$|^ping$" },
+    "spec_version": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "source": { "type": "string" },
+    "source_instance": { "type": "string" },
+    "correlation_id": { "type": ["string", "null"] },
+    "sequence": { "type": "integer", "minimum": 0 },
+    "actor": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "enum": ["user", "bot", "system"] },
+        "id": { "type": ["string", "null"] },
+        "handle": { "type": ["string", "null"] },
+        "display_name": { "type": ["string", "null"] }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "type": "string" },
+        "id": { "type": "string" },
+        "key": { "type": ["string", "null"] },
+        "title": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"], "format": "uri" }
+      }
+    },
+    "context": { "type": "object" },
+    "mentions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "id"],
+        "properties": {
+          "type": { "const": "user" },
+          "id": { "type": "string" },
+          "handle": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "relevance": {
+      "type": "object",
+      "required": ["user_ids", "reasons"],
+      "properties": {
+        "user_ids": { "type": "array", "items": { "type": "string" } },
+        "reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "enum": ["mentioned", "assigned", "unassigned", "reporter", "watcher", "author_of_parent"] }
+          }
+        },
+        "priority": { "type": ["string", "null"] },
+        "priority_rank": { "type": ["integer", "null"] }
+      }
+    },
+    "data": { "type": "object" },
+    "links": {
+      "type": "object",
+      "required": ["html"],
+      "properties": {
+        "html": { "type": "string", "format": "uri" },
+        "api": { "type": "string", "format": "uri" }
+      }
+    }
+  }
+}

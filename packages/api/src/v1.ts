@@ -18,6 +18,7 @@ import {
   IssueInputError,
   JiraApiError,
   ProjectAccessError,
+  WebhookError,
   type ApiTokenService,
   type FileService,
 } from "@spectron/backend";
@@ -69,6 +70,10 @@ const linkAttachment = z.object({ fileId: id }).strict();
 
 /** Maps service errors to HTTP status codes and stable error codes. */
 export function apiErrorStatus(error: unknown): { status: number; code: string; message: string } {
+  if (error instanceof WebhookError) return {
+    status: error.status, code: { 403: "forbidden", 404: "not_found", 409: "conflict", 422: "invalid_input", 429: "rate_limited" }[error.status],
+    message: error.message,
+  };
   if (error instanceof ApiError) return { status: error.status, code: error.code, message: error.message };
   if (error instanceof z.ZodError) return { status: 400, code: "invalid_request", message: z.prettifyError(error) };
   if (error instanceof ProjectAccessError) return { status: 404, code: "not_found", message: error.message };

@@ -1390,3 +1390,105 @@ export const sentryDelivery = pgTable("sentry_deliveries", {
   requestId: text("request_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [primaryKey({ columns: [t.integrationId, t.requestId] })]);
+
+export const webhookEndpoint = pgTable("webhook_endpoints", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  enabled: boolean("enabled").default(true).notNull(),
+  disabledReason: text("disabled_reason").$type<"manual" | "gone_410" | "too_many_failures">(),
+  eventTypes: text("event_types").array().notNull(),
+  filterMinPriorityRank: integer("filter_min_priority_rank"),
+  filterProjectIds: text("filter_project_ids").array(),
+  filterUserId: text("filter_user_id"),
+  filterMode: text("filter_mode").$type<"all" | "any">().default("all").notNull(),
+  secretCurrent: text("secret_current").notNull(),
+  secretPrevious: text("secret_previous"),
+  secretPreviousExpiresAt: timestamp("secret_previous_expires_at", { withTimezone: true }),
+  extraHeaderName: text("extra_header_name"),
+  extraHeaderValue: text("extra_header_value"),
+  specVersion: text("spec_version").default("1").notNull(),
+  allowPrivateNetwork: boolean("allow_private_network").default(false).notNull(),
+  consecutiveFailures: integer("consecutive_failures").default(0).notNull(),
+  firstFailureAt: timestamp("first_failure_at", { withTimezone: true }),
+  lastFailureAt: timestamp("last_failure_at", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  createdBy: text("created_by").notNull().references(() => user.id, { onDelete: "cascade" }),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  ...dates(),
+}, (t) => [
+  index("webhook_endpoints_owner_idx").on(t.createdBy).where(sql`${t.deletedAt} IS NULL`),
+  check("webhook_endpoints_priority_range", sql`${t.filterMinPriorityRank} BETWEEN 0 AND 4`),
+  check("webhook_endpoints_filter_mode", sql`${t.filterMode} IN ('all', 'any')`),
+]);
+
+export const webhookSequence = pgTable("webhook_sequences", {
+  subjectType: text("subject_type").notNull(),
+  subjectId: text("subject_id").notNull(),
+  sequence: integer("sequence").notNull(),
+}, (t) => [primaryKey({ columns: [t.subjectType, t.subjectId] })]);
+
+export const webhookEvent = pgTable("webhook_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  subjectType: text("subject_type").notNull(),
+  subjectId: text("subject_id").notNull(),
+  sequence: integer("sequence").notNull(),
+  projectId: text("project_id"),
+  payload: text("payload").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+}, (t) => [index("webhook_events_created_idx").on(t.createdAt)]);
+
+export const webhookDelivery = pgTable("webhook_deliveries", {
+  id: text("id").primaryKey(),
+  eventId: text("event_id").notNull().references(() => webhookEvent.id, { onDelete: "cascade" }),
+  endpointId: text("endpoint_id").notNull().references(() => webhookEndpoint.id, { onDelete: "cascade" }),
+  status: text("status").$type<"pending" | "succeeded" | "failed" | "cancelled">().default("pending").notNull(),
+  attemptCount: integer("attempt_count").default(0).notNull(),
+  retryCount: integer("retry_count").default(0).notNull(),
+  redeliverRequested: boolean("redeliver_requested").default(false).notNull(),
+  requeuedAt: timestamp("requeued_at", { withTimezone: true }),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  lastStatusCode: integer("last_status_code"),
+  lastError: text("last_error"),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  lockedBy: text("locked_by"),
+  // Use a separate timestamp so manual redelivery cannot reset the first-success metric.
+  succeededAt: timestamp("succeeded_at", { withTimezone: true }),
+  ...dates(),
+}, (t) => [
+  uniqueIndex("webhook_deliveries_event_endpoint_unique").on(t.eventId, t.endpointId),
+  index("webhook_deliveries_due_idx").on(t.status, t.nextAttemptAt),
+  index("webhook_deliveries_active_lease_idx").on(t.lockedUntil).where(sql`${t.lockedUntil} IS NOT NULL`),
+  index("webhook_deliveries_finished_idx").on(t.updatedAt).where(sql`${t.status} <> 'pending'`),
+  index("webhook_deliveries_endpoint_idx").on(t.endpointId, t.createdAt, t.id),
+]);
+
+export const webhookAttempt = pgTable("webhook_attempts", {
+  id: text("id").primaryKey(),
+  deliveryId: text("delivery_id").notNull().references(() => webhookDelivery.id, { onDelete: "cascade" }),
+  attemptNo: integer("attempt_no").notNull(),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+  durationMs: integer("duration_ms"),
+  requestHeaders: jsonb("request_headers").$type<Record<string, string>>(),
+  responseStatus: integer("response_status"),
+  responseHeaders: jsonb("response_headers").$type<Record<string, string>>(),
+  responseBodySnippet: text("response_body_snippet"),
+  error: text("error"),
+  // Available only to the caller waiting for the first ping attempt.
+  encryptedTestSignature: text("encrypted_test_signature"),
+}, (t) => [
+  uniqueIndex("webhook_attempts_delivery_number_unique").on(t.deliveryId, t.attemptNo),
+  index("webhook_attempts_requested_idx").on(t.requestedAt),
+]);
+
+export const webhookMetric = pgTable("webhook_metrics", {
+  endpointId: text("endpoint_id").default("").notNull(),
+  projectId: text("project_id").default("").notNull(),
+  name: text("name").notNull(),
+  label: text("label").default("").notNull(),
+  bucket: integer("bucket").default(-1).notNull(),
+  count: bigint("count", { mode: "number" }).default(1).notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.name, t.endpointId, t.projectId, t.label, t.bucket] }),
+]);

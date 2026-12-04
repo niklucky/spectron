@@ -1,3 +1,4 @@
+import { webhookTestEmitter } from "./webhook-test-emitter";
 import { jiraImportActivity, createJiraJsonOnImport, createJiraFieldOnImport, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
+import { eq } from "drizzle-orm";
 import {
   createJiraScheduler,
   createProjectService,
@@ -75,7 +77,7 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
     issues = createIssueService(db),
     fields = createFieldService(db),
     files = createFileService(db, { root }),
-    jira = createJiraService(db, files, secret),
+    jira = createJiraService(db, files, secret, webhookTestEmitter()),
     comments = createCommentService(db);
   const p = await projects.create("owner", { name: "Jira test", key: "SP" }),
     q = await projects.create("outsider", { name: "Other", key: "OT" });
@@ -599,6 +601,10 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
     issueId: row.id,
     parentId: null,
   });
+  const importedWebhooks = await db.select().from(s.webhookEvent).where(eq(s.webhookEvent.projectId, p.id));
+  assert.deepEqual(importedWebhooks.map(event => event.type).sort(), ["comment.created", "comment.created", "issue.assigned", "issue.created", "issue.priority_changed"]);
+  assert.ok(importedWebhooks.every(event => JSON.parse(event.payload).actor.type === "system"));
+  assert.equal(importedWebhooks.find(event => event.type === "issue.created")?.subjectId, row.id);
   assert.equal(linkedComments.comments[0]!.authorName, "Owner");
   assert.equal(linkedComments.comments[0]!.canEdit, true);
   assert.equal(
@@ -937,8 +943,16 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
   await createJiraScheduler(db, wrapped).tick();
   await assert.rejects(jira.startImport("owner", p.id), /current Jira request/);
   assert.equal(prepared, 1);
+  const previousDescription = remote.fields.description;
+  remote.fields.description = textToAdf("The scheduled import mentions @member.");
   release();
   await active;
+  remote.fields.description = previousDescription;
+  const scheduledWebhook = (await db.select().from(s.webhookEvent).where(eq(s.webhookEvent.subjectId, row.id)))
+    .find(event => event.type === "mention.created" && JSON.parse(event.payload).data.excerpt.includes("scheduled import"));
+  assert.ok(scheduledWebhook, "scheduled Jira imports enqueue webhook events");
+  assert.deepEqual(JSON.parse(scheduledWebhook.payload).actor, { type: "system", id: null });
+  assert.equal(JSON.parse(scheduledWebhook.payload).data.mentioned.id, "member");
   let status = (await jira.get("owner", p.id))!;
   assert.equal(status.importRunId, null);
   assert.match(status.lastScheduleResult!, /1 imported, 0 failed/);

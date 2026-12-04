@@ -24,6 +24,7 @@ import {
   type Auth,
   type FileService,
   type OAuthAppService,
+  type WebhookService,
 } from "@spectron/backend";
 import { issueTriggers } from "@spectron/shared";
 import {
@@ -37,6 +38,7 @@ import {
   type Operations,
 } from "./operations";
 import { apiErrorStatus } from "./v1";
+import { webhookDeliveryId, webhookDeliveryPage, webhookEndpointId, webhookInput, webhookOverlap } from "./webhooks";
 
 /** Decoded file size accepted by upload_file; the request carries it base64-encoded. */
 export const MCP_MAX_FILE_BYTES = 3 * 1024 * 1024;
@@ -70,7 +72,7 @@ async function run(action: () => Promise<unknown>) {
   }
 }
 
-function buildServer(ops: Operations, files: FileService, actor: Actor) {
+function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks?: WebhookService) {
   const me = actor.userId;
   const server = new McpServer(
     { name: "spectron", version: "1.0.0" },
@@ -314,6 +316,63 @@ function buildServer(ops: Operations, files: FileService, actor: Actor) {
         });
       }),
   );
+  if (webhooks) {
+    const endpoint = z.object({ id: webhookEndpointId });
+    const delivery = z.object({ delivery_id: webhookDeliveryId });
+    const shape = webhookInput.shape;
+    const mutation = webhookInput.omit({
+      filter_min_priority: true, filter_projects: true, filter_user: true, filter_mode: true,
+    }).extend({
+      min_priority: shape.filter_min_priority, projects: shape.filter_projects,
+      user: shape.filter_user, match: shape.filter_mode,
+    });
+    const normalize = ({ min_priority, projects, user, match, ...input }: z.infer<typeof mutation>) => ({
+      ...input, filter_min_priority: min_priority, filter_projects: projects, filter_user: user, filter_mode: match,
+    });
+    const external = { ...write, openWorldHint: true };
+    server.registerTool("webhooks_list", { description: "List your outgoing webhook endpoints.", annotations: read },
+      () => run(() => webhooks.list(me)));
+    server.registerTool("webhooks_get", { description: "Get webhook settings and health.", inputSchema: endpoint, annotations: read },
+      ({ id }) => run(() => webhooks.get(me, id)));
+    server.registerTool("webhooks_create", {
+      description: "Create an outgoing webhook for projects you own. Save the signing secret from the response.",
+      inputSchema: mutation.extend({ url: shape.url.unwrap() }), annotations: external,
+    }, input => run(() => webhooks.create(me, { ...normalize(input), url: input.url })));
+    server.registerTool("webhooks_update", {
+      description: "Update outgoing webhook settings. Null clears an optional filter or extra header.",
+      inputSchema: mutation.extend({ id: webhookEndpointId }), annotations: external,
+    }, ({ id, ...input }) => run(() => webhooks.update(me, id, normalize(input))));
+    server.registerTool("webhooks_delete", {
+      description: "Delete an outgoing webhook and cancel its pending deliveries.",
+      inputSchema: endpoint, annotations: { ...write, destructiveHint: true },
+    }, ({ id }) => run(() => webhooks.delete(me, id)));
+    server.registerTool("webhooks_get_secret", {
+      description: "Reveal the signing secret for a receiver. Avoid sharing it in discussion.",
+      inputSchema: endpoint, annotations: read,
+    }, ({ id }) => run(() => webhooks.secret(me, id)));
+    server.registerTool("webhooks_rotate_secret", {
+      description: "Issue a new signing secret. The previous secret remains valid during the overlap (default 24 hours).",
+      inputSchema: endpoint.extend({ overlap_hours: webhookOverlap }), annotations: write,
+    }, ({ id, overlap_hours }) => run(() => webhooks.rotateSecret(me, id, overlap_hours)));
+    server.registerTool("webhooks_test", {
+      description: "Send a signed ping to the receiver and wait up to 15 seconds for the first attempt.",
+      inputSchema: endpoint, annotations: external,
+    }, ({ id }) => run(() => webhooks.test(me, id, true)));
+    server.registerTool("webhooks_deliveries", {
+      description: "List delivery statuses for an outgoing webhook.",
+      inputSchema: webhookDeliveryPage.extend({ endpoint_id: webhookEndpointId }), annotations: read,
+    }, ({ endpoint_id, ...page }) => run(() => webhooks.deliveries(me, endpoint_id, page)));
+    server.registerTool("webhooks_delivery", {
+      description: "Get one delivery and its attempt log with request credentials masked.",
+      inputSchema: delivery, annotations: read,
+    }, ({ delivery_id }) => run(() => webhooks.delivery(me, delivery_id)));
+    server.registerTool("webhooks_redeliver", {
+      description: "Queue the original event body for delivery again to the same endpoint.",
+      inputSchema: delivery, annotations: external,
+    }, ({ delivery_id }) => run(() => webhooks.redeliver(me, delivery_id)));
+    server.registerTool("webhooks_event_types", { description: "List outgoing webhook event types and schema version.", annotations: read },
+      () => run(() => webhooks.eventTypes(me)));
+  }
   return server;
 }
 
@@ -324,6 +383,7 @@ export function createMcpRoute({
   files,
   operations,
   appURL,
+  webhooks,
 }: {
   auth: Auth;
   tokens: ApiTokenService;
@@ -331,6 +391,7 @@ export function createMcpRoute({
   files: FileService;
   operations: Operations;
   appURL: string;
+  webhooks?: WebhookService | undefined;
 }) {
   const readCredential = createMcpCredentialReader(auth, appURL);
   const metadata = `${appURL}/.well-known/oauth-protected-resource/api/mcp`;
@@ -342,7 +403,7 @@ export function createMcpRoute({
       const actor = authInfo?.extra as Actor | undefined;
       // The route below always sets this; a missing actor must never fall back to anyone.
       if (!actor?.userId) throw new Error("MCP request without an authenticated actor.");
-      return buildServer(operations, files, actor);
+      return buildServer(operations, files, actor, webhooks);
     },
     { maxRequestBodySize: MCP_MAX_BODY_BYTES, onerror: () => console.error("MCP request failed.") },
   );

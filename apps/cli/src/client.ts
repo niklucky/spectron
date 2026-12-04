@@ -28,19 +28,21 @@ export function createClient({
 }) {
   const base = `${url}/api/v1`;
   /**
-   * Resolves /issues, issues, /api/v1/issues or an absolute URL. Only
-   * addresses under this server's /api/v1/ ever receive the token.
+   * Resolves short paths against /api/v1 and accepts explicit webhook paths.
+   * Only these API paths on the configured origin may receive the token.
    */
   function endpoint(path: string, query?: Query) {
     let target: URL;
     try {
       target = /^https?:\/\//i.test(path)
         ? new URL(path)
-        : new URL(`${base}/${path.replace(/^\/?(api\/v1(\/|$))?\/?/i, "")}`);
+        : path.startsWith("/api/webhooks/") ? new URL(path, url)
+          : new URL(`${base}/${path.replace(/^\/?(api\/v1(\/|$))?\/?/i, "")}`);
     } catch {
       throw new ApiFailure(0, "invalid_url", `${path} is not a valid address.`);
     }
-    if (target.origin !== url || target.username || target.password || !target.pathname.startsWith("/api/v1/"))
+    if (target.origin !== url || target.username || target.password ||
+      !(target.pathname.startsWith("/api/v1/") || target.pathname.startsWith("/api/webhooks/")))
       throw new ApiFailure(0, "invalid_url", `${path} is not an API address on ${url}.`);
     for (const [key, value] of Object.entries(query ?? {}))
       if (value !== undefined) target.searchParams.set(key, String(value));

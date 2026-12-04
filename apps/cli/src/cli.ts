@@ -267,6 +267,193 @@ const issueRef = (ctx: Context) => {
 const shownKey = (ref: string) => (/^[a-z][a-z0-9_]*-\d+$/i.test(ref) ? ref.toUpperCase() : ref);
 const issueLine = (issue: Issue) => `${issue.key}  ${issue.title}\n${issue.url}`;
 
+const webhookGroup = "Outgoing webhooks";
+const webhookBase = "/api/webhooks";
+const webhookOptions = {
+  url: { type: "string", help: "Receiver HTTPS URL" },
+  name: { type: "string", help: "Endpoint name" },
+  events: { type: "string", help: "Comma-separated event types or *" },
+  "min-priority": { type: "string", help: "Minimum priority: none, low, medium, high or urgent" },
+  project: { type: "string", multiple: true, help: "Owned project key or ID (repeatable)" },
+  user: { type: "string", help: "Filter by member name, email or ID" },
+  match: { type: "string", help: "Combine priority and user filters with all or any" },
+  header: { type: "string", help: "Extra HTTP header, for example 'Authorization: Bearer …'" },
+  "allow-private-network": { type: "boolean", help: "Allow a private receiver if the server permits it" },
+  disabled: { type: "boolean", help: "Disable deliveries" },
+} satisfies Record<string, OptionSpec>;
+
+type WebhookEndpointSummary = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  pending_count: number;
+  consecutive_failures: number;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+};
+type WebhookDeliverySummary = {
+  id: string;
+  event_type: string;
+  status: string;
+  attempt_count: number;
+  last_status_code: number | null;
+};
+
+function webhookFields(ctx: Context) {
+  const events = str(ctx, "events");
+  const header = str(ctx, "header");
+  const colon = header?.indexOf(":") ?? -1;
+  if (header !== undefined && colon < 1) throw new UsageError("Pass --header as 'Name: value'.");
+  if (header !== undefined && flag(ctx, "clear-header")) throw new UsageError("Choose --header or --clear-header.");
+  if (flag(ctx, "allow-private-network") && flag(ctx, "deny-private-network"))
+    throw new UsageError("Choose --allow-private-network or --deny-private-network.");
+  const clear = flag(ctx, "clear-filters");
+  return {
+    url: str(ctx, "url"),
+    name: str(ctx, "name"),
+    event_types: events?.split(",").map(value => value.trim()),
+    filter_min_priority: str(ctx, "min-priority") ?? (clear ? null : undefined),
+    filter_projects: ctx.values.project === undefined ? (clear ? null : undefined) : strings(ctx, "project"),
+    filter_user: str(ctx, "user") ?? (clear ? null : undefined),
+    filter_mode: str(ctx, "match") ?? (clear ? "all" : undefined),
+    extra_header: header === undefined
+      ? (flag(ctx, "clear-header") ? null : undefined)
+      : { name: header.slice(0, colon).trim(), value: header.slice(colon + 1).trim() },
+    allow_private_network: flag(ctx, "allow-private-network") ? true : flag(ctx, "deny-private-network") ? false : undefined,
+    enabled: flag(ctx, "disabled") ? false : undefined,
+  };
+}
+
+function webhookPath(ctx: Context, resource = "endpoints") {
+  need(ctx, 1, resource === "endpoints" ? "webhook endpoint ID" : "webhook delivery ID");
+  return webhookBase + "/" + resource + "/" + path(ctx.args[0]!);
+}
+
+function showWebhookSecret(ctx: Context, result: { secret: string; id?: string }) {
+  if (ctx.json) ctx.data(result);
+  else {
+    if (result.id) ctx.out(result.id);
+    ctx.out(result.secret);
+  }
+  ctx.note("Store the signing secret in your receiver's configuration.");
+}
+
+const webhookCommands: Command[] = [
+  {
+    name: "webhooks list", group: webhookGroup, summary: "List outgoing webhook endpoints and their health",
+    async run(ctx) {
+      const result = await (await ctx.client()).json<{ endpoints: WebhookEndpointSummary[] }>("GET", webhookBase + "/endpoints");
+      if (ctx.json) ctx.data(result);
+      else ctx.out(table(["ID", "Name", "Enabled", "Pending", "Failures", "Last success", "Last failure"],
+        result.endpoints.map(row => [row.id, row.name, row.enabled ? "yes" : "no", String(row.pending_count),
+          String(row.consecutive_failures), row.last_success_at ?? "–", row.last_failure_at ?? "–"]), ctx.width));
+    },
+  },
+  {
+    name: "webhooks get", group: webhookGroup, args: "<id>", summary: "Show an endpoint's settings",
+    async run(ctx) { ctx.data(await (await ctx.client()).json("GET", webhookPath(ctx))); },
+  },
+  {
+    name: "webhooks create", group: webhookGroup, summary: "Create an outgoing webhook and show its signing secret",
+    options: webhookOptions,
+    async run(ctx) {
+      const fields = webhookFields(ctx);
+      if (!fields.url) throw new UsageError("Pass a receiver URL with --url.");
+      const result = await (await ctx.client()).json<{ id: string; secret: string }>("POST", webhookBase + "/endpoints", { json: fields });
+      showWebhookSecret(ctx, result);
+    },
+  },
+  {
+    name: "webhooks update", group: webhookGroup, args: "<id>", summary: "Update outgoing webhook settings",
+    options: {
+      ...webhookOptions,
+      "clear-header": { type: "boolean", help: "Remove the extra HTTP header" },
+      "clear-filters": { type: "boolean", help: "Clear priority, project and user filters" },
+      "deny-private-network": { type: "boolean", help: "Require a public receiver" },
+    },
+    async run(ctx) { ctx.data(await (await ctx.client()).json("PATCH", webhookPath(ctx), { json: webhookFields(ctx) })); },
+  },
+  ...(["enable", "disable"] as const).map((operation): Command => ({
+    name: "webhooks " + operation, group: webhookGroup, args: "<id>", summary: operation === "enable" ? "Resume deliveries" : "Pause deliveries",
+    async run(ctx) { ctx.data(await (await ctx.client()).json("PATCH", webhookPath(ctx), { json: { enabled: operation === "enable" } })); },
+  })),
+  {
+    name: "webhooks delete", group: webhookGroup, args: "<id>", summary: "Delete an endpoint and cancel pending deliveries",
+    options: { yes: { type: "boolean", help: "Confirm endpoint deletion" } },
+    async run(ctx) {
+      const target = webhookPath(ctx);
+      if (!flag(ctx, "yes") && (!ctx.io.stdin.isTTY || !/^y(es)?$/i.test(await prompt(ctx.io, "Delete this webhook? [y/N] "))))
+        throw new UsageError("Pass --yes to confirm deletion.");
+      const result = await (await ctx.client()).json("DELETE", target);
+      if (ctx.json) ctx.data(result);
+      else ctx.out("Webhook deleted.");
+    },
+  },
+  {
+    name: "webhooks secret", group: webhookGroup, args: "<id>", summary: "Reveal the signing secret",
+    async run(ctx) {
+      const result = await (await ctx.client()).json<{ secret: string }>("GET", webhookPath(ctx) + "/secret");
+      if (ctx.json) ctx.data(result);
+      else ctx.out(result.secret);
+    },
+  },
+  {
+    name: "webhooks rotate-secret", group: webhookGroup, args: "<id>", summary: "Rotate the signing secret",
+    options: { overlap: { type: "string", help: "Keep the former secret active for this many hours (default 24h)" } },
+    async run(ctx) {
+      const overlap = str(ctx, "overlap");
+      if (overlap !== undefined && !/^\d+h?$/.test(overlap)) throw new UsageError("Enter the overlap in whole hours, for example 24h.");
+      const result = await (await ctx.client()).json<{ secret: string }>("POST", webhookPath(ctx) + "/rotate-secret", {
+        json: { overlap_hours: overlap === undefined ? undefined : Number(overlap.replace(/h$/, "")) },
+      });
+      showWebhookSecret(ctx, result);
+    },
+  },
+  {
+    name: "webhooks test", group: webhookGroup, args: "<id>", summary: "Send a signed test event",
+    options: { wait: { type: "boolean", help: "Wait up to 15 seconds for the first attempt" } },
+    async run(ctx) {
+      ctx.data(await (await ctx.client()).json("POST", webhookPath(ctx) + "/test", { query: { wait: flag(ctx, "wait") ? "true" : undefined } }));
+    },
+  },
+  {
+    name: "webhooks deliveries", group: webhookGroup, args: "<id>", summary: "List delivery outcomes",
+    options: {
+      status: { type: "string", help: "Filter by pending, succeeded, failed or cancelled" },
+      limit: { type: "string", help: "Maximum deliveries (default 20)" },
+      cursor: { type: "string", help: "Cursor for the next page" },
+    },
+    async run(ctx) {
+      const page = await (await ctx.client()).json<{ deliveries: WebhookDeliverySummary[]; next_cursor: string | null }>(
+        "GET", webhookPath(ctx) + "/deliveries",
+        { query: { status: str(ctx, "status"), limit: str(ctx, "limit") ?? 20, cursor: str(ctx, "cursor") } },
+      );
+      if (ctx.json) ctx.data(page);
+      else {
+        ctx.out(table(["ID", "Event", "Status", "Attempts", "HTTP"],
+          page.deliveries.map(row => [row.id, row.event_type, row.status, String(row.attempt_count), String(row.last_status_code ?? "–")]), ctx.width));
+        if (page.next_cursor) ctx.note("Use --cursor " + page.next_cursor + " for the next page.");
+      }
+    },
+  },
+  {
+    name: "webhooks delivery", group: webhookGroup, args: "<delivery_id>", summary: "Show one delivery and its attempts",
+    async run(ctx) { ctx.data(await (await ctx.client()).json("GET", webhookPath(ctx, "deliveries"))); },
+  },
+  {
+    name: "webhooks redeliver", group: webhookGroup, args: "<delivery_id>", summary: "Queue an existing event for delivery again",
+    async run(ctx) { ctx.data(await (await ctx.client()).json("POST", webhookPath(ctx, "deliveries") + "/redeliver")); },
+  },
+  {
+    name: "webhooks event-types", group: webhookGroup, summary: "List outgoing webhook event types",
+    async run(ctx) {
+      const result = await (await ctx.client()).json<{ spec_version: string; event_types: string[] }>("GET", webhookBase + "/event-types");
+      if (ctx.json) ctx.data(result);
+      else ctx.out(result.event_types.join("\n"));
+    },
+  },
+];
+
 const commands: Command[] = [
   {
     name: "auth login",
@@ -803,6 +990,7 @@ const commands: Command[] = [
         });
     },
   },
+  ...webhookCommands,
 ];
 
 const aliases: Record<string, string> = { whoami: "auth status", login: "auth login", logout: "auth logout" };
@@ -1103,7 +1291,10 @@ export async function run(argv: string[], io: IO): Promise<number> {
       // `status` only when a server actually answered; local failures carry just a code.
       const answered = error.status > 0 && error.code !== "not_signed_in";
       // 4 is for the token; the upgrade routes take none.
-      return fail(error.status === 401 && error.code !== "upgrade_unavailable" ? 4 : 1, message, {
+      const signedOut = error.status === 401 && error.code !== "upgrade_unavailable";
+      const invalidWebhookInput = command.group === webhookGroup && error.status === 422;
+      const exit = signedOut ? 4 : invalidWebhookInput ? 2 : 1;
+      return fail(exit, message, {
         ...(answered ? { status: error.status } : {}),
         code: error.code,
       });

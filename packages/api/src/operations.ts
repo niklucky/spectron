@@ -278,7 +278,7 @@ export function createOperations({
         projectId: p.id,
         title,
         projectFileIds: attachments,
-      });
+      }, "bot");
       return publicApi.issue(userId, created.id);
     },
 
@@ -293,7 +293,7 @@ export function createOperations({
         // Without a version the edit applies to whatever is current: only the
         // fields sent are written, so concurrent edits to other fields survive.
         expectedUpdatedAt,
-      });
+      }, "bot");
       return publicApi.issue(userId, target.id);
     },
 
@@ -336,7 +336,7 @@ export function createOperations({
         parentId: input.parentId ?? null,
         body,
         files: input.attachments.map((projectFileId) => ({ projectId: target.projectId, projectFileId })),
-      });
+      }, "bot");
       // Read back through the normal listing so the response matches GET.
       let created: CommentSummary | undefined;
       let next: { createdAt: string; id: string } | undefined = since;

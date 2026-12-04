@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { createDatabase, getDatabaseURL } from "@spectron/db";
 import {
   createAuth,
+  createWebhookEmitter,
+  createWebhookWorker,
+  webhookConfig,
   createAgentWorker, createDockerAgentRuntime, createGitAdapterFactory, createGitTransport,
   createExportService,
   createSentryService,
@@ -47,7 +50,8 @@ if (!RESEND_API_KEY || !EMAIL_FROM)
   console.warn(
     "Password reset, verification and login link emails are unavailable until RESEND_API_KEY and EMAIL_FROM are configured.",
   );
-const { db, pool } = createDatabase(getDatabaseURL());
+const connectionString = getDatabaseURL();
+const { db, pool } = createDatabase(connectionString);
 await pool.query("SELECT 1");
 const auth = createAuth(db, {
   appURL: APP_URL,
@@ -56,9 +60,12 @@ const auth = createAuth(db, {
   sendMagicLinkEmail: createMagicLinkEmailSender(RESEND_API_KEY, EMAIL_FROM),
   sendVerificationEmail: createVerificationEmailSender(RESEND_API_KEY, EMAIL_FROM),
 });
+const webhookOptions = webhookConfig(APP_URL);
+const webhookEmitter = webhookOptions && createWebhookEmitter(webhookOptions);
 const apiOptions = {
   db,
   appURL: APP_URL,
+  webhookOptions,
   integrationSecret: process.env.INTEGRATION_SECRET || BETTER_AUTH_SECRET,
   gitProviderDNS: process.env.GIT_PROVIDER_DNS === "cloudflare" ? "cloudflare" as const : "system" as const,
   gitlabAllowedPrivateOrigins: (process.env.GITLAB_ALLOWED_PRIVATE_ORIGINS || "").split(",").map(v => v.trim()).filter(Boolean),
@@ -92,16 +99,16 @@ const stopAgents = process.env.AGENT_RUNNER_ENABLED === 'true'
   : async () => {};
 
 const stopGitWorkflow = createGitWorkflow(db, apiOptions.integrationSecret, createGitAdapterFactory(createGitTransport(apiOptions.gitlabAllowedPrivateOrigins, { dns: apiOptions.gitProviderDNS }))).start();
-const stopScheduler = createJiraScheduler(
-  db,
-  createJiraService(
-    db,
-    createFileService(db, apiOptions.fileStorage),
-    apiOptions.integrationSecret,
-  ),
+const jira = createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret, webhookEmitter);
+const stopScheduler = createJiraScheduler(db, jira).start();
+const stopSentry = createSentryService(db, apiOptions.integrationSecret, undefined, webhookEmitter).start();
+const stopExports = createExportService(db,
+  jira,
+  createTrackerService(db, undefined, undefined, undefined, webhookEmitter),
 ).start();
-const stopSentry = createSentryService(db, apiOptions.integrationSecret).start();
-const stopExports = createExportService(db, createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret), createTrackerService(db)).start();
+const stopWebhooks = webhookOptions && process.env.SPECTRON_WEBHOOKS_WORKER_ENABLED !== "false"
+  ? createWebhookWorker(db, webhookOptions, { connectionString }).start()
+  : async () => {};
 // Serving the built SPA from this process is what keeps production to a
 // single container: the same server answers /api and hands back index.html
 // for every client-side route. STATIC_ROOT is unset in development, where
@@ -163,7 +170,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stopFlowEvents();
     server.close(() => {
-      void Promise.all([stopScheduler(), stopExports(), stopSentry(), stopAgents(), stopGitWorkflow()])
+      void Promise.all([stopScheduler(), stopExports(), stopSentry(), stopAgents(), stopGitWorkflow(), stopWebhooks()])
         .then(() => pool.end())
         .then(() => process.exit(0));
     });

@@ -1,3 +1,4 @@
+import type { WebhookEmitter } from "../webhooks/emitter";
 import { validateBranch } from "../git/provider";
 import { selectedFeedback } from "../git/workflow";
 import { createReviewService, reviewTargets } from "./reviews";
@@ -80,6 +81,7 @@ export function createAgentRunService(
   reviewOptions: {
     secret?: string | undefined;
     factory?: GitAdapterFactory | undefined;
+    webhooks?: WebhookEmitter | undefined;
   } = {},
 ) {
   async function controlled(
@@ -831,12 +833,12 @@ export function createAgentRunService(
         )
           throw new IssueInputError("No unapplied rewrite is available.");
         const original = row.context.issue as { updatedAt: string };
-        await createIssueService(tx as unknown as Database).update(userId, {
+        await createIssueService(tx as unknown as Database, reviewOptions.webhooks).update(userId, {
           projectId: row.projectId,
           id: row.issueId,
           expectedUpdatedAt: args.expectedUpdatedAt ?? original.updatedAt,
           ...row.result.rewrite,
-        });
+        }, "system");
         await tx
           .update(r)
           .set({ appliedAt: new Date() })
