@@ -2,3 +2,11 @@
 
 Use `externalKey` in `search_issues` to find Spectron issues by the key shown in a connected tracker.
 MCP issue responses now return the integration key as `externalKey`, replacing `jiraKey`.
+
+## Import from Yandex Tracker on a schedule
+
+Open **Project settings → Integrations → Yandex Tracker → Sync** to import every minute, every 5 or 15 minutes, hourly, or daily. Automatic imports run in the background, and **Activity** shows the latest result.
+
+## Keep original dates when importing from Yandex Tracker
+
+Issues, comments, and attachments keep their original creation dates in Spectron. Run **Import** again to correct the dates on items you already imported.

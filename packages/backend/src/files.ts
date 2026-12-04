@@ -1,12 +1,13 @@
 import { trackerImages } from "@spectron/shared";
 import { referencedAttachmentIds } from "./integrations/attachment-references";
+import { saveHistorySourceDate } from "./history-changes";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileTypeFromFile } from "file-type";
-import { and, asc, desc, eq, ilike, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
   createId,
@@ -111,12 +112,13 @@ type AttachInput = {
   sourceProjectId: string;
   projectFileId: string;
 };
+type ImportedFile = { externalId: string; createdAt?: Date | undefined };
 /** Attaches a project file to an issue inside the caller's transaction and records history. */
 const attachedFile = (
   row: typeof file.$inferSelect,
   association: typeof projectFile.$inferSelect,
 ) => ({ ...fileSummary(row), projectFileId: association.id, projectId: association.projectId });
-async function attachInTx(tx: Tx, userId: string, input: AttachInput) {
+async function attachInTx(tx: Tx, userId: string, input: AttachInput, imported?: ImportedFile) {
   await editableIssue(tx, input.projectId, input.issueId);
   const [source] = await tx
     .select({ file, association: projectFile })
@@ -130,6 +132,11 @@ async function attachInTx(tx: Tx, userId: string, input: AttachInput) {
       ),
     );
   if (!source) throw new ProjectAccessError("File not found.");
+  if (imported?.createdAt && source.file.createdAt.getTime() !== imported.createdAt.getTime()) {
+    await tx.update(file).set({ createdAt: imported.createdAt, updatedAt: sql`${file.updatedAt}` })
+      .where(eq(file.id, source.file.id));
+    source.file.createdAt = imported.createdAt;
+  }
   let [target] = await tx
     .select()
     .from(projectFile)
@@ -174,6 +181,20 @@ async function attachInTx(tx: Tx, userId: string, input: AttachInput) {
         eq(issueAttachment.projectFileId, target!.id),
       ),
     );
+  if (existing && imported) {
+    const createdAt = imported.createdAt ?? existing.createdAt;
+    if (existing.externalId !== imported.externalId || existing.createdAt.getTime() !== createdAt.getTime()) {
+      await tx.update(issueAttachment).set({ externalId: imported.externalId, createdAt, updatedAt: sql`${issueAttachment.updatedAt}` })
+        .where(eq(issueAttachment.id, existing.id));
+      if (imported.createdAt) {
+        const [creation] = await tx.select({ id: issueHistory.id }).from(issueHistory).where(and(
+          eq(issueHistory.issueId, input.issueId), eq(issueHistory.entityType, "attachment"),
+          eq(issueHistory.entityId, existing.id), eq(issueHistory.action, "created"),
+        )).limit(1);
+        if (creation) await saveHistorySourceDate(tx, creation.id, createdAt);
+      }
+    }
+  }
   if (existing && !existing.deletedAt) return { id: existing.id, file: attachedFile(source.file, target!) };
   const [last] = await tx
     .select({ position: issueAttachment.position })
@@ -188,6 +209,8 @@ async function attachInTx(tx: Tx, userId: string, input: AttachInput) {
       issueId: input.issueId,
       projectFileId: target!.id,
       position: (last?.position ?? -1) + 1,
+      externalId: imported?.externalId,
+      createdAt: imported?.createdAt,
     })
     .onConflictDoUpdate({
       target: [issueAttachment.issueId, issueAttachment.projectFileId],
@@ -200,6 +223,7 @@ async function attachInTx(tx: Tx, userId: string, input: AttachInput) {
     entityId: attachment!.id,
     actorUserId: userId,
     action: existing ? "restored" : "created",
+    createdAt: existing ? undefined : imported?.createdAt,
     changes: {
       attachment: {
         before: null,
@@ -237,7 +261,7 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
       originalName: string,
       body: ReadableStream<Uint8Array>,
       declaredSize?: number,
-      options?: { attachToIssueId?: string | undefined },
+      options?: { attachToIssueId?: string | undefined; imported?: ImportedFile },
     ) {
       const filename = Buffer.from(originalName, "utf8")
         .toString("utf8")
@@ -316,12 +340,12 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
           const p = await member(tx, userId, projectId, true);
           const [ready] = await tx
             .update(file)
-            .set({ status: "ready" })
+            .set({ status: "ready", externalId: options?.imported?.externalId, createdAt: options?.imported?.createdAt })
             .where(eq(file.id, id))
             .returning();
           const [association] = await tx
             .insert(projectFile)
-            .values({ projectId, fileId: id })
+            .values({ projectId, fileId: id, externalId: options?.imported?.externalId })
             .returning();
           await tx.insert(projectHistory).values({
             projectId,
@@ -340,7 +364,7 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
               issueId: attachTo,
               sourceProjectId: projectId,
               projectFileId: association!.id,
-            });
+            }, options?.imported);
           return {
             ...fileSummary(ready!),
             projectFileId: association!.id,
@@ -507,6 +531,7 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
         sourceProjectId: string;
         projectFileId: string;
       },
+      imported?: ImportedFile,
     ) {
       return db.transaction(async (tx) => {
         // Stable project lock order protects cross-project reuse from deadlocks and revoked access.
@@ -514,7 +539,7 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
           ...new Set([input.projectId, input.sourceProjectId]),
         ].sort())
           await member(tx, userId, projectId, projectId === input.projectId);
-        return attachInTx(tx, userId, input);
+        return attachInTx(tx, userId, input, imported);
       });
     },
     async unlink(

@@ -15,6 +15,7 @@ import {
   createExportService,
   createSentryService,
   createTrackerService,
+  startTrackerScheduler,
   createFileService,
   createJiraService,
   createJiraScheduler,
@@ -99,13 +100,13 @@ const stopAgents = process.env.AGENT_RUNNER_ENABLED === 'true'
   : async () => {};
 
 const stopGitWorkflow = createGitWorkflow(db, apiOptions.integrationSecret, createGitAdapterFactory(createGitTransport(apiOptions.gitlabAllowedPrivateOrigins, { dns: apiOptions.gitProviderDNS }))).start();
-const jira = createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret, webhookEmitter);
+const files = createFileService(db, apiOptions.fileStorage);
+const jira = createJiraService(db, files, apiOptions.integrationSecret, webhookEmitter);
+const tracker = createTrackerService(db, undefined, undefined, files, webhookEmitter);
 const stopScheduler = createJiraScheduler(db, jira).start();
+const stopTracker = startTrackerScheduler(tracker);
 const stopSentry = createSentryService(db, apiOptions.integrationSecret, undefined, webhookEmitter).start();
-const stopExports = createExportService(db,
-  jira,
-  createTrackerService(db, undefined, undefined, undefined, webhookEmitter),
-).start();
+const stopExports = createExportService(db, jira, tracker).start();
 const stopWebhooks = webhookOptions && process.env.SPECTRON_WEBHOOKS_WORKER_ENABLED !== "false"
   ? createWebhookWorker(db, webhookOptions, { connectionString }).start()
   : async () => {};
@@ -170,7 +171,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stopFlowEvents();
     server.close(() => {
-      void Promise.all([stopScheduler(), stopExports(), stopSentry(), stopAgents(), stopGitWorkflow(), stopWebhooks()])
+      void Promise.all([stopScheduler(), stopTracker(), stopExports(), stopSentry(), stopAgents(), stopGitWorkflow(), stopWebhooks()])
         .then(() => pool.end())
         .then(() => process.exit(0));
     });

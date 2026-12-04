@@ -147,6 +147,7 @@ export type TrackerConfigInput = {
   /** Left out to keep the saved token. */
   token?: string | undefined;
 };
+export type TrackerImportInterval = 1 | 5 | 15 | 60 | 1440;
 export type TrackerConnection = Omit<TrackerConfigInput, "token"> & {
   mappings: TrackerMappings;
   hasToken: boolean;
@@ -156,6 +157,10 @@ export type TrackerConnection = Omit<TrackerConfigInput, "token"> & {
   /** Records have synced, so the organization and queue can no longer change. */
   synced: boolean;
   linkedIssues: number;
+  scheduleMinutes: TrackerImportInterval | null;
+  nextImportAt: string | null;
+  lastScheduledAt: string | null;
+  lastScheduleResult: string | null;
 };
 type TrackerOption = { id: string; key?: string; name?: string; display?: string; type?: string };
 export type TrackerMetadata = {

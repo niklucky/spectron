@@ -48,6 +48,7 @@ export { JiraApiError } from "./integrations/jira-client";
 export { createJiraScheduler } from "./integrations/jira-scheduler";
 
 export { createTrackerService, type TrackerService } from "./integrations/tracker";
+export { startTrackerScheduler } from "./integrations/tracker-scheduler";
 export { YTApiError as TrackerRequestError } from "./integrations/yandex-client";
 export { createExportService, type ExportService } from "./integrations/export-sync";
 export { createSentryService, type SentryService } from "./integrations/sentry";
