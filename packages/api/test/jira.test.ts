@@ -943,8 +943,16 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
   await createJiraScheduler(db, wrapped).tick();
   await assert.rejects(jira.startImport("owner", p.id), /current Jira request/);
   assert.equal(prepared, 1);
+  const previousDescription = remote.fields.description;
+  remote.fields.description = textToAdf("The scheduled import mentions @member.");
   release();
   await active;
+  remote.fields.description = previousDescription;
+  const scheduledWebhook = (await db.select().from(s.webhookEvent).where(eq(s.webhookEvent.subjectId, row.id)))
+    .find(event => event.type === "mention.created" && JSON.parse(event.payload).data.excerpt.includes("scheduled import"));
+  assert.ok(scheduledWebhook, "scheduled Jira imports enqueue webhook events");
+  assert.deepEqual(JSON.parse(scheduledWebhook.payload).actor, { type: "system", id: null });
+  assert.equal(JSON.parse(scheduledWebhook.payload).data.mentioned.id, "member");
   let status = (await jira.get("owner", p.id))!;
   assert.equal(status.importRunId, null);
   assert.match(status.lastScheduleResult!, /1 imported, 0 failed/);

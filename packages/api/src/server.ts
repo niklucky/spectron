@@ -99,17 +99,11 @@ const stopAgents = process.env.AGENT_RUNNER_ENABLED === 'true'
   : async () => {};
 
 const stopGitWorkflow = createGitWorkflow(db, apiOptions.integrationSecret, createGitAdapterFactory(createGitTransport(apiOptions.gitlabAllowedPrivateOrigins, { dns: apiOptions.gitProviderDNS }))).start();
-const stopScheduler = createJiraScheduler(
-  db,
-  createJiraService(
-    db,
-    createFileService(db, apiOptions.fileStorage),
-    apiOptions.integrationSecret,
-  ),
-).start();
+const jira = createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret, webhookEmitter);
+const stopScheduler = createJiraScheduler(db, jira).start();
 const stopSentry = createSentryService(db, apiOptions.integrationSecret, undefined, webhookEmitter).start();
 const stopExports = createExportService(db,
-  createJiraService(db, createFileService(db, apiOptions.fileStorage), apiOptions.integrationSecret, webhookEmitter),
+  jira,
   createTrackerService(db, undefined, undefined, undefined, webhookEmitter),
 ).start();
 const stopWebhooks = webhookOptions && process.env.SPECTRON_WEBHOOKS_WORKER_ENABLED !== "false"

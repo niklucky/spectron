@@ -1,5 +1,5 @@
 {
-  "id": "a2809189-b1c7-47c8-b6d0-9a441d1271a5",
+  "id": "a9df075e-155a-4127-b0a7-3af970aa8bd6",
   "prevId": "66699ade-9183-46a0-830c-aeead3d9e80d",
   "version": "7",
   "dialect": "postgresql",
@@ -8883,6 +8883,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "requeued_at": {
+          "name": "requeued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "next_attempt_at": {
           "name": "next_attempt_at",

@@ -20,6 +20,7 @@ CREATE TABLE "webhook_deliveries" (
 	"attempt_count" integer DEFAULT 0 NOT NULL,
 	"retry_count" integer DEFAULT 0 NOT NULL,
 	"redeliver_requested" boolean DEFAULT false NOT NULL,
+	"requeued_at" timestamp with time zone,
 	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_status_code" integer,
 	"last_error" text,

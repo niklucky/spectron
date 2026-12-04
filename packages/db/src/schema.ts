@@ -1447,6 +1447,7 @@ export const webhookDelivery = pgTable("webhook_deliveries", {
   attemptCount: integer("attempt_count").default(0).notNull(),
   retryCount: integer("retry_count").default(0).notNull(),
   redeliverRequested: boolean("redeliver_requested").default(false).notNull(),
+  requeuedAt: timestamp("requeued_at", { withTimezone: true }),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
   lastStatusCode: integer("last_status_code"),
   lastError: text("last_error"),

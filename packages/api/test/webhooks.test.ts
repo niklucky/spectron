@@ -10,7 +10,7 @@ import addFormats from "ajv-formats";
 import { eq } from "drizzle-orm";
 import { createDatabase, migrateDatabase, schema, type Database } from "@spectron/db";
 import {
-  createApiTokenService, createAuth, createIssueService, createWebhookEmitter,
+  createApiTokenService, createAuth, createIssueService, createWebhookEmitter, createWebhookService,
   createWebhookWorker, verifySpectronSignature, type WebhookConfig,
 } from "@spectron/backend";
 import type { WebhookEnvelope } from "../../backend/src/webhooks/envelope";
@@ -22,7 +22,7 @@ const validate = addFormats(new Ajv2020()).compile(JSON.parse(readFileSync(schem
 const origin = "http://localhost:5173";
 const webhookBase = "/api/webhooks";
 type Endpoint = {
-  id: string; secret: string; enabled: boolean; disabled_reason: string; name: string;
+  id: string; url: string; secret: string; enabled: boolean; disabled_reason: string; name: string;
   consecutive_failures: number; extra_header: { name: string; value: string } | null;
 };
 type Delivery = {
@@ -360,6 +360,36 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     assert.ok(!f.received.some(value => value.body.subject.id === rolledBackId));
   });
 
+  await t.test("editing a destination does not block issue writes or overwrite concurrent transport changes", async () => {
+    const sub = await f.createEndpoint("/transport");
+    let startDns!: () => void;
+    let finishDns!: () => void;
+    const dnsStarted = new Promise<void>(resolve => { startDns = resolve; });
+    const dnsFinished = new Promise<void>(resolve => { finishDns = resolve; });
+    const service = createWebhookService(f.db, f.config, async (url) => {
+      startDns();
+      await dnsFinished;
+      return { url: new URL(url), hostname: "hooks.example.test", pinned: { address: "203.0.113.1", family: 4 } };
+    });
+    const edited = service.update(f.owner.id, sub.id, { url: "https://hooks.example.test/receive" });
+    const conflict = assert.rejects(edited, /destination changed/);
+    await dnsStarted;
+    try {
+      const issue = f.postIssue("Issue saved while destination DNS is pending");
+      const saved = await until(async () => {
+        const { rows } = await f.pool.query("SELECT id FROM issues WHERE title=$1", ["Issue saved while destination DNS is pending"]);
+        return rows[0]?.id;
+      }, "DNS lookup held an endpoint lock during an issue save");
+      assert.equal((await issue).id, saved);
+      await f.call("PATCH", f.endpointPath(sub.id), { allow_private_network: true });
+    } finally {
+      finishDns();
+      await conflict;
+    }
+    assert.equal((await f.endpoint(sub.id)).url, f.receiverURL + "/transport");
+    await f.call("DELETE", f.endpointPath(sub.id));
+  });
+
   await t.test("two 500s then success resend identical bytes with unique attempt IDs", async () => {
     let calls = 0;
     f.handlers.set("/retry", () => ({ status: ++calls < 3 ? 500 : 200 }));
@@ -477,6 +507,20 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     assert.deepEqual(replay.raw, original.raw);
     assert.equal(replay.body.id, original.body.id);
     assert.notEqual(replay.headers["spectron-delivery-id"], original.headers["spectron-delivery-id"]);
+  });
+
+  await t.test("re-enabling a paused endpoint preserves a fresh replay of an old delivery", async () => {
+    const sub = await f.createEndpoint("/replay-after-pause", { event_types: ["issue.created"] });
+    await f.postIssue("Issue to replay after the endpoint is paused");
+    const original = await until(() => f.got("/replay-after-pause")[0], "No original delivery");
+    const sent = await until(async () => (await f.cursorPage(sub.id)).deliveries.find(row => row.status === "succeeded"), "No successful delivery");
+    await f.call("PATCH", f.endpointPath(sub.id), { enabled: false });
+    await f.pool.query("UPDATE webhook_deliveries SET created_at=now()-interval '5 days' WHERE id=$1", [sent.id]);
+    await f.call("POST", f.deliveryPath(sent.id) + "/redeliver", undefined, 202);
+    await f.call("PATCH", f.endpointPath(sub.id), { enabled: true });
+    const replay = await until(() => f.got("/replay-after-pause")[1], "Re-enabling cancelled the replay");
+    assert.deepEqual(replay.raw, original.raw);
+    await f.call("DELETE", f.endpointPath(sub.id));
   });
 
   await t.test("rotation and extra header encryption, masked logs, and paginated deliveries", async () => {

@@ -31,7 +31,7 @@ export function webhookConfig(appURL: string, env = process.env): WebhookConfig 
 }
 
 export class WebhookError extends Error {
-  constructor(readonly status: 403 | 404 | 422 | 429, readonly field: string, message: string) {
+  constructor(readonly status: 403 | 404 | 409 | 422 | 429, readonly field: string, message: string) {
     super(message);
   }
 }

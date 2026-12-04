@@ -65,7 +65,7 @@ function presentAttempt(row: typeof attempt.$inferSelect) {
 }
 
 type Connection = WebhookTx | Database;
-export function createWebhookService(db: Database, config: WebhookConfig) {
+export function createWebhookService(db: Database, config: WebhookConfig, resolveTarget = resolveWebhookTarget) {
   async function ownedProjects(conn: Connection, userId: string) {
     const rows = await conn.select({ id: project.id, key: project.key }).from(projectMember)
       .innerJoin(project, eq(project.id, projectMember.projectId))
@@ -113,7 +113,7 @@ export function createWebhookService(db: Database, config: WebhookConfig) {
   async function normalized(
     conn: Connection, userId: string, id: string,
     owners: Awaited<ReturnType<typeof ownedProjects>>,
-    input: WebhookEndpointInput, existing?: WebhookEndpoint,
+    input: WebhookEndpointInput,
   ) {
     const result: Partial<typeof endpoint.$inferInsert> = {};
     if (input.name !== undefined) result.name = input.name;
@@ -155,27 +155,21 @@ export function createWebhookService(db: Database, config: WebhookConfig) {
         ? sealWebhookValue(config.encryptionKey, id + ":header", input.extra_header.value)
         : null;
     }
-    if (input.allow_private_network !== undefined) {
-      if (input.allow_private_network && !config.allowPrivate)
-        throw new WebhookError(422, "allow_private_network", "Private-network webhooks are disabled on this server.");
-      result.allowPrivateNetwork = input.allow_private_network;
-    }
-    // Pausing an existing destination must work even when its DNS is down.
-    const pausing = existing && input.enabled === false && input.url === undefined && input.allow_private_network === undefined;
-    if (!pausing) {
-      const url = input.url ?? existing?.url;
-      if (!url) throw new WebhookError(422, "url", "Enter an HTTPS endpoint URL.");
-      try {
-        const resolved = await resolveWebhookTarget(url, input.allow_private_network ?? existing?.allowPrivateNetwork ?? false, config);
-        result.url = resolved.url.toString();
-      } catch (error) {
-        const code = error instanceof WebhookNetworkError ? error.code : "";
-        const message = code === "ssrf_blocked" ? "The endpoint resolves to a blocked network." :
-          code === "dns" || code === "timeout" ? "The endpoint hostname could not be resolved." : "Enter an HTTPS endpoint URL without credentials or a fragment.";
-        throw new WebhookError(422, "url", message);
-      }
-    }
     return result;
+  }
+
+  async function checkedDestination(url: string, allowPrivateNetwork: boolean) {
+    if (allowPrivateNetwork && !config.allowPrivate)
+      throw new WebhookError(422, "allow_private_network", "Private-network webhooks are disabled on this server.");
+    try {
+      const { url: resolved } = await resolveTarget(url, allowPrivateNetwork, config);
+      return { url: resolved.toString(), allowPrivateNetwork };
+    } catch (error) {
+      const code = error instanceof WebhookNetworkError ? error.code : "";
+      const message = code === "ssrf_blocked" ? "The endpoint resolves to a blocked network." :
+        code === "dns" || code === "timeout" ? "The endpoint hostname could not be resolved." : "Enter an HTTPS endpoint URL without credentials or a fragment.";
+      throw new WebhookError(422, "url", message);
+    }
   }
 
   return {
@@ -195,9 +189,10 @@ export function createWebhookService(db: Database, config: WebhookConfig) {
       const owners = await ownedProjects(db, userId);
       const id = webhookId("whe");
       const values = await normalized(db, userId, id, owners, input);
+      const destination = await checkedDestination(input.url, input.allow_private_network ?? false);
       const secret = generateWebhookSecret();
       const [row] = await db.insert(endpoint).values({
-        ...values, id, url: values.url!, name: values.name ?? new URL(values.url!).hostname,
+        ...values, ...destination, id, name: values.name ?? new URL(destination.url).hostname,
         createdBy: userId, eventTypes: values.eventTypes ?? ["*"],
         secretCurrent: sealWebhookValue(config.encryptionKey, id + ":secret", secret),
         disabledReason: input.enabled === false ? "manual" : null,
@@ -205,16 +200,31 @@ export function createWebhookService(db: Database, config: WebhookConfig) {
       return { ...presentEndpoint(row!, 0), secret };
     },
     async update(userId: string, id: string, input: WebhookEndpointInput) {
+      let destination: Awaited<ReturnType<typeof checkedDestination>> | undefined;
+      let previous: WebhookEndpoint | undefined;
+      if (input.url !== undefined || input.allow_private_network !== undefined) {
+        await ownedProjects(db, userId);
+        previous = await endpointFor(db, userId, id);
+        destination = await checkedDestination(input.url ?? previous.url, input.allow_private_network ?? previous.allowPrivateNetwork);
+      }
       return db.transaction(async tx => {
         const owners = await ownedProjects(tx, userId);
         const row = await endpointFor(tx, userId, id, true);
-        const values = await normalized(tx, userId, id, owners, input, row);
+        // A concurrent edit can change the part of the destination the caller
+        // left out. Apply only the URL and network policy validated together.
+        if (previous && ((input.url === undefined && row.url !== previous.url) ||
+          (input.allow_private_network === undefined && row.allowPrivateNetwork !== previous.allowPrivateNetwork)))
+          throw new WebhookError(409, "url", "The endpoint destination changed. Reload it and retry.");
+        const values = { ...await normalized(tx, userId, id, owners, input), ...destination };
         if (input.enabled === true) {
           values.consecutiveFailures = 0;
           values.firstFailureAt = null;
           values.disabledReason = null;
           await tx.update(delivery).set({ status: "cancelled", lastError: "expired", redeliverRequested: false })
-            .where(and(eq(delivery.endpointId, id), eq(delivery.status, "pending"), lt(delivery.createdAt, new Date(Date.now() - 3 * day))));
+            .where(and(
+              eq(delivery.endpointId, id), eq(delivery.status, "pending"),
+              sql`coalesce(${delivery.requeuedAt}, ${delivery.createdAt}) < ${new Date(Date.now() - 3 * day)}`,
+            ));
           await notifyWebhookWorker(tx);
         } else if (input.enabled === false) values.disabledReason = "manual";
         const [updated] = Object.keys(values).length
@@ -332,8 +342,8 @@ export function createWebhookService(db: Database, config: WebhookConfig) {
         const now = new Date();
         const [updated] = await tx.update(delivery).set(
           row.lockedUntil && row.lockedUntil > now
-            ? { redeliverRequested: true, status: "pending", retryCount: 0 }
-            : { status: "pending", retryCount: 0, redeliverRequested: false, nextAttemptAt: now },
+            ? { redeliverRequested: true, status: "pending", retryCount: 0, requeuedAt: now }
+            : { status: "pending", retryCount: 0, redeliverRequested: false, requeuedAt: now, nextAttemptAt: now },
         ).where(eq(delivery.id, id)).returning();
         await notifyWebhookWorker(tx);
         return presentDelivery(updated!, source);
