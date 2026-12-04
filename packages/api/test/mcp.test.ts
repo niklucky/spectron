@@ -389,6 +389,7 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
   )!;
   assert.equal(searchTool.annotations.readOnlyHint, true);
   assert.ok(searchTool.inputSchema.properties.dueBefore);
+  assert.ok(searchTool.inputSchema.properties.externalKey);
 
   const whoami = await ok(access, "whoami");
   assert.equal(whoami.userId, owner.id);
@@ -419,6 +420,15 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
     sort: "due",
   });
   assert.deepEqual(found.issues.map((i: { key: string }) => i.key), ["SP-1"]);
+  await pool.query("UPDATE issues SET external_key = $1 WHERE id = $2", ["TRACK_1-308", created.id]);
+  const external = await ok(access, "search_issues", { externalKey: " track_1-308 " });
+  assert.deepEqual(external.issues.map((i: { key: string }) => i.key), ["SP-1"]);
+  assert.equal(external.issues[0].externalKey, "TRACK_1-308");
+  assert.equal(Object.hasOwn(external.issues[0], "jiraKey"), false);
+  assert.equal((await ok(access, "get_issue", { issue: "SP-1" })).externalKey, "TRACK_1-308");
+  for (const externalKey of ["TRACK_1", "TRACK%308", "TRACK_1-321"]) {
+    assert.deepEqual((await ok(access, "search_issues", { externalKey })).issues, []);
+  }
   const notFound = await tool(access, "get_issue", { issue: "SP-404" });
   assert.match((notFound as { error: string }).error, /^not_found:/);
   const invalidArgs = await mcp(access, "tools/call", { name: "get_issue", arguments: { issue: 42 } });

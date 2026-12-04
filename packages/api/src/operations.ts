@@ -92,6 +92,7 @@ export type IssueSearchParams = {
   statusCategories?: string[] | undefined;
   assignee?: string | undefined;
   q?: string | undefined;
+  externalKey?: string | undefined;
   createdAfter?: Date | undefined;
   createdBefore?: Date | undefined;
   updatedAfter?: Date | undefined;
@@ -202,6 +203,7 @@ export function createOperations({
         categories: params.statusCategories as IssueTrigger[] | undefined,
         assignee: params.assignee,
         q: params.q,
+        externalKey: params.externalKey,
         createdAfter: params.createdAfter,
         createdBefore: params.createdBefore,
         updatedAfter: params.updatedAfter,
