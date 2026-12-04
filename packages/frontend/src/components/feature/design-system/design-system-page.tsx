@@ -27,6 +27,7 @@ import { ReleaseNotesDialog, VersionSlot } from "../releases";
 import { TrackerSettingsDemo } from "./tracker-settings-demo";
 import { JiraSettingsDemo } from "./jira-settings-demo";
 import { IssueColumnDemo, IssueFormDemo, IssueWindowDemo } from "./issue-window-demo";
+import { IssueCardsDemo } from "./issue-cards-demo";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
 import type { ReleaseNote } from "@spectron/shared";
@@ -162,6 +163,7 @@ const nav: { id: string; label: string }[] = [
   { id: "icons", label: "Icons" },
   { id: "page", label: "Page anatomy" },
   { id: "list", label: "Issue list" },
+  { id: "cards", label: "Issue cards" },
   { id: "messages", label: "Messages" },
   { id: "results", label: "Agent results" },
   { id: "pull", label: "Pull requests" },
@@ -397,6 +399,10 @@ export function DesignSystemPage({
             <IssueRow assignee={null} project={project} statusTrigger="review" issueKey="SPC-139" time="09:47" title="Jira sync: comments published twice after reconnect" preview={<><Avatar name={people.marina.name} size="sm" /><span className="truncate"><b>Marina:</b> Merged. Closing once the nightly passes.</span></>} />
             <IssueRow assignee={people.ilya} project={project} statusTrigger="finished" issueKey="SPC-133" time="Tue" title="Stop button leaves container running after cancel" preview={<><Avatar name={agents.dev.name} kind="agent" size="sm" /><span className="truncate"><b>Dev senior:</b> Fixed and merged in #209.</span></>} />
           </div>
+        </Section>
+
+        <Section id="cards" title="Issue cards" lead="A board card and a Flow row show the issue's type before the key and its priority as bars: on the card among the properties, on the row before the time. Both are bare icons; a click opens the list to change them. An empty one shows only on hover.">
+          <IssueCardsDemo />
         </Section>
 
         <div data-view={view} className="contents">

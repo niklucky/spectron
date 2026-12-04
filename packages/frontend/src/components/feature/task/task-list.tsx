@@ -7,7 +7,7 @@ import { IconButton } from "../../ui/button";
 import { ListGroup } from "../../ui/list";
 import { cn } from "../../ui/cn";
 import { Spinner } from "../../ui/status";
-import { TaskItem, taskActivityTime } from "./task-item";
+import { TaskItem, taskActivityTime, type IssueMarkFields } from "./task-item";
 import type { Project, TaskListItem } from "./types";
 import { CustomSnoozeDialog, type SnoozeActions } from "./snooze";
 import {
@@ -41,6 +41,8 @@ type TaskListProps = {
   onSelectTask: (id: string, project: string) => void;
   onNewTask: () => void;
   snoozeActions?: SnoozeActions | undefined;
+  /** Saves a type or priority picked on a row; rejects when it could not be saved. */
+  onUpdateIssue?: ((item: TaskListItem, fields: IssueMarkFields) => Promise<void>) | undefined;
   now?: number | undefined;
 };
 
@@ -175,6 +177,7 @@ export function TaskList({
   onSelectTask,
   onNewTask,
   snoozeActions,
+  onUpdateIssue,
   now = Date.now(),
 }: TaskListProps) {
   const current = projects.find((p) => p.id === project);
@@ -206,6 +209,8 @@ export function TaskList({
       now={rowClock}
       snoozeActions={isFlow ? snoozeActions : undefined}
       onCustomSnooze={() => setCustomSnooze(item)}
+      settings={settings[item.project]}
+      onUpdate={onUpdateIssue && ((fields) => onUpdateIssue(item, fields))}
     />
   );
   // Start over from the first page whenever the list is narrowed or swapped.

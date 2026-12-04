@@ -1,11 +1,12 @@
 import { formatDateTime } from "../../../lib/date-format";
-import { issueAttention, issueSnoozed, messagePlainText } from "@spectron/shared";
+import { issueAttention, issueSnoozed, messagePlainText, type IssueSettings } from "@spectron/shared";
 import { SnoozeMenu, snoozeShortLabel, snoozeUntilLabel, type SnoozeActions } from "./snooze";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
 import { ProjectMark } from "../project";
 import { Avatar } from "../../ui/avatar";
 import { IssueRow } from "../../ui/list";
+import { IssueOptionButton } from "./issue-option-button";
 import type { Project, TaskListItem } from "./types";
 
 export function formatIssueDate(value: string, now = new Date()): string {
@@ -19,6 +20,36 @@ export function formatIssueDate(value: string, now = new Date()): string {
   if (days > 1 && days < 7)
     return date.toLocaleDateString("en-US", { weekday: "short" });
   return `${String(date.getDate()).padStart(2, "0")}.${String(date.getMonth() + 1).padStart(2, "0")}.${date.getFullYear()}`;
+}
+
+/** Classes of an empty type or priority: shown only while the row is hovered or focused. */
+export const unsetIssueMark =
+  "opacity-0 group-hover/issue:opacity-100 group-focus-within/issue:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100";
+
+export type IssueMarkFields = { issueTypeId?: string | null; priorityId?: string | null };
+
+/**
+ * A row's type (before the key) or priority (before the time) as an icon
+ * that changes on click when `onUpdate` is given.
+ */
+export function IssueMark({ kind, item, settings, onUpdate }: {
+  kind: "type" | "priority";
+  item: Pick<TaskListItem, "issueTypeId" | "priorityId" | "deletedAt">;
+  settings: IssueSettings | undefined;
+  onUpdate?: ((fields: IssueMarkFields) => Promise<void>) | undefined;
+}) {
+  if (!settings) return null;
+  const editable = !!onUpdate && !item.deletedAt;
+  const value = kind === "type" ? item.issueTypeId : item.priorityId;
+  return (
+    <IssueOptionButton
+      kind={kind}
+      settings={settings}
+      value={value}
+      onChange={editable ? (id) => onUpdate(kind === "type" ? { issueTypeId: id } : { priorityId: id }) : undefined}
+      emptyClassName={unsetIssueMark}
+    />
+  );
 }
 
 /** Latest activity timestamp shown on the row. */
@@ -38,6 +69,8 @@ export function TaskItem({
   now = Date.now(),
   snoozeActions,
   onCustomSnooze,
+  settings,
+  onUpdate,
 }: {
   item: TaskListItem;
   project: Project;
@@ -48,6 +81,10 @@ export function TaskItem({
   /** Shows the hover snooze control (Flow only). */
   snoozeActions?: SnoozeActions | undefined;
   onCustomSnooze?: (() => void) | undefined;
+  /** The issue's project settings: draws its type and priority. */
+  settings?: IssueSettings | undefined;
+  /** Saves a type or priority picked on the row; rejects when it could not be saved. */
+  onUpdate?: ((fields: IssueMarkFields) => Promise<void>) | undefined;
 }) {
   // Snoozes only shape Flow; project lists keep activity times.
   const snooze = isFlow && item.snooze && issueSnoozed(item, now) ? item.snooze : null;
@@ -109,6 +146,8 @@ export function TaskItem({
       time={formatIssueDate(updatedAt)}
       timeTitle={formatDateTime(updatedAt)}
       actions={menu}
+      marks={<IssueMark kind="type" item={item} settings={settings} onUpdate={onUpdate} />}
+      meta={<IssueMark kind="priority" item={item} settings={settings} onUpdate={onUpdate} />}
       title={item.title}
       preview={preview}
       attention={isFlow && item.readState ? issueAttention(item.readState) : undefined}

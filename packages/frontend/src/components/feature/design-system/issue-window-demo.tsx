@@ -11,7 +11,7 @@ import { NewIssue } from "../task/new-issue";
 import type { Project } from "../task/types";
 
 const option = (id: string, name: string, extra: object = {}) => ({ id, projectId: "demo", name, position: 0, color: null, deletedAt: null, ...extra });
-const settings = {
+export const demoSettings = {
   states: [
     option("s1", "Backlog", { trigger: "opened", isDefault: true }),
     option("s2", "In progress", { trigger: "in_progress", isDefault: false }),
@@ -109,7 +109,7 @@ export function IssueWindowDemo() {
         project="demo"
         projects={projects}
         isFlow={false}
-        settings={{ demo: settings }}
+        settings={{ demo: demoSettings }}
         issues={issues}
         fileActions={fileActions}
         loadMembers={loadMembers}
@@ -129,7 +129,7 @@ export function IssueWindowDemo() {
       <IssuePanel
         key={opened.id}
         issue={opened}
-        settings={settings}
+        settings={demoSettings}
         issues={issues}
         actions={actions}
         onBack={close}
@@ -148,7 +148,7 @@ export function IssueWindowDemo() {
         </div>
         <PeekFrame peek={peek} peekKey={open ?? undefined} label={opened ? opened.key : "New issue"} onClose={close}>
           <div className="mr-[var(--peek-beside)] flex min-w-0 flex-1 gap-3 overflow-auto p-3">
-            {settings.states.map((state) => (
+            {demoSettings.states.map((state) => (
               <div key={state.id} className="flex w-56 shrink-0 flex-col gap-2">
                 <div className="flex items-center gap-1.5 px-1 text-sm font-medium text-ink-2">
                   <StatusDot trigger={state.trigger} color={state.color} size={7} />
@@ -178,7 +178,7 @@ export function IssueColumnDemo() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex h-[560px] overflow-hidden rounded-xl bg-surface hairline [&>*]:min-w-0 [&>*]:flex-1">
-        <IssuePanel issue={issues[0]!} settings={settings} issues={issues} actions={actions} onBack={() => {}} onCopy={() => {}} onSelect={() => {}} />
+        <IssuePanel issue={issues[0]!} settings={demoSettings} issues={issues} actions={actions} onBack={() => {}} onCopy={() => {}} onSelect={() => {}} />
       </div>
       <p role="status" className="min-h-4 text-xs break-all text-ink-3">{note || "The conversation column, as in Flow. Edit opens the form in the issue window over it."}</p>
     </div>
@@ -194,7 +194,7 @@ export function IssueFormDemo({ wide }: { wide: boolean }) {
         autoFocus={false}
         issue={issue}
         projectId="demo"
-        settings={settings}
+        settings={demoSettings}
         issues={firstIssues}
         members={members}
         heading={

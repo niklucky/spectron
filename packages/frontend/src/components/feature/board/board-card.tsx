@@ -1,9 +1,9 @@
-import { useId, useState, type DragEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
-import { OptionMark } from "../../ui/option";
+import { IssueOptionButton } from "../task/issue-option-button";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -20,8 +20,9 @@ function dueLabel(value: string, now: Date): string {
 
 /**
  * One issue on the board. The first image attachment becomes the cover; the
- * rest is the key, the title and one quiet line of properties. Only tags are
- * boxed: type and priority repeat on most cards and stay plain text.
+ * rest is the key, the title and one quiet line of properties. Type and
+ * priority are bare icons (type before the key, priority first in the
+ * properties) that change on click; only tags are boxed.
  */
 export function BoardCard({
   item,
@@ -33,6 +34,7 @@ export function BoardCard({
   onOpen,
   onDragStart,
   onDragEnd,
+  onUpdate,
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
@@ -44,11 +46,15 @@ export function BoardCard({
   onOpen: () => void;
   onDragStart?: ((event: DragEvent<HTMLDivElement>) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
+  /** Saves a new type or priority; rejects when it could not be saved. Without it both are read-only. */
+  onUpdate?: ((fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
 }) {
   // Remembers which image failed, so a replacement cover still gets its chance.
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const cover = item.cover && item.cover.projectFileId !== failedCover ? item.cover : null;
   const detailsId = useId();
+  // Whether the pointer went down on a type or priority picker, so it does not drag the card.
+  const fromControl = useRef(false);
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
   const type = settings?.issueTypes?.find((t) => t.id === item.issueTypeId);
   const tags = (item.tagIds ?? [])
@@ -58,7 +64,20 @@ export function BoardCard({
   const overdue = !closed && !!item.finishAt && Date.parse(item.finishAt) < now.getTime();
   const attention = item.readState ? issueAttention(item.readState) : "read";
   const files = item.attachmentCount ?? 0;
-  const hasMeta = !!priority || !!type || tags.length > 0 || files > 0 || !!item.finishAt;
+  const editable = !!onUpdate && !!settings && !item.deletedAt;
+  const hasMeta = !!priority || tags.length > 0 || files > 0 || !!item.finishAt;
+  // Without a properties row an empty priority waits on the key line instead, so the card does not grow.
+  const priorityOnKeyLine = editable && !hasMeta;
+  const card = useRef<HTMLDivElement>(null);
+  // Whether focus was last on the priority: setting or clearing it moves the picker between rows.
+  const priorityFocused = useRef(false);
+  useLayoutEffect(() => {
+    // The moved picker is a new element; focus left with the old one, so bring it to the new one.
+    if (priorityFocused.current && (!document.activeElement || document.activeElement === document.body))
+      card.current?.querySelector<HTMLElement>("[data-priority-control] button")?.focus();
+  }, [priorityOnKeyLine]);
+  // An empty value shows only while the card is hovered or focused.
+  const unsetHidden = "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100";
   // The label names the card; this carries the rest of what it shows.
   const details = [
     item.deletedAt && "Deleted",
@@ -71,26 +90,41 @@ export function BoardCard({
     files > 0 && `${files} ${files === 1 ? "attachment" : "attachments"}`,
   ].filter(Boolean).join(". ");
   return (
+    // The title is the card's button; a click anywhere else lands here. The
+    // type and priority are buttons of their own, so the card cannot be one.
     <div
-      role="button"
-      tabIndex={0}
+      ref={card}
       data-board-card
       draggable={draggable}
-      aria-current={selected || undefined}
-      aria-label={`${item.key} ${item.title}`}
-      aria-describedby={detailsId}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
+      onFocusCapture={(event) => {
+        priorityFocused.current = event.target instanceof Element && !!event.target.closest("[data-priority-control]");
       }}
-      onDragStart={onDragStart}
+      onBlurCapture={(event) => {
+        // Focus left on purpose when the element is still there a moment later; a picker
+        // being replaced is gone by then (browsers report its removal as a blur too).
+        const left = event.target;
+        queueMicrotask(() => {
+          const now = document.activeElement;
+          if (left.isConnected) priorityFocused.current = !!now && !!card.current?.contains(now) && !!now.closest("[data-priority-control]");
+        });
+      }}
+      onClick={onOpen}
+      onPointerDownCapture={(event) => {
+        fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");
+        // Set before the gesture starts: a draggable card would also stop text selection in the picker's search box.
+        event.currentTarget.draggable = draggable && !fromControl.current;
+      }}
+      onDragStart={(event) => {
+        // A drag that starts on a picker, its list included, never moves the card.
+        if (fromControl.current) {
+          event.preventDefault();
+          return;
+        }
+        onDragStart?.(event);
+      }}
       onDragEnd={onDragEnd}
       className={cn(
-        "group/card flex cursor-pointer flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
+        "group/card flex cursor-pointer has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-accent flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
         "border shadow-[0_1px_1px_rgb(var(--sp-shadow-rgb)/0.04)]",
         selected ? "border-accent" : "border-line-soft hover:border-line-2",
         dragging && "opacity-40",
@@ -111,6 +145,13 @@ export function BoardCard({
       <span id={detailsId} className="sr-only">{details}</span>
       <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
         <div className="flex h-5 items-center gap-1.5">
+          <IssueOptionButton
+            kind="type"
+            settings={settings}
+            value={item.issueTypeId}
+            onChange={editable ? (issueTypeId) => onUpdate({ issueTypeId }) : undefined}
+            emptyClassName={unsetHidden}
+          />
           <span className="mono min-w-0 truncate text-xs text-ink-3">
             {item.key}
             {item.deletedAt ? " · deleted" : ""}
@@ -123,30 +164,47 @@ export function BoardCard({
               <span className="sr-only">{attention === "mention" ? "Unread mention" : "Unread activity"}</span>
             </span>
           )}
+          {priorityOnKeyLine && (
+            <span data-priority-control className="flex">
+              <IssueOptionButton
+                kind="priority"
+                settings={settings}
+                value={item.priorityId}
+                onChange={(priorityId) => onUpdate({ priorityId })}
+                emptyClassName={unsetHidden}
+              />
+            </span>
+          )}
           {item.assignee && (
             <Avatar name={item.assignee.name} image={item.assignee.image} size="sm" title={`Assignee: ${item.assignee.name}`} className="ml-auto" />
           )}
         </div>
-        <p className={cn("line-clamp-3 text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere]", attention === "read" ? "font-medium" : "font-semibold")}>
-          {item.title}
-        </p>
+        <button
+          type="button"
+          data-card-open
+          aria-current={selected || undefined}
+          aria-label={`${item.key} ${item.title}`}
+          aria-describedby={detailsId}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+          className={cn("block w-full cursor-pointer text-left text-sm leading-[1.35] tracking-[-0.006em] text-ink [overflow-wrap:anywhere] focus-visible:outline-none", attention === "read" ? "font-medium" : "font-semibold")}
+        >
+          {/* Clamped inside: line clamping on a button itself fails in Safari and Firefox. */}
+          <span className="line-clamp-3">{item.title}</span>
+        </button>
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
-            {(type || priority) && (
-              <span className="flex h-5 min-w-0 items-center gap-1 text-xs text-ink-3">
-                {type && (
-                  <span className="inline-flex min-w-0 items-center gap-1" title={`Type: ${type.name}`}>
-                    <OptionMark kind="type" option={type} size={12} />
-                    <span className="truncate">{type.name}</span>
-                  </span>
-                )}
-                {type && priority && <span aria-hidden="true">·</span>}
-                {priority && (
-                  <span className="inline-flex min-w-0 items-center gap-1" title={`Priority: ${priority.name}`}>
-                    <OptionMark kind="priority" option={priority} size={12} />
-                    <span className="truncate">{priority.name}</span>
-                  </span>
-                )}
+            {(editable || priority) && !priorityOnKeyLine && (
+              <span data-priority-control className="mr-0.5 flex h-5 items-center">
+                <IssueOptionButton
+                  kind="priority"
+                  settings={settings}
+                  value={item.priorityId}
+                  onChange={editable ? (priorityId) => onUpdate({ priorityId }) : undefined}
+                  emptyClassName={unsetHidden}
+                />
               </span>
             )}
             {tags.slice(0, 2).map((tag) => (

@@ -1,6 +1,7 @@
 import { equalJson, firstMessageFields } from "@spectron/shared";
 import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import { historyMoves, type HistoryMoves } from "../lib/history-moves";
+import { createIssueSaveQueue } from "../lib/issue-save-queue";
 import { createIssueClassificationFilter } from "../lib/issue-classification-filter";
 import {
   defaultGanttFilters,
@@ -401,18 +402,18 @@ export function useWorkspace(projects: Project[], userId: string) {
       ];
     });
   }, []);
+  // Saves run in order per issue; see createIssueSaveQueue.
+  const [saveInOrder] = useState(createIssueSaveQueue);
   const saveIssue = useCallback(
     async (row: IssueSummary, fields: Partial<IssueFields>) => {
-      const updated = await trpc.issues.update.mutate({
-        ...fields,
-        id: row.id,
-        projectId: row.projectId,
-        expectedUpdatedAt: row.updatedAt,
+      await saveInOrder(row, async (expectedUpdatedAt) => {
+        const updated = await trpc.issues.update.mutate({ ...fields, id: row.id, projectId: row.projectId, expectedUpdatedAt });
+        apply(updated);
+        return updated;
       });
-      apply(updated);
       await refresh();
     },
-    [apply, refresh],
+    [apply, refresh, saveInOrder],
   );
   const setDeleted = useCallback(
     async (row: IssueSummary, deleted: boolean) => {

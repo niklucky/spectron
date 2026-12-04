@@ -32,6 +32,7 @@ export function OptionPicker({
   disabled = false,
   width = 248,
   className = "",
+  title,
   children,
 }: {
   /** Names the control, e.g. "Assignee". */
@@ -49,6 +50,8 @@ export function OptionPicker({
   width?: number | undefined;
   /** Classes of the trigger button. */
   className?: string | undefined;
+  /** Tooltip of the trigger, for one that shows only an icon. */
+  title?: string | undefined;
   /** The trigger's content; defaults to the chosen option's mark and name. */
   children?: ReactNode;
 }) {
@@ -61,6 +64,7 @@ export function OptionPicker({
       width={width}
       className="p-0"
       triggerClassName={className}
+      triggerTitle={title}
       trigger={
         children ?? (
           <>

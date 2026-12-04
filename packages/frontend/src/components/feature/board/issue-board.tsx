@@ -41,6 +41,8 @@ export type IssueBoardProps = {
   onOpen: (id: string) => void;
   /** Rejects when the state could not be saved; the card then returns to its column. */
   onMove: (item: TaskListItem, stateId: string) => Promise<void>;
+  /** Saves a type or priority picked on a card; rejects when it could not be saved. */
+  onUpdate?: ((item: TaskListItem, fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
   onNewIssue: (stateId: string) => void;
   onError?: ((message: string) => void) | undefined;
   /** The open issue, shown over the right side of the board. */
@@ -68,6 +70,7 @@ export function IssueBoard({
   onClearFilters,
   onOpen,
   onMove,
+  onUpdate,
   onNewIssue,
   onError,
   peek,
@@ -186,6 +189,14 @@ export function IssueBoard({
                   pending={moves}
                   onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
                   onOpen={onOpen}
+                  onUpdate={
+                    onUpdate &&
+                    ((item, fields) =>
+                      onUpdate(item, fields).catch((cause: unknown) => {
+                        onError?.(cause instanceof Error ? cause.message : "Could not update the issue.");
+                        throw cause;
+                      }))
+                  }
                   onNewIssue={() => onNewIssue(state.id)}
                   onDragStart={(item, event) => {
                     event.dataTransfer.setData(dragType, item.id);
@@ -251,6 +262,7 @@ function BoardColumn({
   pending,
   onShowMore,
   onOpen,
+  onUpdate,
   onNewIssue,
   onDragStart,
   onDragEnd,
@@ -270,6 +282,7 @@ function BoardColumn({
   pending: Record<string, string>;
   onShowMore: (count: number) => void;
   onOpen: (id: string) => void;
+  onUpdate?: IssueBoardProps["onUpdate"];
   onNewIssue: () => void;
   onDragStart: (item: TaskListItem, event: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
@@ -322,6 +335,7 @@ function BoardColumn({
             // A card waits for its last move to be saved before it can move again.
             draggable={!item.deletedAt && !(item.id in pending)}
             onOpen={() => onOpen(item.id)}
+            onUpdate={onUpdate && ((fields) => onUpdate(item, fields))}
             onDragStart={(event) => onDragStart(item, event)}
             onDragEnd={onDragEnd}
           />
