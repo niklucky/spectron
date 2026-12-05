@@ -293,8 +293,7 @@ export function YandexSettings({
   // is left out: values the project no longer has, and links to people who left
   // it. Entries for values Tracker no longer lists stay and show as rows of
   // their own, since an issue can still sit in a status that left the workflow.
-  // `stale` counts those entries: the server refuses to sync until a mapping
-  // without them is saved, so the page says so and offers Save by itself.
+  // `stale` counts the entries to clear so the page can offer Save immediately.
   const { base, stale } = useMemo(() => {
     const saved = connection?.mappings ?? emptyMappings();
     let stale = 0;
@@ -692,8 +691,7 @@ export function YandexSettings({
             {stale > 0 && (
               <p role="status" className="flex items-start gap-2 text-sm text-warn">
                 <Icon name="warning" size={14} className="mt-0.5 shrink-0" />
-                {plural(stale, "saved row points", "saved rows point")} to a state, priority, field or member this project no longer has, and {stale === 1 ? "is" : "are"} cleared
-                here. Save to keep it that way: sync fails until you do.
+                {plural(stale, "saved row points", "saved rows point")} to an option or member this project no longer has. Save to remove the {stale === 1 ? "mapping" : "mappings"}.
               </p>
             )}
             {metadata && unmappedStatuses > 0 && (

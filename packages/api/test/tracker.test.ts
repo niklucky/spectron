@@ -1026,6 +1026,15 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     } });
     await tracker.run("owner", p.id, "import");
     assert.equal((await getUnmapped()).issueTypeId, bug.id);
+
+    await issues.deleteOption("owner", { projectId: p.id, kind: "type", id: bug.id });
+    remoteIssues.push({ ...unmapped, id: "removed-type", key: "TEAM-22", summary: "Issue with a removed type mapping" });
+    const afterDeletion = await tracker.run("owner", p.id, "import");
+    assert.equal(afterDeletion.errors.length, 1, "Only the pending title conflict is reported");
+    assert.match(afterDeletion.errors[0]!, /has local edits/);
+    const withRemovedType = (await list()).find((item) => item.externalId === "removed-type");
+    assert.equal(withRemovedType?.title, "Issue with a removed type mapping");
+    assert.equal(withRemovedType.issueTypeId, null);
   });
 });
 

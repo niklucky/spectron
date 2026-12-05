@@ -259,7 +259,8 @@ export function createTrackerService(
   async function runnable(tx: Tx, actor: string, projectId: string, since?: number) {
     const saved = await config(tx, actor, projectId);
     if (!saved.enabled || (since !== undefined && saved.stops !== since)) throw new IssueInputError(turnedOff);
-    await validateMappings(tx, projectId, saved.mappings);
+    // Issue types are optional on import. Check each mapped type when applying it.
+    await validateMappings(tx, projectId, { ...saved.mappings, issueTypes: undefined });
     return saved;
   }
   async function checkpoint(
@@ -404,15 +405,15 @@ export function createTrackerService(
         : [];
       if (current?.deletedAt) return current.id;
       const createdAt = trackerCreationDate(remote.createdAt);
-      const importedTypeId = current?.issueTypeId == null && remote.type
+      const mappedTypeId = current?.issueTypeId == null && remote.type
         ? c.mappings.issueTypes?.[String(remote.type.id)]
         : undefined;
-      if (importedTypeId) {
-        const [type] = await tx.select({ id: issueType.id }).from(issueType).where(and(
-          eq(issueType.id, importedTypeId), eq(issueType.projectId, p.id), isNull(issueType.deletedAt),
-        ));
-        if (!type) throw new IssueInputError("Mapped issue type is unavailable. Update the Tracker issue type mapping.");
-      }
+      const [type] = mappedTypeId
+        ? await tx.select({ id: issueType.id }).from(issueType).where(and(
+            eq(issueType.id, mappedTypeId), eq(issueType.projectId, p.id), isNull(issueType.deletedAt),
+          ))
+        : [];
+      const importedTypeId = type?.id;
       if (current) await correctIssueAuthor(tx, c, current, remote);
       const now = new Date(
         Math.max(Date.now(), (current?.updatedAt.getTime() ?? 0) + 1),
