@@ -30,6 +30,7 @@ const {
   project,
   issueState,
   issuePriority,
+  issueType,
   projectMember,
   user,
   trackerImportRetry,
@@ -305,6 +306,7 @@ export function createTrackerService(
     });
   }
   async function validateMappings(tx: Tx, projectId: string, maps: Mappings) {
+    const typeIds = Object.values(maps.issueTypes ?? {}).filter((id) => id !== null);
     const options = {
       statuses: (
         await tx
@@ -328,6 +330,11 @@ export function createTrackerService(
             ),
           )
       ).map((r) => r.id),
+      issueTypes: typeIds.length ? (
+        await tx.select({ id: issueType.id }).from(issueType).where(and(
+          eq(issueType.projectId, projectId), isNull(issueType.deletedAt), inArray(issueType.id, typeIds),
+        ))
+      ).map((r) => r.id) : [],
       users: (
         await tx
           .select()
@@ -346,9 +353,9 @@ export function createTrackerService(
           )
       ).map((r) => r.id),
     };
-    for (const kind of ["statuses", "priorities", "users", "fields"] as const) {
+    for (const kind of ["statuses", "priorities", "issueTypes", "users", "fields"] as const) {
       const used = new Set<string>();
-      for (const [remote, local] of Object.entries(maps[kind])) {
+      for (const [remote, local] of Object.entries(maps[kind] ?? {})) {
         if (
           !remote ||
           remote.length > 255 ||
@@ -368,7 +375,7 @@ export function createTrackerService(
         if (local === null) continue;
         if (!options[kind].includes(local) || used.has(local))
           throw new IssueInputError(
-            `Choose a distinct project value for each ${kind} mapping.`,
+            `Choose a distinct project value for each ${kind === "issueTypes" ? "issue type" : kind} mapping.`,
           );
         used.add(local);
       }
@@ -380,7 +387,7 @@ export function createTrackerService(
     remote: YTIssue,
     overwriteConflicts: boolean,
   ) {
-    return db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const p = await issueAccess(tx, actor, c.projectId, true, true);
       const [link] = await tx
         .select()
@@ -397,18 +404,43 @@ export function createTrackerService(
         : [];
       if (current?.deletedAt) return current.id;
       const createdAt = trackerCreationDate(remote.createdAt);
+      const importedTypeId = current?.issueTypeId == null && remote.type
+        ? c.mappings.issueTypes?.[String(remote.type.id)]
+        : undefined;
+      if (importedTypeId) {
+        const [type] = await tx.select({ id: issueType.id }).from(issueType).where(and(
+          eq(issueType.id, importedTypeId), eq(issueType.projectId, p.id), isNull(issueType.deletedAt),
+        ));
+        if (!type) throw new IssueInputError("Mapped issue type is unavailable. Update the Tracker issue type mapping.");
+      }
       if (current) await correctIssueAuthor(tx, c, current, remote);
+      const now = new Date(
+        Math.max(Date.now(), (current?.updatedAt.getTime() ?? 0) + 1),
+      );
       if (current && link) {
         await repairIssueCreation(tx, current, link, createdAt);
-        if (!overwriteConflicts && link.remoteUpdatedAt === remote.updatedAt)
-          return current.id;
-        if (
-          !overwriteConflicts &&
-          current.updatedAt.getTime() !== link.localUpdatedAt.getTime()
-        )
-          throw new IssueConflictError(
+        const remoteUnchanged = link.remoteUpdatedAt === remote.updatedAt;
+        const localEdited = current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
+        if (!overwriteConflicts && (remoteUnchanged || localEdited)) {
+          const conflict = remoteUnchanged ? null : new IssueConflictError(
             `${remote.key} has local edits. Push them before importing remote changes.`,
           );
+          if (importedTypeId) {
+            // Fill the blank type independently of content changes. Keep any local edits pending.
+            await tx.update(issue).set({ issueTypeId: importedTypeId, updatedAt: now }).where(eq(issue.id, current.id));
+            if (!localEdited)
+              await tx.update(entity).set({ localUpdatedAt: now }).where(identity(c, "issue", current.id));
+            await tx.insert(issueHistory).values({
+              issueId: current.id,
+              actorUserId: actor,
+              action: "updated",
+              createdAt: now,
+              changes: { issueTypeId: { before: null, after: importedTypeId } },
+            });
+          } else if (conflict) throw conflict;
+          // Report the content conflict after committing the type repair.
+          return conflict ?? current.id;
+        }
       }
       const stateId =
         c.mappings.statuses[String(remote.status?.id)] ??
@@ -466,6 +498,7 @@ export function createTrackerService(
           c.mappings.priorities[remote.priority?.key ?? ""] ??
           null,
         assigneeId,
+        issueTypeId: current?.issueTypeId ?? importedTypeId ?? null,
         fieldValues,
         externalId: String(remote.id),
         externalKey: remote.key,
@@ -478,9 +511,6 @@ export function createTrackerService(
         throw new IssueInputError(
           `Yandex description has ${values.description.length} characters; Spectron allows ${ISSUE_DESCRIPTION_MAX_LENGTH.toLocaleString("en-US")}.`,
         );
-      const now = new Date(
-        Math.max(Date.now(), (current?.updatedAt.getTime() ?? 0) + 1),
-      );
       let row: typeof issue.$inferSelect;
       if (current)
         [row] = (await tx
@@ -546,6 +576,8 @@ export function createTrackerService(
       await webhooks?.issueChanged(tx, { type: "system" }, row, current);
       return row.id;
     });
+    if (result instanceof IssueConflictError) throw result;
+    return result;
   }
   async function importComments(
     actor: string,
@@ -1086,7 +1118,6 @@ export function createTrackerService(
       return db.transaction(async (tx) => {
         await lock(tx, input.projectId);
         await issueAccess(tx, actor, input.projectId, true, true);
-        await validateMappings(tx, input.projectId, input.mappings);
         const [old] = await tx
           .select()
           .from(integration)
@@ -1095,6 +1126,11 @@ export function createTrackerService(
           (old.queue !== input.queue ||
             old.organizationId !== input.organizationId ||
             old.organizationType !== input.organizationType);
+        const mappings = {
+          ...input.mappings,
+          issueTypes: input.mappings.issueTypes ?? (targetChanged ? undefined : old?.mappings.issueTypes),
+        };
+        await validateMappings(tx, input.projectId, mappings);
         if (targetChanged) {
           const [synced] = await tx
             .select({ localId: entity.localId })
@@ -1111,12 +1147,19 @@ export function createTrackerService(
             .where(eq(project.id, input.projectId));
           await tx.delete(trackerImportRetry).where(eq(trackerImportRetry.integrationId, old.id));
         }
-        const resetScan = targetChanged || !!input.token;
+        const backfillTypes = Object.entries(mappings.issueTypes ?? {}).some(
+          ([remote, local]) => local && local !== old?.mappings.issueTypes?.[remote],
+        );
+        const rescanQueue = targetChanged || backfillTypes;
+        const resetScan = rescanQueue || !!input.token;
         if (old && resetScan)
           await tx.delete(trackerIncrementalIssue).where(eq(trackerIncrementalIssue.integrationId, old.id));
+        if (old && backfillTypes)
+          await tx.update(trackerImportRetry).set({ availableAt: new Date() })
+            .where(eq(trackerImportRetry.integrationId, old.id));
         const token = input.token ? sealToken(input.token, secret) : old?.token;
         if (!token) throw new IssueInputError("Enter an OAuth token.");
-        const values = { ...input, token };
+        const values = { ...input, mappings, token };
         await tx
           .insert(integration)
           .values(values)
@@ -1124,7 +1167,7 @@ export function createTrackerService(
             target: integration.projectId,
             set: {
               ...values,
-              ...(targetChanged && { scheduledImportWatermark: null }),
+              ...(rescanQueue && { scheduledImportWatermark: null }),
               ...(resetScan && {
                 scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
               }),
@@ -1203,10 +1246,11 @@ export function createTrackerService(
           .set({ externalId: String(queue.id) })
           .where(eq(project.id, projectId));
       });
-      const [statuses, priorities, fields, localFields, users] =
+      const [statuses, priorities, issueTypes, fields, localFields, users] =
         await Promise.all([
           client.getQueueStatuses(c.queue),
           client.getPriorities(),
+          client.getIssueTypes(),
           client.getFields(),
           client.getQueueFields(c.queue),
           client.getUsers(),
@@ -1214,6 +1258,7 @@ export function createTrackerService(
       return {
         statuses,
         priorities,
+        issueTypes,
         fields: [...fields, ...localFields],
         users,
       };

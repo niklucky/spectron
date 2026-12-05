@@ -380,6 +380,7 @@ export const appRouter = t.router({
             .object({
               statuses: trackerMapping,
               priorities: trackerMapping,
+              issueTypes: trackerMapping.optional(),
               fields: trackerMapping,
               users: z.record(
                 z.string().min(1).max(255),

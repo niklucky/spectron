@@ -1063,12 +1063,7 @@ export const integrationRecord = pgTable(
   ],
 );
 
-export type TrackerMappings = {
-  statuses: Record<string, string | null>;
-  priorities: Record<string, string | null>;
-  users: Record<string, string | null>;
-  fields: Record<string, string | null>;
-};
+export type TrackerMappings = import("@spectron/shared").TrackerMappings;
 export const projectIntegration = pgTable("project_integrations", {
   id: text("id").$defaultFn(createId).primaryKey(),
   projectId: text("project_id")

@@ -38,7 +38,7 @@ export type YandexActions = {
   save: (config: TrackerConfigInput, mappings: TrackerMappings) => Promise<unknown>;
   /** The off switch: nothing is imported, pushed or exported while it is off. */
   setEnabled: (enabled: boolean) => Promise<unknown>;
-  /** Statuses, priorities, fields and users of the saved connection. */
+  /** Statuses, priorities, issue types, fields and users of the saved connection. */
   metadata: () => Promise<TrackerMetadata>;
   run: (direction: Direction, overwriteConflicts: boolean) => Promise<TrackerRunResult>;
   settings: () => Promise<IssueSettings>;
@@ -49,8 +49,9 @@ export type YandexActions = {
   refresh: () => Promise<void>;
 };
 
-const kinds = ["statuses", "priorities", "users", "fields"] as const;
+const kinds = ["statuses", "priorities", "issueTypes", "users", "fields"] as const;
 type Kind = (typeof kinds)[number];
+type EditableMappings = { [K in Kind]: NonNullable<TrackerMappings[K]> };
 type Scope = "connection" | "mapping" | "schedule" | "sync";
 const createChoice = "tracker:create";
 const groups: Record<Kind, { title: string; one: string; clear: string; search: string; create?: string; note: string }> = {
@@ -69,6 +70,13 @@ const groups: Record<Kind, { title: string; one: string; clear: string; search: 
     search: "Search priorities…",
     create: "Create a priority…",
     note: "Issues with an unmapped priority import without one.",
+  },
+  issueTypes: {
+    title: "Issue types",
+    one: "issue type",
+    clear: "Do not map",
+    search: "Search issue types…",
+    note: "Save your mapping to fill blank issue types on the next import, including issues you’ve already imported.",
   },
   users: {
     title: "Users",
@@ -103,7 +111,7 @@ const statusTriggers: Record<string, IssueTrigger> = {
 };
 const conflict = /local edits|local changes|Tracker changed|changed in Tracker/;
 
-const emptyMappings = (): TrackerMappings => ({ statuses: {}, priorities: {}, users: {}, fields: {} });
+const emptyMappings = (): EditableMappings => ({ statuses: {}, priorities: {}, issueTypes: {}, users: {}, fields: {} });
 const blank = (): TrackerConfigInput => ({ organizationType: "cloud", organizationId: "", queue: "", token: "" });
 const savedConfig = (c: TrackerConnection): TrackerConfigInput => ({
   organizationType: c.organizationType,
@@ -116,7 +124,7 @@ const remoteName = (remote: { id: string; display?: string; name?: string }) => 
  * An older mapping can be keyed by a status or priority key, which imports
  * accept as well as the ID. Such an entry belongs to its row, not beside it.
  */
-function byId(mappings: TrackerMappings, metadata: TrackerMetadata | null): TrackerMappings {
+function byId(mappings: EditableMappings, metadata: TrackerMetadata | null): EditableMappings {
   if (!metadata) return mappings;
   const moved = (saved: Record<string, string | null>, remote: { id: string; key?: string }[]) => {
     const rows = { ...saved };
@@ -134,7 +142,7 @@ const customFields = (metadata: TrackerMetadata) => metadata.fields.filter((fiel
 const plural = (count: number, one: string, many = one + "s") => `${count.toLocaleString()} ${count === 1 ? one : many}`;
 const message = (cause: unknown, fallback: string) => (cause instanceof Error && cause.message ? cause.message : fallback);
 
-type Creating = { kind: Exclude<Kind, "users">; remoteId: string; name: string; type: CreatedFieldType; trigger: IssueTrigger };
+type Creating = { kind: "statuses" | "priorities" | "fields"; remoteId: string; name: string; type: CreatedFieldType; trigger: IssueTrigger };
 
 export function YandexSettings({
   actions,
@@ -162,11 +170,11 @@ export function YandexSettings({
   const [metadataRevision, setMetadataRevision] = useState(0);
   // The mapping is always editable. This is the unsaved version; null while
   // the page shows what is saved, so Save and Discard appear only after a change.
-  const [draft, setDraft] = useState<TrackerMappings | null>(null);
+  const [draft, setDraft] = useState<EditableMappings | null>(null);
   // Rows filled in by name matching, until the owner touches them.
   const [suggested, setSuggested] = useState<ReadonlySet<string>>(new Set());
   const [openKind, setOpenKind] = useState<Kind | null>(null);
-  const [filters, setFilters] = useState<Record<Kind, string>>({ statuses: "", priorities: "", users: "", fields: "" });
+  const [filters, setFilters] = useState<Record<Kind, string>>({ statuses: "", priorities: "", issueTypes: "", users: "", fields: "" });
   const [creating, setCreating] = useState<Creating | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -275,6 +283,7 @@ export function YandexSettings({
     () => ({
       statuses: settings.states.filter((state) => !state.deletedAt),
       priorities: settings.priorities.filter((priority) => !priority.deletedAt),
+      issueTypes: (settings.issueTypes ?? []).filter((type) => !type.deletedAt),
       users: members,
       fields: settings.fields ?? [],
     }),
@@ -291,7 +300,7 @@ export function YandexSettings({
     let stale = 0;
     const kept = (kind: Kind) =>
       Object.fromEntries(
-        Object.entries(saved[kind]).filter(([id, value]) => {
+        Object.entries(saved[kind] ?? {}).filter(([id, value]) => {
           const valid = !!id && id !== "undefined" && id !== "null" && (value === null || local[kind].some((option) => option.id === value));
           if (!valid) stale++;
           return valid;
@@ -299,7 +308,10 @@ export function YandexSettings({
       );
     // Stale entries are found without Tracker's options, so they can be saved
     // away while Tracker does not answer.
-    const base = byId({ statuses: kept("statuses"), priorities: kept("priorities"), fields: kept("fields"), users: kept("users") }, metadata);
+    const base = byId({
+      statuses: kept("statuses"), priorities: kept("priorities"), issueTypes: kept("issueTypes"),
+      fields: kept("fields"), users: kept("users"),
+    }, metadata);
     return { base, stale };
   }, [connection, metadata, local]);
   // The draft was made from the options loaded then; a refresh can bring a
@@ -309,7 +321,7 @@ export function YandexSettings({
   const matches = useMemo(() => {
     const found: [Kind, string, string][] = [];
     if (!metadata) return found;
-    for (const kind of ["statuses", "priorities", "fields"] as const) {
+    for (const kind of ["statuses", "priorities", "issueTypes", "fields"] as const) {
       const remote = kind === "fields" ? customFields(metadata) : metadata[kind];
       // A value an entry outside Tracker's current list still holds is taken too.
       const taken = new Set(Object.values(mappings[kind]));
@@ -331,7 +343,7 @@ export function YandexSettings({
     setCreating(null);
   }
 
-  const nothingMapped = !!connection && kinds.every((kind) => !Object.keys(connection.mappings[kind]).length);
+  const nothingMapped = !!connection && kinds.every((kind) => !Object.keys(connection.mappings[kind] ?? {}).length);
   useEffect(() => {
     if (!metadata) return;
     if (!opened.current) {
@@ -802,7 +814,7 @@ export function YandexSettings({
                                 hintId={hintId}
                                 onChange={(id) => {
                                   if (id !== createChoice) return map(kind, row.id, id || null);
-                                  if (kind === "users") return;
+                                  if (kind === "users" || kind === "issueTypes") return;
                                   setCreating({
                                     kind,
                                     remoteId: row.id,
