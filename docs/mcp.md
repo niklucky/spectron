@@ -42,7 +42,7 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 | `whoami` | You and your projects |
 | `list_projects` | Projects you belong to |
 | `get_project` | Statuses (with categories), priorities, types, tags, custom fields and members |
-| `search_issues` | Filter by project, status, status category, assignee, title, external issue key, and created, updated, due and start dates. Supports sorting and cursors |
+| `search_issues` | Filter by project, status, status category, assignee, title, external issue key, and creation, update, completion, due and start dates. Supports sorting and cursors |
 | `get_issue` | Issue with description, tags, custom fields and linked issues |
 | `create_issue` | Create an issue |
 | `update_issue` | Change fields, including status. `null` clears a field |
@@ -59,6 +59,8 @@ To find an issue by its integration key, call `search_issues` with
 If multiple projects use the same external key, add a `project` filter.
 Issue responses expose the integration key as `externalKey`.
 `get_issue` accepts the Spectron key or id returned by the search.
+
+Use `resolvedAfter` (inclusive) and `resolvedBefore` (exclusive) to report on completions. Issue responses include `resolvedAt`, which is null when the completion time is unknown or the issue is outside Done.
 
 When something goes wrong, a tool returns a readable error (for example `invalid_input: Unknown status "Shipped". Available: …`), so the agent can correct the call and retry.
 

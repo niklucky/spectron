@@ -40,11 +40,11 @@ export interface YTIssue {
   tags?: string[];
   components?: Array<{ id: string; display: string }>;
   sprint?: Array<{ id: string; display: string }>;
-  estimation?: string; // ISO 8601 duration e.g. "PT8H"
+  estimation?: string | null;
   spent?: string; // ISO 8601 duration
   storyPoints?: number;
-  deadline?: string; // ISO 8601 date
-  start?: string;
+  deadline?: string | { date: string; deadlineType?: "date" | "quarter" } | null;
+  start?: string | null;
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;
@@ -59,9 +59,9 @@ export interface YTIssueUpdate {
   priority?: { id?: string; key?: string } | null;
   assignee?: { id?: string; login?: string } | null;
   tags?: string[];
-  estimation?: string; // ISO 8601 duration
-  deadline?: string;
-  start?: string;
+  estimation?: string | null;
+  deadline?: string | null;
+  start?: string | null;
   storyPoints?: number;
   [key: string]: unknown;
 }
@@ -77,6 +77,8 @@ export interface YTIssueCreate {
   assignee?: { id?: string; login?: string };
   tags?: string[];
   estimation?: string;
+  deadline?: string;
+  start?: string;
 }
 
 export interface YTTransition {

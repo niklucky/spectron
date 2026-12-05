@@ -100,6 +100,7 @@ export interface JiraIssue {
     attachment?: JiraAttachment[];
     created?: string;
     updated?: string;
+    resolutiondate?: string | null;
     duedate?: string | null;
     timeoriginalestimate?: number | null;
     timespent?: number | null;

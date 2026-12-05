@@ -58,6 +58,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 | `q` | `login` | Case-insensitive title search |
 | `createdAfter` / `createdBefore` | `2026-11-01` | |
 | `updatedAfter` / `updatedBefore` | `2026-11-20T00:00:00Z` | |
+| `resolvedAfter` / `resolvedBefore` | `2026-11-20T00:00:00Z` | Completion time. After is inclusive and Before is exclusive. |
 | `dueAfter` / `dueBefore` | `2026-12-01` | Due date (“Finish at / deadline”) |
 | `startAfter` / `startBefore` | `2026-12-01` | |
 | `sort` | `-updated` | `created`, `updated`, `due`, `start`, `key`; prefix `-` for descending. Undated issues sort last |
@@ -106,7 +107,7 @@ Response shape (abridged):
   "author": { "id": "…", "name": "Bob", "email": "bob@example.com" },
   "parent": { "id": "…", "key": "SP-1" },
   "startAt": null, "dueAt": "2026-12-10T00:00:00.000Z", "estimateSeconds": null,
-  "createdAt": "…", "updatedAt": "…", "deletedAt": null,
+  "createdAt": "…", "updatedAt": "…", "resolvedAt": null, "deletedAt": null,
   "url": "https://…/#project/…/issues/…"
 }
 ```

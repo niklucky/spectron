@@ -174,6 +174,12 @@ export type TrackerMetadata = {
 };
 export type TrackerRunResult = { processed: number; errors: string[] };
 
+export const trackerTimingFields = {
+  estimation: "estimateTime",
+  start: "startAt",
+  deadline: "finishAt",
+} as const;
+
 /** Built-in Tracker fields with their own mapping; never offered as custom fields. */
 export const trackerReservedFields: readonly string[] = [
   "summary",

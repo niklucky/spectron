@@ -1,16 +1,17 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, trackerReservedFields, type TrackerImportInterval } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval } from "@spectron/shared";
 import { exportWorklog } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import { type CommentBody } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import { ProjectAccessError } from "../projects";
 import { validateFieldValues } from "../fields";
 import { saveHistorySourceDate } from "../history-changes";
+import { exportTrackerTiming, importTrackerTiming, trackerTimingKeys, trackerTimingValue } from "./tracker-timing";
 import {
   YandexTrackerClient,
   YTApiError,
@@ -274,6 +275,7 @@ export function createTrackerService(
     localId: string,
     localUpdatedAt: Date,
     remote: { id: string; updatedAt: string; key?: string },
+    pendingTransition = false,
   ) {
     await db.transaction(async (tx) => {
       const values = {
@@ -284,6 +286,7 @@ export function createTrackerService(
         externalKey: remote.key ?? null,
         localUpdatedAt,
         remoteUpdatedAt: remote.updatedAt,
+        pendingTransition,
       };
       await tx
         .insert(entity)
@@ -387,6 +390,36 @@ export function createTrackerService(
       }
     }
   }
+  async function timingForPush(
+    row: typeof issue.$inferSelect,
+    c: Config,
+    overwrite: boolean,
+    remote?: YTIssue,
+    link?: typeof entity.$inferSelect,
+  ) {
+    const values = exportTrackerTiming(row);
+    const changed = trackerTimingKeys.filter((key) =>
+      !c.mappings.fields[key] &&
+      (key === "estimation" ? row.estimateTime : values[key]) !== (remote ? trackerTimingValue(remote, key) : null),
+    );
+    // Older links have no timing baseline. Only replace populated Tracker
+    // fields after an edit to that field or an explicit overwrite.
+    const replacesTrackerTiming = (key: (typeof trackerTimingKeys)[number]) =>
+      remote && trackerTimingValue(remote, key) !== null;
+    const history = link && link.localUpdatedAt.getTime() !== 0 && !overwrite && changed.some(replacesTrackerTiming)
+      ? await db.select({ changes: issueHistory.changes }).from(issueHistory).where(and(
+        eq(issueHistory.issueId, row.id), eq(issueHistory.entityType, "issue"),
+        eq(issueHistory.action, "updated"), gt(issueHistory.createdAt, link.localUpdatedAt),
+        lte(issueHistory.createdAt, row.updatedAt),
+      ))
+      : [];
+    const payload: YTIssueUpdate = {};
+    for (const key of changed) {
+      if (overwrite || !replacesTrackerTiming(key) || history.some(({ changes }) => changes[trackerTimingFields[key]]))
+        payload[key] = values[key];
+    }
+    return payload;
+  }
   async function importIssue(
     actor: string,
     c: Config,
@@ -406,7 +439,7 @@ export function createTrackerService(
           ),
         );
       const [current] = link
-        ? await tx.select().from(issue).where(eq(issue.id, link.localId))
+        ? await tx.select().from(issue).where(eq(issue.id, link.localId)).for("update")
         : [];
       if (current?.deletedAt) return current.id;
       const createdAt = trackerCreationDate(remote.createdAt);
@@ -426,14 +459,24 @@ export function createTrackerService(
       if (current && link) {
         await repairIssueCreation(tx, current, link, createdAt);
         const remoteUnchanged = link.remoteUpdatedAt === remote.updatedAt;
-        const localEdited = current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
+        const localEdited = link.pendingTransition || current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
         if (!overwriteConflicts && (remoteUnchanged || localEdited)) {
           const conflict = remoteUnchanged ? null : new IssueConflictError(
             `${remote.key} has local edits. Push them before importing remote changes.`,
           );
-          if (importedTypeId) {
-            // Fill the blank type independently of content changes. Keep any local edits pending.
-            await tx.update(issue).set({ issueTypeId: importedTypeId, updatedAt: now }).where(eq(issue.id, current.id));
+          // Fill blank timing fields on older links even when Tracker's last
+          // update predates timing sync. Leave pending local edits alone.
+          const timing = localEdited ? {} : importTrackerTiming(remote, c.mappings.fields, current, true);
+          const patch = { ...timing, ...(importedTypeId && { issueTypeId: importedTypeId }) };
+          const before = { ...current, startAt: issueTimestamp(current.startAt), finishAt: issueTimestamp(current.finishAt) };
+          const changes = Object.fromEntries(
+            Object.entries(patch).flatMap(([key, after]) => {
+              const value = before[key as keyof typeof before];
+              return value === after ? [] : [[key, { before: value, after }]];
+            }),
+          ) as HistoryChanges;
+          if (Object.keys(changes).length) {
+            const [row] = await tx.update(issue).set({ ...patch, updatedAt: now }).where(eq(issue.id, current.id)).returning();
             if (!localEdited)
               await tx.update(entity).set({ localUpdatedAt: now }).where(identity(c, "issue", current.id));
             await tx.insert(issueHistory).values({
@@ -441,8 +484,10 @@ export function createTrackerService(
               actorUserId: actor,
               action: "updated",
               createdAt: now,
-              changes: { issueTypeId: { before: null, after: importedTypeId } },
+              changes,
             });
+            if (changes.estimateTime || changes.startAt || changes.finishAt)
+              await webhooks?.issueChanged(tx, { type: "system" }, row!, current);
           } else if (conflict) throw conflict;
           // Report the content conflict after committing the type repair.
           return conflict ?? current.id;
@@ -498,6 +543,7 @@ export function createTrackerService(
       const values = {
         title: remote.summary,
         description: remote.description ?? "",
+        ...importTrackerTiming(remote, c.mappings.fields, current),
         stateId,
         priorityId:
           c.mappings.priorities[String(remote.priority?.id)] ??
@@ -541,6 +587,7 @@ export function createTrackerService(
           })
           .returning()) as [typeof issue.$inferSelect];
       }
+      const before = { ...current, startAt: issueTimestamp(current?.startAt), finishAt: issueTimestamp(current?.finishAt) };
       await tx.insert(issueHistory).values({
         issueId: row.id,
         actorUserId: actor,
@@ -550,18 +597,16 @@ export function createTrackerService(
           Object.entries(values)
             .filter(
               ([key, value]) =>
-                JSON.stringify(
-                  current?.[key as keyof typeof current] ?? null,
-                ) !== JSON.stringify(value),
+                JSON.stringify(before[key as keyof typeof before] ?? null) !== JSON.stringify(value),
             )
             .map(([key, value]) => [
               key,
               {
-                before: current?.[key as keyof typeof current] ?? null,
+                before: before[key as keyof typeof before] ?? null,
                 after: value,
               },
             ]),
-        ) as import("@spectron/shared").HistoryChanges,
+        ) as HistoryChanges,
       });
       const checkpoint = {
         integrationId: c.id,
@@ -571,6 +616,7 @@ export function createTrackerService(
         externalKey: remote.key,
         localUpdatedAt: row.updatedAt,
         remoteUpdatedAt: remote.updatedAt,
+        pendingTransition: false,
       };
       await tx
         .insert(entity)
@@ -1196,11 +1242,12 @@ export function createTrackerService(
         const backfillTypes = Object.entries(mappings.issueTypes ?? {}).some(
           ([remote, local]) => local && local !== old?.mappings.issueTypes?.[remote],
         );
-        const rescanQueue = targetChanged || backfillTypes;
+        const backfillTiming = trackerTimingKeys.some((key) => old?.mappings.fields[key] && !mappings.fields[key]);
+        const rescanQueue = targetChanged || backfillTypes || backfillTiming;
         const resetScan = rescanQueue || !!input.token;
         if (old && resetScan)
           await tx.delete(trackerIncrementalIssue).where(eq(trackerIncrementalIssue.integrationId, old.id));
-        if (old && backfillTypes)
+        if (old && (backfillTypes || backfillTiming))
           await tx.update(trackerImportRetry).set({ availableAt: new Date() })
             .where(eq(trackerImportRetry.integrationId, old.id));
         const values = { ...input, mappings, token };
@@ -1335,6 +1382,7 @@ export function createTrackerService(
               if (
                 (!target?.commentId && !target?.worklogId) && (overwriteConflicts ||
                 !link ||
+                link.pendingTransition ||
                 row.updatedAt.getTime() !== link.localUpdatedAt.getTime())
               ) {
                 if (
@@ -1354,6 +1402,7 @@ export function createTrackerService(
                 const payload: YTIssueUpdate = {
                   summary: row.title,
                   description: row.description,
+                  ...await timingForPush(row, c, overwriteConflicts, remote, link),
                 };
                 if (row.priorityId) {
                   const id = reverseMapping(
@@ -1442,12 +1491,13 @@ export function createTrackerService(
                       unique: row.id,
                     } as Parameters<YandexTrackerClient["createIssue"]>[0]);
                 }
-                // Persist identity before the separate transition call, even if the transition fails.
-                await checkpoint(c, "issue", row.id, new Date(0), remote);
                 if (
                   String(remote.status?.id) !== status &&
                   remote.status?.key !== status
                 ) {
+                  // The fields have been sent. Retain their checkpoint separately
+                  // from the pending transition so a retry only sees later edits.
+                  await checkpoint(c, "issue", row.id, row.updatedAt, remote, true);
                   const transitions = await client.getTransitions(remote.key);
                   const transition = transitions.find(
                     (t) => String(t.to.id) === status || t.to.key === status,
@@ -1477,6 +1527,9 @@ export function createTrackerService(
                   summary: r.summary, description: r.description,
                   status: r.status?.id, priority: r.priority?.id,
                   assignee: r.assignee ? trackerUserId(r.assignee) : null,
+                  estimation: trackerTimingValue(r, "estimation"), start: r.start ?? null,
+                  deadline: trackerTimingValue(r, "deadline"),
+                  deadlineType: typeof r.deadline === "object" ? r.deadline?.deadlineType : undefined,
                   fields: Object.fromEntries(Object.entries(c.mappings.fields).filter(([, local]) => !!local).map(([key]) => [key, r[key]])),
                 });
                 if (stable(mappedContent(after)) === stable(mappedContent(issueBeforeChildren))) {

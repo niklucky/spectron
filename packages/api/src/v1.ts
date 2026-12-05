@@ -57,6 +57,8 @@ const searchQuery = z
     createdBefore: instant.optional(),
     updatedAfter: instant.optional(),
     updatedBefore: instant.optional(),
+    resolvedAfter: instant.optional(),
+    resolvedBefore: instant.optional(),
     dueAfter: instant.optional(),
     dueBefore: instant.optional(),
     startAfter: instant.optional(),

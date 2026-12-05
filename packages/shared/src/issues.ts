@@ -154,6 +154,7 @@ export type IssueSummary = {
   priorityId: string | null;
   createdAt: string;
   updatedAt: string;
+  resolvedAt?: string | null;
   deletedAt: string | null;
 };
 export type IssueFields = Pick<

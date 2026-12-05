@@ -22,6 +22,7 @@ type Issue = {
   tags?: string[];
   dueAt: string | null;
   estimateSeconds: number | null;
+  resolvedAt: string | null;
   updatedAt: string;
 };
 type StoredFile = { id: string; filename: string; url: string };
@@ -273,6 +274,11 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.match(missing.err, /not found/);
 
   // Status, assignment and edits.
+  const completed = await json<Issue>(["issue", "status", "SP-1", "Done"]);
+  assert.ok(completed.resolvedAt);
+  assert.deepEqual(await keys("--resolved-after", completed.resolvedAt), ["SP-1"]);
+  assert.deepEqual(await keys("--resolved-before", completed.resolvedAt), []);
+  assert.match(await ok(["issue", "view", "SP-1"]), /Resolved: \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
   assert.equal(await ok(["issue", "status", "SP-1", "in", "progress"]), "SP-1 → In progress\n");
   assert.equal(await ok(["issue", "assign", "SP-1", "none"]), "SP-1 → unassigned\n");
   assert.equal(await ok(["issue", "assign", "SP-1", "me"]), "SP-1 → owner <owner@example.test>\n");

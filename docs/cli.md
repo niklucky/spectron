@@ -141,10 +141,11 @@ The URL and token are saved to `~/.config/spectron/config.json`, readable only b
 ```sh
 spectron issue list -a me -c opened,in_progress --sort due
 spectron issue list -p SP --updated-after 2026-11-23
+spectron issue list -p SP --resolved-after 2026-11-23 --resolved-before 2026-11-30
 spectron issue list -s "In review" -q login --sort -created -L 200
 ```
 
-Filters: `-p/--project`, `-s/--status`, `-c/--category` (`opened`, `in_progress`, `blocked`, `cancelled`, `finished`), `-a/--assignee` (`me`, `none`, email, id), `-q/--search` (title), and `--created-`, `--updated-`, `--due-` and `--start-` each with `-after` (inclusive) or `-before` (exclusive). `--sort` takes `created`, `updated`, `due`, `start` or `key`, with `-` for descending (default `-updated`). `-L/--limit` (default 50) fetches as many pages as needed. When more match, the text output says so and `--json` returns `nextCursor` for `--cursor`.
+Filters: `-p/--project`, `-s/--status`, `-c/--category` (`opened`, `in_progress`, `blocked`, `cancelled`, `finished`), `-a/--assignee` (`me`, `none`, email, id), `-q/--search` (title), and `--created-`, `--updated-`, `--resolved-`, `--due-` and `--start-` each with `-after` (inclusive) or `-before` (exclusive). `--sort` takes `created`, `updated`, `due`, `start` or `key`, with `-` for descending (default `-updated`). `-L/--limit` (default 50) fetches as many pages as needed. When more match, the text output says so and `--json` returns `nextCursor` for `--cursor`.
 
 ### Creating and editing
 

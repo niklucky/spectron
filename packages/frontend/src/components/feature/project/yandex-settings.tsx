@@ -4,6 +4,7 @@ import {
   matchTrackerMappings,
   trackerFieldType,
   trackerReservedFields,
+  trackerTimingFields,
   type IssueSettings,
   type IssueTrigger,
   type ProjectMemberSummary,
@@ -91,7 +92,7 @@ const groups: Record<Kind, { title: string; one: string; clear: string; search: 
     clear: "Ignore",
     search: "Search fields…",
     create: "Create a field…",
-    note: "Send a Tracker field into a project field of the same type, create one here, or ignore it.",
+    note: "Map Tracker fields to project fields of the same type. Estimate, Start date and Due date use their built-in fields by default.",
   },
 };
 const triggerNames: Record<IssueTrigger, string> = {
@@ -321,7 +322,7 @@ export function YandexSettings({
     const found: [Kind, string, string][] = [];
     if (!metadata) return found;
     for (const kind of ["statuses", "priorities", "issueTypes", "fields"] as const) {
-      const remote = kind === "fields" ? customFields(metadata)
+      const remote = kind === "fields" ? customFields(metadata).filter((field) => !Object.hasOwn(trackerTimingFields, field.id))
         : kind === "priorities" ? metadata.priorities.filter((priority) => priority.available !== false)
         : metadata[kind];
       // A value an entry outside Tracker's current list still holds is taken too.
@@ -766,6 +767,7 @@ export function YandexSettings({
                             );
                           }
                           const field = kind === "fields" ? fieldInfo.get(row.id) : undefined;
+                          const timingField = kind === "fields" && Object.hasOwn(trackerTimingFields, row.id);
                           const hintId = field ? `tracker-field-${row.id}` : undefined;
                           const option = creating?.kind === kind && creating.remoteId === row.id ? creating : null;
                           const free = optionsFor(options, value);
@@ -825,7 +827,7 @@ export function YandexSettings({
                                 options={free}
                                 footnote={taken ? `${taken} more ${taken === 1 ? "is" : "are"} mapped to other ${group.title.toLowerCase()}.` : undefined}
                                 actions={group.create ? [{ id: createChoice, name: group.create }] : []}
-                                clearLabel={group.clear}
+                                clearLabel={timingField ? "Use built-in field" : group.clear}
                                 searchPlaceholder={group.search}
                                 hintId={hintId}
                                 onChange={(id) => {

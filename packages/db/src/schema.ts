@@ -590,6 +590,7 @@ export const issue = pgTable(
     estimateTime: integer("estimate_time"),
     startAt: timestamp("start_at", { withTimezone: true, mode: "string" }),
     finishAt: timestamp("finish_at", { withTimezone: true, mode: "string" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     fieldValues: jsonb("field_values")
       .$type<import("@spectron/shared").FieldValues>()
       .default({})
@@ -621,6 +622,8 @@ export const issue = pgTable(
     uniqueIndex("issues_project_number_unique").on(t.projectId, t.number),
     uniqueIndex("issues_project_id_unique").on(t.projectId, t.id),
     index("issues_parent_idx").on(t.parentId),
+    index("issues_project_resolved_idx").on(t.projectId, t.resolvedAt)
+      .where(sql`${t.resolvedAt} IS NOT NULL AND ${t.deletedAt} IS NULL`),
     check(
       "issues_estimate_nonnegative",
       sql`${t.estimateTime} IS NULL OR ${t.estimateTime} >= 0`,
@@ -1108,6 +1111,7 @@ export const integrationEntity = pgTable(
     externalId: text("external_id").notNull(),
     externalKey: text("external_key"),
     preserveAuthor: boolean("preserve_author").notNull().default(false),
+    pendingTransition: boolean("pending_transition").notNull().default(false),
     localUpdatedAt: timestamp("local_updated_at", {
       withTimezone: true,
     }).notNull(),

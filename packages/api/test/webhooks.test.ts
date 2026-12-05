@@ -256,6 +256,7 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
     for (const { body } of [created, mentioned]) snapshots.set(body.type, body);
     for (const message of [created, mentioned]) checkSigned(message, main.secret);
     assert.equal(created.body.actor.type, "bot");
+    assert.equal((created.body.data.issue as { resolved_at: string | null }).resolved_at, null);
     assert.equal(created.body.relevance.priority_rank, 3);
     assert.deepEqual(created.body.relevance.reasons[f.nik.id], ["mentioned"]);
     assert.deepEqual(created.body.relevance.reasons[f.owner.id], ["reporter"]);
@@ -269,11 +270,12 @@ test("webhook envelopes, outbox, security and delivery lifecycle on Postgres", {
 
   await t.test("REST raises priority, emits comments and assignments, and skips unchanged mentions", async () => {
     const medium = await f.postIssue("Priority goes up", { priority: "Normal" });
-    await f.patchIssue(medium.key, { priority: "High" });
+    await f.patchIssue(medium.key, { priority: "High", status: "Done" });
     const raised = await findMain("issue.priority_changed", body => body.subject.id === medium.id);
     checkSigned(raised, main.secret);
     assert.deepEqual(raised.body.data.priority, { from: "medium", to: "high", from_rank: 2, to_rank: 3 });
     assert.equal(raised.body.data.direction, "raised");
+    assert.ok((raised.body.data.issue as { resolved_at: string | null }).resolved_at);
     snapshots.set(raised.body.type, raised.body);
 
     commentId = (await f.postComment(firstIssue.key, "Can <@nik@example.test> take a look?")).id;

@@ -683,8 +683,15 @@ export function createJiraService(
         throw new IssueInputError((e as Error).message);
       }
       await validateFieldValues(tx, c.projectId, fieldValues);
+      const sourceDate = new Date(remote.fields.resolutiondate ?? NaN);
+      const [done] = !existing?.resolvedAt && Number.isFinite(sourceDate.getTime())
+        ? await tx.select({ id: s.issueState.id }).from(s.issueState)
+          .where(and(eq(s.issueState.id, stateId), eq(s.issueState.trigger, "finished")))
+        : [];
+      const resolvedAt = done ? sourceDate : undefined;
       const values = {
         ...timing,
+        resolvedAt,
         issueTypeId,
         title: remote.fields.summary ?? remote.key,
         description: adfToText(remote.fields.description),
@@ -709,7 +716,7 @@ export function createJiraService(
         return existing;
       let row: typeof s.issue.$inferSelect;
       if (existing) {
-        if (
+        const contentUnchanged =
           existing.externalKey === remote.key &&
           stable(localIssue(existing, oldTagIds)) ===
             stable({
@@ -722,13 +729,13 @@ export function createJiraService(
               stateId,
               priorityId,
               fieldValues,
-            })
-        )
+            });
+        if (contentUnchanged && !resolvedAt)
           row = existing;
         else
           [row] = (await tx
             .update(s.issue)
-            .set(values)
+            .set(contentUnchanged ? { resolvedAt, updatedAt: sql`${s.issue.updatedAt}` } : values)
             .where(eq(s.issue.id, existing.id))
             .returning()) as [typeof s.issue.$inferSelect];
       } else {

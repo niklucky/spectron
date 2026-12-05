@@ -386,6 +386,13 @@
       "when": 1796470415244,
       "tag": "0054_tracker_incremental_scan",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796494595117,
+      "tag": "0055_issue_resolved_at",
+      "breakpoints": true
     }
   ]
 }
