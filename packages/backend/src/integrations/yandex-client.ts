@@ -92,6 +92,12 @@ export interface YTStatus {
   type?: string;
 }
 
+interface YTPriority {
+  id: string;
+  key: string;
+  name: string;
+}
+
 export interface YTField {
   id: string;
   key?: string;
@@ -161,7 +167,7 @@ export class YandexTrackerClient {
     return headers;
   }
 
-  private async requestResponse(
+  private async fetchResponse(
     method: string,
     path: string,
     body?: unknown,
@@ -174,9 +180,8 @@ export class YandexTrackerClient {
       }
     }
 
-    let res: Response;
     try {
-      res = await fetch(url.toString(), {
+      return await fetch(url.toString(), {
         method,
         signal: AbortSignal.timeout(30000),
         headers: this.headers(),
@@ -189,6 +194,15 @@ export class YandexTrackerClient {
         path,
       );
     }
+  }
+
+  private async requestResponse(
+    method: string,
+    path: string,
+    body?: unknown,
+    params?: Record<string, string>,
+  ) {
+    const res = await this.fetchResponse(method, path, body, params);
     if (!res.ok) {
       await res.body?.cancel();
       throw new YTApiError(
@@ -470,8 +484,46 @@ export class YandexTrackerClient {
 
   // ── Priorities ───────────────────────────────────────────────────────────────
 
-  async getPriorities(): Promise<YTStatus[]> {
-    return this.request<YTStatus[]>("GET", "/priorities");
+  async getPriorities(): Promise<YTPriority[]> {
+    const priorities = await this.request<Array<Omit<YTPriority, "id"> & { id: string | number }>>("GET", "/priorities");
+    return priorities.map((priority) => ({ ...priority, id: String(priority.id) }));
+  }
+
+  async acceptsIssuePriority(queue: string, priorityId: string): Promise<boolean> {
+    const path = "/issues/";
+    // Tracker reports priority errors alongside invalid references. A negative
+    // type ID and assignee ID cannot resolve, so this cannot create an issue.
+    const response = await this.fetchResponse("POST", path, {
+      queue,
+      summary: "Spectron priority validation",
+      type: -1,
+      assignee: { id: "-1" },
+      priority: { id: priorityId },
+    }, { notify: "false" });
+    if (response.status === 422) {
+      const body = await response.json().catch(() => null) as { errors?: Record<string, unknown> } | null;
+      const errors = body?.errors;
+      if (typeof errors?.type === "string" && typeof errors.assignee === "string")
+        return !Object.hasOwn(errors, "priority");
+    } else {
+      await response.body?.cancel();
+    }
+    throw new YTApiError(response.status, "Tracker could not verify which priorities this queue accepts.", path);
+  }
+
+  async getQueuePriorities(queue: string): Promise<Array<YTPriority & { available: boolean | null }>> {
+    const priorities = await this.getPriorities();
+    const checked: Array<YTPriority & { available: boolean | null }> = [];
+    for (const priority of priorities) {
+      try {
+        checked.push({ ...priority, available: await this.acceptsIssuePriority(queue, priority.id) });
+      } catch (error) {
+        // Keep the mapping screen usable when Tracker cannot verify writes.
+        if (!(error instanceof YTApiError)) throw error;
+        return [...checked, ...priorities.slice(checked.length).map((value) => ({ ...value, available: null }))];
+      }
+    }
+    return checked;
   }
 
   // ── Issue types ──────────────────────────────────────────────────────────────

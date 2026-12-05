@@ -224,7 +224,7 @@ const scheduledDue = (now: Date) => and(
 export function createTrackerService(
   db: Database,
   secret = process.env.INTEGRATION_ENCRYPTION_KEY ?? "",
-  factory = (c: Config) =>
+  factory = (c: Pick<Config, "token" | "organizationId" | "organizationType">) =>
     new YandexTrackerClient(
       openToken(c.token, secret),
       c.organizationType === "360" ? c.organizationId : undefined,
@@ -1161,6 +1161,26 @@ export function createTrackerService(
             .where(eq(trackerImportRetry.integrationId, old.id));
         const token = input.token ? sealToken(input.token, secret) : old?.token;
         if (!token) throw new IssueInputError("Enter an OAuth token.");
+        const changedPriorities = Object.entries(mappings.priorities).filter(
+          ([remote, local]) => local !== null && (targetChanged || old?.mappings.priorities[remote] !== local),
+        );
+        if (changedPriorities.length) {
+          const client = factory({ ...input, token });
+          const priorities = await client.getPriorities();
+          const normalized = { ...mappings.priorities };
+          for (const [remote, local] of changedPriorities) {
+            const priority = priorities.find(({ id, key }) => id === remote || key === remote);
+            if (!priority)
+              throw new IssueInputError(`Tracker no longer lists priority ${remote}. Refresh the Tracker options.`);
+            if (priority.id !== remote && Object.hasOwn(normalized, priority.id))
+              throw new IssueInputError("Choose one mapping for each Tracker priority.");
+            if (!(await client.acceptsIssuePriority(input.queue, priority.id)))
+              throw new IssueInputError(`Tracker queue ${input.queue} does not accept priority ${priority.name || priority.id}.`);
+            delete normalized[remote];
+            normalized[priority.id] = local;
+          }
+          mappings.priorities = normalized;
+        }
         const values = { ...input, mappings, token };
         await tx
           .insert(integration)
@@ -1224,17 +1244,7 @@ export function createTrackerService(
       });
       const token = input.token ? sealToken(input.token, secret) : saved?.token;
       if (!token) throw new IssueInputError("Enter an OAuth token.");
-      const preview: Config = {
-        id: saved?.id ?? "connection-test", projectId: input.projectId,
-        organizationId: input.organizationId, organizationType: input.organizationType,
-        queue: input.queue, token, mappings: { statuses: {}, priorities: {}, fields: {}, users: {} },
-        enabled: saved?.enabled ?? true, stops: saved?.stops ?? 0,
-        scheduleMinutes: null, scheduleUserId: null, nextImportAt: null, scheduledImportWatermark: null,
-        scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
-        lastScheduledAt: null, lastScheduleResult: null,
-        createdAt: saved?.createdAt ?? new Date(), updatedAt: saved?.updatedAt ?? new Date(),
-      };
-      await factory(preview).getQueue(input.queue);
+      await factory({ ...input, token }).getQueue(input.queue);
       return { success: true };
     },
     async metadata(actor: string, projectId: string) {
@@ -1251,7 +1261,7 @@ export function createTrackerService(
       const [statuses, priorities, issueTypes, fields, localFields, users] =
         await Promise.all([
           client.getQueueStatuses(c.queue),
-          client.getPriorities(),
+          client.getQueuePriorities(c.queue),
           client.getIssueTypes(),
           client.getFields(),
           client.getQueueFields(c.queue),
