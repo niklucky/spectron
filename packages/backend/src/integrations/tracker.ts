@@ -33,6 +33,7 @@ const {
   projectMember,
   user,
   trackerImportRetry,
+  trackerIncrementalIssue,
   exportSetting,
   exportJob,
 } = schema;
@@ -829,43 +830,106 @@ export function createTrackerService(
       if (retry) await clearRetry(String(remote.id));
       processed++;
     }
-    const fullScan = schedule && !schedule.updatedAfter;
-    let cursor = c.scheduledFullScanCursor;
-    pages: for (let page = 1; ; page++) {
-      if (await halted() || await yieldToExport()) break;
-      let result: { issues: YTIssue[]; hasMore: boolean };
-      if (fullScan) {
-        try {
-          const next = await client.getQueueIssuesPage(c.queue, cursor ?? undefined, scheduledPageSize);
-          cursor = next.nextCursor;
-          result = { issues: next.issues, hasMore: !!cursor };
-        } catch (error) {
-          // A vanished continuation can be retried from the start on the next run.
-          if (cursor && error instanceof YTApiError && (error.status === 400 || error.status === 404))
-            await saveFullScanCursor(null);
-          throw error;
+    async function importByReference(
+      { externalId, externalKey }: { externalId: string; externalKey: string },
+      retry?: typeof trackerImportRetry.$inferSelect,
+    ) {
+      let remote: YTIssue;
+      try {
+        remote = await client.getIssue(externalId);
+      } catch (error) {
+        if (error instanceof YTApiError && error.status === 404) {
+          if (retry) await clearRetry(externalId);
+        } else {
+          await recordFailure(externalId, externalKey, error, retry?.attempts);
         }
-      } else {
-        result = await client.getIssuesPaginated({
-          queue: c.queue, page, updatedAfter: schedule?.updatedAfter, ...(schedule && { perPage: scheduledPageSize }),
+        return true;
+      }
+      if (await halted()) return false;
+      if (remote.queue ? remote.queue.key === c.queue : remote.key.startsWith(`${c.queue}-`)) {
+        await importOne(remote, retry);
+      } else if (retry) {
+        await clearRetry(externalId);
+      }
+      return true;
+    }
+    async function drainIncrementalScan(updatedAfter: Date, scan: NonNullable<typeof schedule>) {
+      const queued = eq(trackerIncrementalIssue.integrationId, c.id);
+      if (!c.scheduledIncrementalStartedAt) {
+        // Snapshot discovery is fast and holds no database transaction. Persist
+        // only issue references before importing anything from the snapshot.
+        const refs = await client.getUpdatedIssueRefs(c.queue, updatedAfter, halted);
+        if (!refs || await halted()) return false;
+        const saved = await db.transaction(async tx => {
+          const [current] = await tx.update(integration).set({ scheduledIncrementalStartedAt: scan.scanStartedAt })
+            .where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, scan.runStartedAt),
+              eq(integration.enabled, true), eq(integration.stops, c.stops)))
+            .returning({ id: integration.id });
+          if (!current) return false;
+          for (let offset = 0; offset < refs.length; offset += 1000) {
+            await tx.insert(trackerIncrementalIssue).values(
+              refs.slice(offset, offset + 1000).map(ref => ({ ...ref, integrationId: c.id })),
+            );
+          }
+          return true;
         });
+        if (!saved) return false;
       }
-      const inRetry = new Map<string, typeof trackerImportRetry.$inferSelect>();
-      if (schedule && result.issues.length) {
-        const pending = await db.select().from(trackerImportRetry).where(and(
-          retries, inArray(trackerImportRetry.externalId, result.issues.map(remote => String(remote.id))),
-        ));
-        for (const row of pending) inRetry.set(row.externalId, row);
+      while (!await halted()) {
+        const batch = await db.select({ ref: trackerIncrementalIssue, retry: trackerImportRetry })
+          .from(trackerIncrementalIssue)
+          .leftJoin(trackerImportRetry, and(retries, eq(trackerImportRetry.externalId, trackerIncrementalIssue.externalId)))
+          .where(queued).orderBy(asc(trackerIncrementalIssue.externalId)).limit(scheduledPageSize);
+        if (!batch.length) return true;
+        if (await yieldToExport()) return false;
+        for (const { ref, retry } of batch) {
+          if (await halted()) return false;
+          if (!retry || retry.availableAt <= new Date()) {
+            if (!await importByReference(ref, retry ?? undefined)) return false;
+          }
+          await db.delete(trackerIncrementalIssue).where(and(queued, eq(trackerIncrementalIssue.externalId, ref.externalId)));
+        }
       }
-      for (const remote of result.issues) {
-        if (await halted()) break pages;
-        const retry = inRetry.get(String(remote.id));
-        if (!retry || retry.availableAt <= new Date()) await importOne(remote, retry);
-      }
-      if (fullScan && cursor) await saveFullScanCursor(cursor);
-      if (!result.hasMore) {
-        scanned = true;
-        break;
+      return false;
+    }
+    if (schedule?.updatedAfter) {
+      scanned = await drainIncrementalScan(schedule.updatedAfter, schedule);
+    } else {
+      let cursor = c.scheduledFullScanCursor;
+      pages: for (let page = 1; ; page++) {
+        if (await halted() || await yieldToExport()) break;
+        let result: { issues: YTIssue[]; hasMore: boolean };
+        if (schedule) {
+          try {
+            const next = await client.getQueueIssuesPage(c.queue, cursor ?? undefined, scheduledPageSize);
+            cursor = next.nextCursor;
+            result = { issues: next.issues, hasMore: !!cursor };
+          } catch (error) {
+            // A vanished continuation can be retried from the start on the next run.
+            if (cursor && error instanceof YTApiError && (error.status === 400 || error.status === 404))
+              await saveFullScanCursor(null);
+            throw error;
+          }
+        } else {
+          result = await client.getIssuesPaginated({ queue: c.queue, page });
+        }
+        const inRetry = new Map<string, typeof trackerImportRetry.$inferSelect>();
+        if (schedule && result.issues.length) {
+          const pending = await db.select().from(trackerImportRetry).where(and(
+            retries, inArray(trackerImportRetry.externalId, result.issues.map(remote => String(remote.id))),
+          ));
+          for (const row of pending) inRetry.set(row.externalId, row);
+        }
+        for (const remote of result.issues) {
+          if (await halted()) break pages;
+          const retry = inRetry.get(String(remote.id));
+          if (!retry || retry.availableAt <= new Date()) await importOne(remote, retry);
+        }
+        if (schedule && cursor) await saveFullScanCursor(cursor);
+        if (!result.hasMore) {
+          scanned = true;
+          break;
+        }
       }
     }
     let waiting = 0;
@@ -876,20 +940,7 @@ export function createTrackerService(
         .orderBy(asc(trackerImportRetry.availableAt), asc(trackerImportRetry.externalId)).limit(25);
       for (const pending of due) {
         if (await halted() || await yieldToExport()) break;
-        let remote: YTIssue;
-        try {
-          remote = await client.getIssue(pending.externalId);
-        } catch (error) {
-          if (error instanceof YTApiError && error.status === 404) await clearRetry(pending.externalId);
-          else await recordFailure(pending.externalId, pending.externalKey, error, pending.attempts);
-          continue;
-        }
-        if (await halted()) break;
-        if (remote.queue ? remote.queue.key === c.queue : remote.key.startsWith(`${c.queue}-`)) {
-          await importOne(remote, pending);
-        } else {
-          await clearRetry(pending.externalId);
-        }
+        if (!await importByReference(pending, pending)) break;
       }
       const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(trackerImportRetry).where(retries);
       waiting = count?.value ?? 0;
@@ -990,7 +1041,7 @@ export function createTrackerService(
             // Retry an overlap for indexing delays. Keep the same bound on every page.
             const updatedAfter = c.scheduledImportWatermark
               ? new Date(c.scheduledImportWatermark.getTime() - 5 * 60_000) : undefined;
-            const scanStartedAt = c.scheduledFullScanStartedAt ?? startedAt;
+            const scanStartedAt = c.scheduledFullScanStartedAt ?? c.scheduledIncrementalStartedAt ?? startedAt;
             let result: string;
             let scanned = false;
             let yielded = false;
@@ -1021,6 +1072,7 @@ export function createTrackerService(
                   THEN ${scanStartedAt.toISOString()}::timestamptz ELSE ${integration.scheduledImportWatermark} END`,
                 scheduledFullScanCursor: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledFullScanCursor} END`,
                 scheduledFullScanStartedAt: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledFullScanStartedAt} END`,
+                scheduledIncrementalStartedAt: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledIncrementalStartedAt} END`,
               }),
             }).where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, startedAt)));
           }, true);
@@ -1059,6 +1111,9 @@ export function createTrackerService(
             .where(eq(project.id, input.projectId));
           await tx.delete(trackerImportRetry).where(eq(trackerImportRetry.integrationId, old.id));
         }
+        const resetScan = targetChanged || !!input.token;
+        if (old && resetScan)
+          await tx.delete(trackerIncrementalIssue).where(eq(trackerIncrementalIssue.integrationId, old.id));
         const token = input.token ? sealToken(input.token, secret) : old?.token;
         if (!token) throw new IssueInputError("Enter an OAuth token.");
         const values = { ...input, token };
@@ -1067,9 +1122,13 @@ export function createTrackerService(
           .values(values)
           .onConflictDoUpdate({
             target: integration.projectId,
-            set: { ...values, ...(targetChanged && {
-              scheduledImportWatermark: null, scheduledFullScanCursor: null, scheduledFullScanStartedAt: null,
-            }) },
+            set: {
+              ...values,
+              ...(targetChanged && { scheduledImportWatermark: null }),
+              ...(resetScan && {
+                scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
+              }),
+            },
           });
         if (old) {
           const identities = await tx.select().from(schema.externalIdentity).where(eq(schema.externalIdentity.trackerIntegrationId, old.id));
@@ -1126,7 +1185,7 @@ export function createTrackerService(
         queue: input.queue, token, mappings: { statuses: {}, priorities: {}, fields: {}, users: {} },
         enabled: saved?.enabled ?? true, stops: saved?.stops ?? 0,
         scheduleMinutes: null, scheduleUserId: null, nextImportAt: null, scheduledImportWatermark: null,
-        scheduledFullScanCursor: null, scheduledFullScanStartedAt: null,
+        scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
         lastScheduledAt: null, lastScheduleResult: null,
         createdAt: saved?.createdAt ?? new Date(), updatedAt: saved?.updatedAt ?? new Date(),
       };

@@ -379,6 +379,13 @@
       "when": 1796421488556,
       "tag": "0053_tracker_full_scan_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796470415244,
+      "tag": "0054_tracker_incremental_scan",
+      "breakpoints": true
     }
   ]
 }

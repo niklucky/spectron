@@ -11,6 +11,7 @@ export function trackerUserId(user?: {
  */
 
 const BASE_URL = "https://api.tracker.yandex.net/v3";
+const nextPageLink = (headers: Headers) => headers.get("Link")?.match(/<([^>]+)>\s*;\s*rel="?next"?(?=[\s;,]|$)/i)?.[1];
 
 export interface YTIssue {
   id: string;
@@ -213,12 +214,45 @@ export class YandexTrackerClient {
     const response = await this.requestResponse("POST", path, { queue }, {
       perPage: String(perPage), ...(cursor && { id: cursor }),
     });
-    const nextLink = response.headers.get("Link")?.match(/<([^>]+)>\s*;\s*rel="?next"?(?=[\s;,]|$)/i)?.[1];
+    const nextLink = nextPageLink(response.headers);
     // Use only the cursor. Every request goes to the same Tracker endpoint.
     const nextCursor = nextLink ? new URL(nextLink, BASE_URL).searchParams.get("id") : null;
     if (nextLink && (!nextCursor || nextCursor === cursor))
       throw new YTApiError(502, "Tracker returned an invalid continuation for the queue.", path);
     return { issues: await response.json() as YTIssue[], nextCursor };
+  }
+
+  async getUpdatedIssueRefs(queue: string, updatedAfter: Date, shouldStop: () => Promise<boolean>) {
+    const path = "/issues/_search";
+    const body = { filter: { queue, updatedAt: { from: updatedAfter.toISOString() } } };
+    const refs = new Map<string, { externalId: string; externalKey: string }>();
+    const scrollTokens = new Map<string, string>();
+    let scrollId: string | null = null;
+    try {
+      do {
+        if (await shouldStop()) return null;
+        const response = await this.requestResponse("POST", path, body, {
+          fields: "id,key",
+          ...(scrollId ? { scrollId } : { scrollType: "unsorted", perScroll: "1000" }),
+        });
+        const link = nextPageLink(response.headers);
+        const nextId = response.headers.get("X-Scroll-Id") ?? (link ? new URL(link, BASE_URL).searchParams.get("scrollId") : null);
+        if ((link && !nextId) || (nextId && nextId === scrollId))
+          throw new YTApiError(502, "Tracker returned an invalid continuation for the search.", path);
+        scrollId = nextId;
+        const token = response.headers.get("X-Scroll-Token");
+        if (scrollId && token) scrollTokens.set(scrollId, token);
+        for (const { id, key } of await response.json() as Pick<YTIssue, "id" | "key">[]) {
+          refs.set(id, { externalId: id, externalKey: key });
+        }
+      } while (scrollId);
+      return [...refs.values()];
+    } finally {
+      if (scrollId && scrollTokens.size) {
+        const cleared = await this.requestResponse("POST", "/system/search/scroll/_clear", Object.fromEntries(scrollTokens)).catch(() => null);
+        await cleared?.body?.cancel().catch(() => {});
+      }
+    }
   }
 
   async getIssuesPaginated(options: {
