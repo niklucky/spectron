@@ -112,7 +112,7 @@ export function createWebhookEmitter(config?: WebhookConfig) {
       subject: { type: "issue" as const, id: row.id, key, title: row.title, url: html },
       assignee: person(row.assigneeId, row.externalAssigneeId),
       reporter: person(row.authorId, row.externalAuthorId),
-      short: { id: row.id, key, title: row.title, status: state!.name },
+      short: { id: row.id, key, title: row.title, status: state!.name, resolved_at: row.resolvedAt?.toISOString() ?? null },
       statusCategory: statusCategory[state!.trigger],
     };
   }

@@ -84,7 +84,12 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await assert.rejects(worker.save("member", p.id, provider, config));
   await assert.rejects(worker.get("member", p.id, provider));
   await worker.save("owner", p.id, provider, config);
-  let issue = await newIssue("First");
+  let issue = provider === "tracker"
+    ? await issues.create("member", {
+      projectId: p.id, title: "First", stateId: state.id,
+      estimateTime: 5400, startAt: "2026-09-09T14:30:00Z", finishAt: "2026-09-10T16:30:00Z",
+    })
+    : await newIssue("First");
   assert.equal((await status()).counts.pending, 1);
   if (provider === "tracker") {
     await tracker.schedule("owner", p.id, 1);
@@ -112,8 +117,21 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await Promise.all([worker.tick(), createExportService(db, jira, tracker).tick()]);
   assert.equal(issueCreates, 1, JSON.stringify(await status()));
   assert.equal((await status()).counts.succeeded, 1);
-  issue = await issues.update("member", { projectId: p.id, id: issue.id, expectedUpdatedAt: issue.updatedAt, title: "Changed" });
+  if (provider === "tracker") {
+    assert.equal(remotes[0].estimation, "90m");
+    assert.equal(remotes[0].start, "2026-09-09");
+    assert.equal(remotes[0].deadline, "2026-09-10");
+  }
+  issue = await issues.update("member", {
+    projectId: p.id, id: issue.id, expectedUpdatedAt: issue.updatedAt, title: "Changed",
+    ...(provider === "tracker" && { estimateTime: 91, startAt: null, finishAt: "2026-09-11T00:00:00Z" }),
+  });
   await worker.tick(); assert.equal(provider === "jira" ? remotes[0].fields.summary : remotes[0].summary, "Changed");
+  if (provider === "tracker") {
+    assert.equal(remotes[0].estimation, "PT91S");
+    assert.equal(remotes[0].start, null);
+    assert.equal(remotes[0].deadline, "2026-09-11");
+  }
   const scope = { projectId: p.id, issueId: issue.id };
   const comment = await comments.save("member", { ...scope, body: [{ type: "text", text: "Hello" }], files: [] });
   await worker.tick(); assert.equal(remoteComments.get(remotes[0].id)!.length, 1, JSON.stringify(await status()));

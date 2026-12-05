@@ -1113,6 +1113,65 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     assert.equal(withRemovedType?.title, "Issue with a removed type mapping");
     assert.equal(withRemovedType.issueTypeId, null);
   });
+
+  await t.test("imports Tracker timing and preserves older links and custom mappings", async () => {
+    const timed: YTIssue = { ...remote, id: "timed", key: "TEAM-23", summary: "Issue with timing" };
+    const getTimed = async () => (await issues.list("owner", p.id)).find((item) => item.externalId === timed.id)!;
+    remoteIssues.push(timed);
+    await tracker.run("owner", p.id, "import");
+    const { id } = await getTimed();
+    const scope = { projectId: p.id, id };
+
+    // Simulate an existing link whose Tracker timing was previously ignored.
+    const trackerTiming = {
+      estimation: "P1W1DT2H30M",
+      start: "2026-09-10",
+      deadline: { date: "2026-09-11T00:00:00.000+0300", deadlineType: "date" },
+    } as const;
+    Object.assign(timed, trackerTiming);
+    await issues.update("owner", { ...scope, title: "Title only" });
+    await tracker.run("owner", p.id, "push", false, { issueId: id });
+    assert.equal(timed.estimation, trackerTiming.estimation);
+    assert.equal(timed.start, trackerTiming.start);
+    assert.deepEqual(timed.deadline, trackerTiming.deadline);
+    assert.equal((await getTimed()).estimateTime, null);
+
+    await tracker.run("owner", p.id, "import");
+    const imported = await getTimed();
+    assert.equal(imported.estimateTime, (48 * 60 + 150) * 60);
+    assert.equal(imported.startAt, "2026-09-10T00:00:00.000Z");
+    assert.equal(imported.finishAt, "2026-09-11T00:00:00.000Z");
+
+    timed.estimation = "2h";
+    timed.start = null;
+    delete timed.deadline;
+    timed.updatedAt = "timing-cleared";
+    await tracker.run("owner", p.id, "import");
+    const cleared = await getTimed();
+    assert.equal(cleared.estimateTime, 7200);
+    assert.equal(cleared.startAt, null);
+    assert.equal(cleared.finishAt, null);
+
+    const customStart = await fields.create("owner", { projectId: p.id, name: "Tracker start", type: "date" });
+    const { mappings } = (await tracker.get("owner", p.id))!;
+    const saveStartMapping = (start: string | null) => tracker.save("owner", {
+      ...input, token: undefined,
+      mappings: { ...mappings, issueTypes: { ...mappings.issueTypes, 2: null }, fields: { ...mappings.fields, start } },
+    });
+    await saveStartMapping(customStart.id);
+    timed.start = "2026-09-12";
+    timed.updatedAt = "custom-start";
+    await tracker.run("owner", p.id, "import");
+    assert.equal((await getTimed()).startAt, null);
+    assert.equal((await getTimed()).fieldValues?.[customStart.id], "2026-09-12");
+    await issues.update("owner", { ...scope, fieldValues: { ...(await getTimed()).fieldValues, [customStart.id]: "2026-09-13" } });
+    await tracker.run("owner", p.id, "push", false, { issueId: id });
+    assert.equal(timed.start, "2026-09-13");
+
+    await saveStartMapping(null);
+    await tracker.run("owner", p.id, "import");
+    assert.equal((await getTimed()).startAt, "2026-09-13T00:00:00.000Z");
+  });
 });
 
 test("Tracker suggestions match Russian names and keys without overwriting choices or ambiguous pairs", async () => {

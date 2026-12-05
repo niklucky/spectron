@@ -420,6 +420,12 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
     sort: "due",
   });
   assert.deepEqual(found.issues.map((i: { key: string }) => i.key), ["SP-1"]);
+  const completed = await ok(access, "update_issue", { issue: "SP-1", status: "Done" });
+  assert.ok(completed.resolvedAt);
+  assert.equal((await ok(access, "get_issue", { issue: "SP-1" })).resolvedAt, completed.resolvedAt);
+  assert.deepEqual((await ok(access, "search_issues", { resolvedBefore: completed.resolvedAt })).issues, []);
+  assert.equal((await ok(access, "search_issues", { resolvedAfter: completed.resolvedAt })).issues[0]?.key, "SP-1");
+  assert.equal((await ok(access, "update_issue", { issue: "SP-1", status: "In progress" })).resolvedAt, null);
   await pool.query("UPDATE issues SET external_key = $1 WHERE id = $2", ["TRACK_1-308", created.id]);
   const external = await ok(access, "search_issues", { externalKey: " track_1-308 " });
   assert.deepEqual(external.issues.map((i: { key: string }) => i.key), ["SP-1"]);

@@ -97,6 +97,8 @@ export type IssueSearchParams = {
   createdBefore?: Date | undefined;
   updatedAfter?: Date | undefined;
   updatedBefore?: Date | undefined;
+  resolvedAfter?: Date | undefined;
+  resolvedBefore?: Date | undefined;
   dueAfter?: Date | undefined;
   dueBefore?: Date | undefined;
   startAfter?: Date | undefined;
@@ -208,6 +210,8 @@ export function createOperations({
         createdBefore: params.createdBefore,
         updatedAfter: params.updatedAfter,
         updatedBefore: params.updatedBefore,
+        resolvedAfter: params.resolvedAfter,
+        resolvedBefore: params.resolvedBefore,
         dueAfter: params.dueAfter,
         dueBefore: params.dueBefore,
         startAfter: params.startAfter,

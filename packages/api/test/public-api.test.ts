@@ -21,6 +21,7 @@ type Issue = {
   tags?: string[];
   dueAt: string | null;
   startAt: string | null;
+  resolvedAt: string | null;
   updatedAt: string;
   url: string;
 };
@@ -194,6 +195,7 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   assert.equal(first.title, "Ship the public API");
   assert.equal(first.description, "Agents need **access**.");
   assert.equal(first.status.name, "Todo");
+  assert.equal(first.resolvedAt, null);
   assert.equal(first.priority?.name, "High");
   assert.deepEqual(first.assignee, { id: member.id, name: "member", email: member.email });
   assert.equal(first.dueAt, "2026-12-10T00:00:00.000Z");
@@ -668,6 +670,21 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
 
   // Zero in any spelling is an empty upload, not an oversized one.
   await error(await call("POST", `/issues/${first.id}/attachments?filename=empty.txt`, token, new Uint8Array(0), { "content-length": "00" }), 422);
+
+  const patchFirst = async (body: { status?: string; title?: string }) =>
+    ok<Issue>(await call("PATCH", `/issues/${first.id}`, token, body));
+  const done = await patchFirst({ status: "Done" });
+  assert.ok(done.resolvedAt);
+  const completion = encodeURIComponent(done.resolvedAt);
+  assert.deepEqual(await keys(`project=${p.id}&resolvedAfter=${completion}`), [first.key]);
+  assert.deepEqual(await keys(`project=${p.id}&resolvedBefore=${completion}`), []);
+  await trpc("issues.saveOption", owner, { projectId: p.id, kind: "state", name: "Shipped", trigger: "finished" });
+  assert.equal((await patchFirst({ status: "Shipped" })).resolvedAt, done.resolvedAt);
+  assert.equal((await patchFirst({ title: "Keep completion time" })).resolvedAt, done.resolvedAt);
+  assert.equal((await patchFirst({ status: "Cancelled" })).resolvedAt, null);
+  assert.deepEqual(await keys(`project=${p.id}&resolvedAfter=${completion}`), []);
+  assert.ok((await patchFirst({ status: "Done" })).resolvedAt! > done.resolvedAt);
+  assert.equal((await patchFirst({ status: "Todo" })).resolvedAt, null);
 
   // Removed members lose search, detail and issue reads at once.
   await pool.query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [p.id, member.id]);

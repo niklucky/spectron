@@ -28,6 +28,7 @@ export type Issue = {
   links?: IssueLink[];
   startAt: string | null;
   dueAt: string | null;
+  resolvedAt?: string | null;
   estimateSeconds: number | null;
   createdAt: string;
   updatedAt: string;
@@ -137,6 +138,7 @@ export function issueDetail(issue: Issue) {
     facts([
       ["Created", day(issue.createdAt)],
       ["Updated", minute(issue.updatedAt)],
+      ["Resolved", issue.resolvedAt ? minute(issue.resolvedAt) : null],
       ["Jira", issue.jiraKey],
     ]),
     issue.url,

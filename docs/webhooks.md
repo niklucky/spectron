@@ -29,6 +29,8 @@ Event types and projects are required matches when configured. By default, `--ma
 | `mention.created` | Issue title, description, or comment text newly mentions a project member. The payload identifies the person, the source and a short excerpt. |
 | `ping` | An endpoint owner tests a receiver. Spectron sends the event only to that endpoint. |
 
+Issue snapshots include `data.issue.resolved_at`. Its value is null when the completion time is unknown or the issue is outside Done.
+
 All events have the [version 1.0 envelope](../schemas/webhook-envelope-1.0.json). Use `type` for routing, `subject` for the primary resource, `context` for its project and parent issue when applicable, `links.html` to open Spectron, and `data` for the event-specific fields. Treat unknown fields and event types as forward-compatible additions. Endpoint settings accept major version `"1"`. The header and body give the full version being sent.
 
 Use `relevance.priority_rank` for priority routing. Spectron uses 0 for none, 1 for low, 2 for medium, 3 for high, and 4 for urgent. Issue and comment snapshots use Spectron's IDs and issue keys. A person's `handle` can be null because Spectron uses account display names rather than registered handles. Plain `@nik` resolves to a matching single-token display name within the project. Comments also support Spectron's typed mentions, which are represented as `<@member-id>` in the Markdown payload. Edits emit only newly added mentions.

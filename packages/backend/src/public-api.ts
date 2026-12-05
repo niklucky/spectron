@@ -60,6 +60,8 @@ export type IssueSearch = {
   createdBefore?: Date | undefined;
   updatedAfter?: Date | undefined;
   updatedBefore?: Date | undefined;
+  resolvedAfter?: Date | undefined;
+  resolvedBefore?: Date | undefined;
   dueAfter?: Date | undefined;
   dueBefore?: Date | undefined;
   startAfter?: Date | undefined;
@@ -507,6 +509,7 @@ export function createPublicApiService(db: Database, appURL: string) {
       };
       range(issue.createdAt, input.createdAfter, input.createdBefore);
       range(issue.updatedAt, input.updatedAfter, input.updatedBefore);
+      range(issue.resolvedAt, input.resolvedAfter, input.resolvedBefore);
       range(issue.finishAt, input.dueAfter, input.dueBefore, true);
       range(issue.startAt, input.startAfter, input.startBefore, true);
 
@@ -638,6 +641,7 @@ export function createPublicApiService(db: Database, appURL: string) {
       estimateSeconds: i.estimateTime,
       createdAt: i.createdAt.toISOString(),
       updatedAt: i.updatedAt.toISOString(),
+      resolvedAt: i.resolvedAt?.toISOString() ?? null,
       deletedAt: i.deletedAt?.toISOString() ?? null,
       url: issueURL(i.projectId, i.id),
     };

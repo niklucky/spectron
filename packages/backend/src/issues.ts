@@ -189,6 +189,7 @@ const summary = (
   ...row,
   startAt: issueTimestamp(row.startAt),
   finishAt: issueTimestamp(row.finishAt),
+  resolvedAt: row.resolvedAt?.toISOString() ?? null,
   authorId: row.authorId ?? row.externalAuthorId!,
   assigneeId: row.assigneeId ?? row.externalAssigneeId,
   key: `${prefix}-${row.number}`,
@@ -1005,6 +1006,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           issueId: row.id,
           actorUserId: userId,
           action: "updated",
+          createdAt: updated!.updatedAt,
           changes: diff,
         });
         if (values.tagIds !== undefined) await setIssueTags(tx, p.id, row.id, values.tagIds);

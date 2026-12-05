@@ -1208,6 +1208,36 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
   assert.equal(released.importProgress?.status, "queued");
   await worker.tick();
   assert.equal((await reader.get("owner", p.id))?.importProgress?.status, "finished");
+
+  const historical: JiraIssue = {
+    id: "909",
+    key: "TEAM-909",
+    fields: {
+      ...remote.fields,
+      summary: "Historically completed",
+      status: { id: "3", name: "Done", statusCategory: { key: "done" } },
+      attachment: [],
+      resolutiondate: null,
+    },
+  };
+  remoteMap.set(historical.id, historical);
+  const importHistorical = async () => {
+    const { id } = await jira.import("owner", p.id, historical.id);
+    return (await issues.list("owner", p.id)).find((issue) => issue.id === id)!;
+  };
+  const withoutDate = await importHistorical();
+  assert.equal(withoutDate.resolvedAt, null);
+  historical.fields.resolutiondate = "2026-01-03T11:00:00.000+0300";
+  const backfilled = await importHistorical();
+  assert.equal(backfilled.resolvedAt, "2026-01-03T08:00:00.000Z");
+  assert.equal(backfilled.updatedAt, withoutDate.updatedAt);
+  historical.fields.resolutiondate = "2026-01-04T11:00:00.000+0300";
+  historical.fields.summary = "Updated after completion";
+  const refreshed = await importHistorical();
+  assert.equal(refreshed.resolvedAt, backfilled.resolvedAt);
+  historical.fields.status = { id: "1", name: "Open" };
+  assert.equal((await importHistorical()).resolvedAt, null);
+
   await projects.archive("owner", p.id);
   await assert.rejects(
     jira.import("owner", p.id, imported.id),
