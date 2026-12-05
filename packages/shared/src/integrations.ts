@@ -167,7 +167,7 @@ export type TrackerConnection = Omit<TrackerConfigInput, "token"> & {
 type TrackerOption = { id: string; key?: string; name?: string; display?: string; type?: string };
 export type TrackerMetadata = {
   statuses: TrackerOption[];
-  priorities: TrackerOption[];
+  priorities: (TrackerOption & { available?: boolean | null })[];
   issueTypes: TrackerOption[];
   fields: (TrackerOption & { schema?: { type?: string } })[];
   users: { id: string; display: string }[];

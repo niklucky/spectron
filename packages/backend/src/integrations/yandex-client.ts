@@ -92,6 +92,12 @@ export interface YTStatus {
   type?: string;
 }
 
+interface YTPriority {
+  id: string;
+  key: string;
+  name: string;
+}
+
 export interface YTField {
   id: string;
   key?: string;
@@ -161,7 +167,7 @@ export class YandexTrackerClient {
     return headers;
   }
 
-  private async requestResponse(
+  private async fetchResponse(
     method: string,
     path: string,
     body?: unknown,
@@ -174,9 +180,8 @@ export class YandexTrackerClient {
       }
     }
 
-    let res: Response;
     try {
-      res = await fetch(url.toString(), {
+      return await fetch(url.toString(), {
         method,
         signal: AbortSignal.timeout(30000),
         headers: this.headers(),
@@ -189,6 +194,15 @@ export class YandexTrackerClient {
         path,
       );
     }
+  }
+
+  private async requestResponse(
+    method: string,
+    path: string,
+    body?: unknown,
+    params?: Record<string, string>,
+  ) {
+    const res = await this.fetchResponse(method, path, body, params);
     if (!res.ok) {
       await res.body?.cancel();
       throw new YTApiError(
@@ -470,8 +484,50 @@ export class YandexTrackerClient {
 
   // ── Priorities ───────────────────────────────────────────────────────────────
 
-  async getPriorities(): Promise<YTStatus[]> {
-    return this.request<YTStatus[]>("GET", "/priorities");
+  async getPriorities(): Promise<YTPriority[]> {
+    const priorities = await this.request<Array<Omit<YTPriority, "id"> & { id: string | number }>>("GET", "/priorities");
+    return priorities.map((priority) => ({ ...priority, id: String(priority.id) }));
+  }
+
+  async acceptsIssuePriority(queue: string, priorityId: string): Promise<boolean | null> {
+    const path = "/issues/";
+    try {
+      // Tracker reports priority errors alongside invalid references. The title
+      // also exceeds Tracker's 32,766-character limit independently of those references.
+      const response = await this.fetchResponse("POST", path, {
+        queue,
+        summary: "Spectron priority validation".padEnd(32767, "."),
+        type: -1,
+        assignee: { id: "-1" },
+        priority: { id: priorityId },
+        unique: `spectron:priority-validation:${queue}`,
+      }, { notify: "false" });
+      if (response.status === 422) {
+        const body = await response.json().catch(() => null) as { errors?: Record<string, unknown> } | null;
+        const errors = body?.errors;
+        if (typeof errors?.type === "string" && typeof errors.assignee === "string")
+          return !Object.hasOwn(errors, "priority");
+      } else {
+        await response.body?.cancel();
+        if (response.ok) throw new Error("Tracker unexpectedly accepted an invalid priority validation request.");
+      }
+    } catch (error) {
+      if (!(error instanceof YTApiError)) throw error;
+    }
+    // Read-only tokens and responses without field-level validation have no export evidence.
+    return null;
+  }
+
+  async getQueuePriorities(queue: string): Promise<Array<YTPriority & { available: boolean | null }>> {
+    const priorities = await this.getPriorities();
+    const checked: Array<YTPriority & { available: boolean | null }> = [];
+    for (const priority of priorities) {
+      const available = await this.acceptsIssuePriority(queue, priority.id);
+      if (available === null)
+        return [...checked, ...priorities.slice(checked.length).map((value) => ({ ...value, available: null }))];
+      checked.push({ ...priority, available });
+    }
+    return checked;
   }
 
   // ── Issue types ──────────────────────────────────────────────────────────────

@@ -116,6 +116,37 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
   assert.deepEqual(JSON.parse(calls.at(-1)!.init.body as string), { "snapshot+two": "token-for-clear" });
   assert.deepEqual(await client.getIssueTypes(), [{ id: "1", key: "task", name: "Задача" }]);
 });
+test("queue priorities come from Tracker validation without creating issues", async (t) => {
+  const priorityErrors = { type: "No such type", assignee: "No such user" };
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === "/v3/priorities")
+      return Response.json([
+        { id: 3, key: "normal", name: "Normal" },
+        { id: 7, key: "important", name: "Important" },
+        { id: 9, key: "unknown", name: "Unknown" },
+      ]);
+    assert.equal(url.pathname, "/v3/issues/");
+    assert.equal(url.searchParams.get("notify"), "false");
+    assert.equal(init.method, "POST");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.queue, "TEAM");
+    assert.equal(body.summary.length, 32767);
+    assert.equal(body.type, -1);
+    assert.deepEqual(body.assignee, { id: "-1" });
+    assert.equal(body.unique, "spectron:priority-validation:TEAM");
+    if (body.priority.id === "9") return new Response("TOKEN echoed", { status: 403 });
+    const errors = body.priority.id === "7"
+      ? { ...priorityErrors, priority: "Important is not allowed" }
+      : priorityErrors;
+    return Response.json({ errors }, { status: 422 });
+  });
+  const client = new YandexTrackerClient("secret", undefined, "org");
+  assert.deepEqual((await client.getQueuePriorities("TEAM")).map(({ id, available }) => [id, available]), [
+    ["3", true], ["7", false], ["9", null],
+  ]);
+  assert.equal(await client.acceptsIssuePriority("TEAM", "9"), null);
+});
 test("database import/push, mappings, typed fields, permissions, repeat sync and conflicts", async (t) => {
   const connection =
     process.env.TEST_DATABASE_URL ||
@@ -233,6 +264,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   let commentReads = 0;
   let failImportComments = false;
   const importBounds: (Date | undefined)[] = [];
+  let canVerifyPriorities = true;
+  const priorityChecks: string[] = [];
   class Fake extends YandexTrackerClient {
     override async getQueue() {
       return { id: "queue-id", key: "TEAM", name: "Team" };
@@ -241,7 +274,18 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       return [{ id: "open", key: "open", display: "Open" }];
     }
     override async getPriorities() {
-      return [];
+      return [
+        { id: "3", key: "normal", name: "Normal" },
+        { id: "7", key: "important", name: "Important" },
+      ];
+    }
+    override async acceptsIssuePriority(_queue: string, priorityId: string) {
+      priorityChecks.push(priorityId);
+      const { rows: [lock] } = await pool.query(
+        "select pg_try_advisory_xact_lock(hashtext($1)) as acquired", [`tracker:${p.id}`],
+      );
+      assert.equal(lock.acquired, true, "Tracker verification must run outside the save transaction");
+      return canVerifyPriorities ? priorityId === "3" : null;
     }
     override async getIssueTypes() {
       return [{ id: "1", key: "task", name: "Задача" }];
@@ -421,6 +465,37 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   const metadata = await tracker.metadata("owner", p.id);
   assert.equal(metadata.statuses[0]!.id, "open");
   assert.deepEqual(metadata.issueTypes, [{ id: "1", key: "task", name: "Задача" }]);
+  assert.deepEqual(metadata.priorities.map(({ id, available }) => [id, available]), [["3", true], ["7", false]]);
+  const localPriority = (await issues.settings("owner", p.id)).priorities[0]!;
+  await assert.rejects(tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { 7: localPriority.id },
+  } }), /TEAM does not accept priority Important/);
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, {});
+  await tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { normal: localPriority.id },
+  } });
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 3: localPriority.id });
+  const otherPriority = (await issues.settings("owner", p.id)).priorities[1]!;
+  await pool.query("update project_integrations set mappings = jsonb_set(mappings, '{priorities}', $1) where project_id=$2",
+    [JSON.stringify({ normal: localPriority.id, important: otherPriority.id }), p.id]);
+  for (const duplicate of [null, otherPriority.id]) {
+    await assert.rejects(tracker.save("owner", { ...input, token: undefined, mappings: {
+      ...input.mappings, priorities: { normal: localPriority.id, 3: duplicate },
+    } }), /Choose one mapping for each Tracker priority/);
+  }
+  priorityChecks.length = 0;
+  await tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { 3: localPriority.id, 7: otherPriority.id },
+  } });
+  assert.deepEqual(priorityChecks, [], "Canonicalizing an untouched legacy alias must not reverify it");
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 3: localPriority.id, 7: otherPriority.id });
+  canVerifyPriorities = false;
+  await tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { 7: localPriority.id },
+  } });
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 7: localPriority.id });
+  canVerifyPriorities = true;
+  await tracker.save("owner", { ...input, token: undefined });
   assert.equal(
     (await db.select().from(schema.project))[0]!.externalId,
     "queue-id",

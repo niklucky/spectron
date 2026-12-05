@@ -321,7 +321,9 @@ export function YandexSettings({
     const found: [Kind, string, string][] = [];
     if (!metadata) return found;
     for (const kind of ["statuses", "priorities", "issueTypes", "fields"] as const) {
-      const remote = kind === "fields" ? customFields(metadata) : metadata[kind];
+      const remote = kind === "fields" ? customFields(metadata)
+        : kind === "priorities" ? metadata.priorities.filter((priority) => priority.available !== false)
+        : metadata[kind];
       // A value an entry outside Tracker's current list still holds is taken too.
       const taken = new Set(Object.values(mappings[kind]));
       for (const [id, value] of Object.entries(matchTrackerMappings(kind, remote, local[kind], mappings[kind])))
@@ -542,6 +544,7 @@ export function YandexSettings({
 
   const fieldInfo = new Map(metadata ? customFields(metadata).map((field) => [String(field.id), field]) : []);
   const statusInfo = new Map(metadata?.statuses.map((status) => [String(status.id), status]));
+  const priorityInfo = new Map(metadata?.priorities.map((priority) => [String(priority.id), priority]));
   const unmappedStatuses = metadata ? metadata.statuses.filter((status) => !mappings.statuses[String(status.id)]).length : 0;
   // Entries that had to be left out are a change to save, too.
   const dirty = !!draft || stale > 0;
@@ -749,6 +752,19 @@ export function YandexSettings({
                       <MappingList>
                         {visible.map((row) => {
                           const value = mappings[kind][row.id] ?? "";
+                          const priority = priorityInfo.get(row.id);
+                          if (kind === "priorities" && metadata && (!priority || priority.available === false)) {
+                            return (
+                              <MappingRow key={row.id} name={row.name} hint="Unavailable in this queue.">
+                                {value && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate">{local.priorities.find((item) => item.id === value)?.name}</span>
+                                    <Button variant="secondary" size="sm" onClick={() => map("priorities", row.id, null)}>Clear mapping</Button>
+                                  </div>
+                                )}
+                              </MappingRow>
+                            );
+                          }
                           const field = kind === "fields" ? fieldInfo.get(row.id) : undefined;
                           const hintId = field ? `tracker-field-${row.id}` : undefined;
                           const option = creating?.kind === kind && creating.remoteId === row.id ? creating : null;
@@ -759,7 +775,9 @@ export function YandexSettings({
                               key={row.id}
                               name={row.name}
                               hintId={hintId}
-                              hint={field && `Tracker type: ${field.schema?.type ?? field.type ?? "unknown"}`}
+                              hint={kind === "priorities" && priority?.available === null
+                                ? "Export availability unverified."
+                                : field && `Tracker type: ${field.schema?.type ?? field.type ?? "unknown"}`}
                               note={suggested.has(`${kind}:${row.id}`) && <span className="shrink-0 text-xs text-ink-3">Suggested</span>}
                               below={
                                 option && (
