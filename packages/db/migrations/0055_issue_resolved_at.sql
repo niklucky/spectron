@@ -28,3 +28,5 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER issue_resolved_at BEFORE INSERT OR UPDATE OF state_id, resolved_at ON issues
 FOR EACH ROW EXECUTE FUNCTION maintain_issue_resolved_at();
+--> statement-breakpoint
+ALTER TABLE "integration_entities" ADD COLUMN "pending_transition" boolean DEFAULT false NOT NULL;

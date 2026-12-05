@@ -20,6 +20,7 @@ type Issue = {
   parent: { id: string; key: string } | null;
   tags?: string[];
   dueAt: string | null;
+  createdAt: string;
   startAt: string | null;
   resolvedAt: string | null;
   updatedAt: string;
@@ -685,6 +686,10 @@ test("Public API: tokens, issues, filters, comments, mentions and files", async 
   assert.deepEqual(await keys(`project=${p.id}&resolvedAfter=${completion}`), []);
   assert.ok((await patchFirst({ status: "Done" })).resolvedAt! > done.resolvedAt);
   assert.equal((await patchFirst({ status: "Todo" })).resolvedAt, null);
+  const createdDone = await ok<Issue>(
+    await call("POST", "/issues", token, { project: p.id, title: "Already done", status: "Done" }), 201,
+  );
+  assert.equal(createdDone.resolvedAt, createdDone.createdAt);
 
   // Removed members lose search, detail and issue reads at once.
   await pool.query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [p.id, member.id]);

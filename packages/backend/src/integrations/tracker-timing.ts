@@ -12,7 +12,7 @@ const workday = 8 * hour;
 const workweek = 5 * workday;
 const estimateUnits = { d: workday, h: hour, m: 60 } as const;
 
-function importEstimate(value: YTIssue["estimation"]) {
+function parseEstimate(value: YTIssue["estimation"]) {
   if (value == null) return null;
   const short = /^(\d+)([dhm])$/i.exec(value);
   const iso = /^P(?=\d|T\d)(?:(\d+)W)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(value);
@@ -23,8 +23,12 @@ function importEstimate(value: YTIssue["estimation"]) {
     const [, weeks = "0", days = "0", hours = "0", minutes = "0", secondsPart = "0"] = iso;
     seconds = Number(weeks) * workweek + Number(days) * workday + Number(hours) * hour + Number(minutes) * 60 + Number(secondsPart);
   }
-  if (!Number.isInteger(seconds) || seconds > 2147483647)
-    throw new IssueInputError("Tracker returned an invalid estimate.");
+  return Number.isInteger(seconds) && seconds <= 2147483647 ? seconds : undefined;
+}
+
+function importEstimate(value: YTIssue["estimation"]) {
+  const seconds = parseEstimate(value);
+  if (seconds === undefined) throw new IssueInputError("Tracker returned an invalid estimate.");
   return seconds;
 }
 
@@ -83,6 +87,6 @@ export function exportTrackerTiming(issue: IssueTiming): Record<TrackerTimingFie
 }
 
 export function trackerTimingValue(remote: YTIssue, key: TrackerTimingField) {
-  if (key === "estimation") return remote.estimation ?? null;
+  if (key === "estimation") return parseEstimate(remote.estimation) ?? remote.estimation ?? null;
   return (key === "deadline" ? deadlineDate(remote.deadline) : remote.start)?.slice(0, 10) ?? null;
 }

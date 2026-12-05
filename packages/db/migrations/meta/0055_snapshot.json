@@ -3316,6 +3316,13 @@
           "notNull": true,
           "default": false
         },
+        "pending_transition": {
+          "name": "pending_transition",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "local_updated_at": {
           "name": "local_updated_at",
           "type": "timestamp with time zone",

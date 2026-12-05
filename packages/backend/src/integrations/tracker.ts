@@ -275,6 +275,7 @@ export function createTrackerService(
     localId: string,
     localUpdatedAt: Date,
     remote: { id: string; updatedAt: string; key?: string },
+    pendingTransition = false,
   ) {
     await db.transaction(async (tx) => {
       const values = {
@@ -285,6 +286,7 @@ export function createTrackerService(
         externalKey: remote.key ?? null,
         localUpdatedAt,
         remoteUpdatedAt: remote.updatedAt,
+        pendingTransition,
       };
       await tx
         .insert(entity)
@@ -397,13 +399,14 @@ export function createTrackerService(
   ) {
     const values = exportTrackerTiming(row);
     const changed = trackerTimingKeys.filter((key) =>
-      !c.mappings.fields[key] && values[key] !== (remote ? trackerTimingValue(remote, key) : null),
+      !c.mappings.fields[key] &&
+      (key === "estimation" ? row.estimateTime : values[key]) !== (remote ? trackerTimingValue(remote, key) : null),
     );
     // Older links have no timing baseline. Only replace populated Tracker
     // fields after an edit to that field or an explicit overwrite.
     const replacesTrackerTiming = (key: (typeof trackerTimingKeys)[number]) =>
       remote && trackerTimingValue(remote, key) !== null;
-    const history = link && !overwrite && changed.some(replacesTrackerTiming)
+    const history = link && link.localUpdatedAt.getTime() !== 0 && !overwrite && changed.some(replacesTrackerTiming)
       ? await db.select({ changes: issueHistory.changes }).from(issueHistory).where(and(
         eq(issueHistory.issueId, row.id), eq(issueHistory.entityType, "issue"),
         eq(issueHistory.action, "updated"), gt(issueHistory.createdAt, link.localUpdatedAt),
@@ -456,7 +459,7 @@ export function createTrackerService(
       if (current && link) {
         await repairIssueCreation(tx, current, link, createdAt);
         const remoteUnchanged = link.remoteUpdatedAt === remote.updatedAt;
-        const localEdited = current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
+        const localEdited = link.pendingTransition || current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
         if (!overwriteConflicts && (remoteUnchanged || localEdited)) {
           const conflict = remoteUnchanged ? null : new IssueConflictError(
             `${remote.key} has local edits. Push them before importing remote changes.`,
@@ -613,6 +616,7 @@ export function createTrackerService(
         externalKey: remote.key,
         localUpdatedAt: row.updatedAt,
         remoteUpdatedAt: remote.updatedAt,
+        pendingTransition: false,
       };
       await tx
         .insert(entity)
@@ -1238,11 +1242,12 @@ export function createTrackerService(
         const backfillTypes = Object.entries(mappings.issueTypes ?? {}).some(
           ([remote, local]) => local && local !== old?.mappings.issueTypes?.[remote],
         );
-        const rescanQueue = targetChanged || backfillTypes;
+        const backfillTiming = trackerTimingKeys.some((key) => old?.mappings.fields[key] && !mappings.fields[key]);
+        const rescanQueue = targetChanged || backfillTypes || backfillTiming;
         const resetScan = rescanQueue || !!input.token;
         if (old && resetScan)
           await tx.delete(trackerIncrementalIssue).where(eq(trackerIncrementalIssue.integrationId, old.id));
-        if (old && backfillTypes)
+        if (old && (backfillTypes || backfillTiming))
           await tx.update(trackerImportRetry).set({ availableAt: new Date() })
             .where(eq(trackerImportRetry.integrationId, old.id));
         const values = { ...input, mappings, token };
@@ -1377,6 +1382,7 @@ export function createTrackerService(
               if (
                 (!target?.commentId && !target?.worklogId) && (overwriteConflicts ||
                 !link ||
+                link.pendingTransition ||
                 row.updatedAt.getTime() !== link.localUpdatedAt.getTime())
               ) {
                 if (
@@ -1485,12 +1491,13 @@ export function createTrackerService(
                       unique: row.id,
                     } as Parameters<YandexTrackerClient["createIssue"]>[0]);
                 }
-                // Persist identity before the separate transition call, even if the transition fails.
-                await checkpoint(c, "issue", row.id, new Date(0), remote);
                 if (
                   String(remote.status?.id) !== status &&
                   remote.status?.key !== status
                 ) {
+                  // The fields have been sent. Retain their checkpoint separately
+                  // from the pending transition so a retry only sees later edits.
+                  await checkpoint(c, "issue", row.id, row.updatedAt, remote, true);
                   const transitions = await client.getTransitions(remote.key);
                   const transition = transitions.find(
                     (t) => String(t.to.id) === status || t.to.key === status,
@@ -1520,7 +1527,7 @@ export function createTrackerService(
                   summary: r.summary, description: r.description,
                   status: r.status?.id, priority: r.priority?.id,
                   assignee: r.assignee ? trackerUserId(r.assignee) : null,
-                  estimation: r.estimation ?? null, start: r.start ?? null,
+                  estimation: trackerTimingValue(r, "estimation"), start: r.start ?? null,
                   deadline: trackerTimingValue(r, "deadline"),
                   deadlineType: typeof r.deadline === "object" ? r.deadline?.deadlineType : undefined,
                   fields: Object.fromEntries(Object.entries(c.mappings.fields).filter(([, local]) => !!local).map(([key]) => [key, r[key]])),

@@ -1111,6 +1111,7 @@ export const integrationEntity = pgTable(
     externalId: text("external_id").notNull(),
     externalKey: text("external_key"),
     preserveAuthor: boolean("preserve_author").notNull().default(false),
+    pendingTransition: boolean("pending_transition").notNull().default(false),
     localUpdatedAt: timestamp("local_updated_at", {
       withTimezone: true,
     }).notNull(),

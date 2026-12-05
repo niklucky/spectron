@@ -1121,6 +1121,10 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     await tracker.run("owner", p.id, "import");
     const { id } = await getTimed();
     const scope = { projectId: p.id, id };
+    const pushTimed = (overwrite = false) => tracker.run("owner", p.id, "push", overwrite, { issueId: id });
+    await issues.update("owner", { ...scope, estimateTime: 3600 });
+    await issues.update("owner", { ...scope, estimateTime: null });
+    await pushTimed();
 
     // Simulate an existing link whose Tracker timing was previously ignored.
     const trackerTiming = {
@@ -1129,8 +1133,12 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       deadline: { date: "2026-09-11T00:00:00.000+0300", deadlineType: "date" },
     } as const;
     Object.assign(timed, trackerTiming);
-    await issues.update("owner", { ...scope, title: "Title only" });
-    await tracker.run("owner", p.id, "push", false, { issueId: id });
+    await issues.update("owner", { ...scope, title: "Move without changing timing", stateId: progress.id });
+    allowTransition = false;
+    await assert.rejects(pushTimed(), /no transition/);
+    allowTransition = true;
+    assert.deepEqual((await pushTimed()).errors, []);
+    assert.equal(timed.status?.id, "progress");
     assert.equal(timed.estimation, trackerTiming.estimation);
     assert.equal(timed.start, trackerTiming.start);
     assert.deepEqual(timed.deadline, trackerTiming.deadline);
@@ -1141,6 +1149,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     assert.equal(imported.estimateTime, (48 * 60 + 150) * 60);
     assert.equal(imported.startAt, "2026-09-10T00:00:00.000Z");
     assert.equal(imported.finishAt, "2026-09-11T00:00:00.000Z");
+    await pushTimed(true);
+    assert.equal(timed.estimation, trackerTiming.estimation, "Equivalent estimates stay in their original Tracker format");
 
     timed.estimation = "2h";
     timed.start = null;
@@ -1168,9 +1178,36 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     await tracker.run("owner", p.id, "push", false, { issueId: id });
     assert.equal(timed.start, "2026-09-13");
 
+    await makeDue();
+    await tracker.runScheduledImports(() => false);
+    const [beforeBackfill] = await db.select().from(schema.projectIntegration);
+    assert.ok(beforeBackfill?.scheduledImportWatermark);
     await saveStartMapping(null);
-    await tracker.run("owner", p.id, "import");
+    const [afterBackfill] = await db.select().from(schema.projectIntegration);
+    assert.equal(afterBackfill?.scheduledImportWatermark, null);
+    await makeDue();
+    await tracker.runScheduledImports(() => false);
     assert.equal((await getTimed()).startAt, "2026-09-13T00:00:00.000Z");
+
+    const done = (await issues.settings("owner", p.id)).states.find((state) => state.trigger === "finished")!;
+    const shipped = await issues.saveOption("owner", { projectId: p.id, kind: "state", name: "Shipped", trigger: "finished" });
+    await tracker.save("owner", {
+      ...input, token: undefined, mappings: {
+        ...mappings, issueTypes: { ...mappings.issueTypes, 2: null },
+        statuses: { ...mappings.statuses, done: done.id },
+      },
+    });
+    const historical: YTIssue = {
+      ...timed, id: "historical", key: "TEAM-24", summary: "Completed in Tracker",
+      status: { id: "done", key: "done", display: "Done" },
+    };
+    remoteIssues.push(historical);
+    await tracker.run("owner", p.id, "import");
+    const completed = (await issues.list("owner", p.id)).find((item) => item.externalId === historical.id)!;
+    assert.equal(completed.stateId, done.id);
+    assert.equal(completed.resolvedAt, null);
+    const moved = await issues.update("owner", { projectId: p.id, id: completed.id, stateId: shipped.id });
+    assert.equal(moved.resolvedAt, null);
   });
 });
 
