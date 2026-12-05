@@ -1028,6 +1028,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     assert.equal((await getUnmapped()).issueTypeId, bug.id);
 
     await issues.deleteOption("owner", { projectId: p.id, kind: "type", id: bug.id });
+    await tracker.save("owner", { ...input, token: undefined, mappings: existing.mappings });
+    assert.deepEqual((await tracker.get("owner", p.id))!.mappings.issueTypes, { 1: task.id, 2: bug.id });
     remoteIssues.push({ ...unmapped, id: "removed-type", key: "TEAM-22", summary: "Issue with a removed type mapping" });
     const afterDeletion = await tracker.run("owner", p.id, "import");
     assert.equal(afterDeletion.errors.length, 1, "Only the pending title conflict is reported");

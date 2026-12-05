@@ -1119,6 +1119,7 @@ export function createTrackerService(
       return db.transaction(async (tx) => {
         await lock(tx, input.projectId);
         await issueAccess(tx, actor, input.projectId, true, true);
+        await validateMappings(tx, input.projectId, input.mappings);
         const [old] = await tx
           .select()
           .from(integration)
@@ -1129,9 +1130,9 @@ export function createTrackerService(
             old.organizationType !== input.organizationType);
         const mappings = {
           ...input.mappings,
+          // Older clients omit issue types when saving other mappings.
           issueTypes: input.mappings.issueTypes ?? (targetChanged ? undefined : old?.mappings.issueTypes),
         };
-        await validateMappings(tx, input.projectId, mappings);
         if (targetChanged) {
           const [synced] = await tx
             .select({ localId: entity.localId })

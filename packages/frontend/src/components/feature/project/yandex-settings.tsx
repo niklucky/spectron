@@ -666,7 +666,7 @@ export function YandexSettings({
         <>
           <SettingsSection
             title="Field mapping"
-            description="How Tracker statuses, priorities, people and fields correspond to this project."
+            description="How Tracker statuses, priorities, issue types, people and fields correspond to this project."
             actions={
               <>
                 <Button variant="ghost" size="sm" disabled={locked || metadataLoading} onClick={() => setMetadataRevision((value) => value + 1)}>
@@ -680,7 +680,7 @@ export function YandexSettings({
             {metadataLoading && (
               <p role="status" className="flex items-center gap-2 text-sm text-ink-3">
                 <Spinner size={13} />
-                Loading statuses, priorities, users and fields from Tracker…
+                Loading options from Tracker…
               </p>
             )}
             {metadataError && (
