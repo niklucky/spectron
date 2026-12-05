@@ -29,6 +29,10 @@ const metadata: TrackerMetadata = {
     { id: "2", key: "minor", display: "Незначительный" },
     { id: "1", key: "trivial", display: "Тривиальный" },
   ],
+  issueTypes: [
+    { id: "1", key: "task", name: "Задача" },
+    { id: "2", key: "bug", name: "Ошибка" },
+  ],
   users: ["Marina Orlova", "Alexey Smirnov", "Dina Karimova", "Pavel Zotov", "Olga Belova", "Timur Akhmetov", "Vera Lind", "Igor Nesterov", "Sofia Marchenko", "Roman Kuzin"]
     .map((display, index) => ({ id: String(1130000000000 + index), display })),
   fields: [
@@ -54,6 +58,10 @@ export function TrackerSettingsDemo() {
         { ...option("s4", "Closed", 3), trigger: "finished", isDefault: false },
       ],
       priorities: [option("p1", "Critical", 0), option("p2", "Normal", 1), option("p3", "Low", 2)],
+      issueTypes: [
+        { ...option("t1", "Task", 0), isDefault: true },
+        { ...option("t2", "Bug", 1), isDefault: false },
+      ],
       fields: [
         { id: "f1", name: "Start date", type: "date", externalId: null },
         { id: "f2", name: "Customer", type: "text", externalId: null },

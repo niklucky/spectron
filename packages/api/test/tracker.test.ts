@@ -70,6 +70,8 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
         : Response.json({ id: "found" });
     if (url.includes("SECRET"))
       return new Response("TOKEN echoed", { status: 401 });
+    if (new URL(url).pathname === "/v3/issuetypes")
+      return Response.json([{ id: 1, key: "task", name: "Задача" }]);
     return Response.json([]);
   });
   const client = new YandexTrackerClient("secret", undefined, "org");
@@ -112,6 +114,7 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
   assert.equal(await client.getUpdatedIssueRefs("SCROLL", updatedAfter, async () => pages++ > 0), null);
   assert.match(calls.at(-1)!.url, /\/system\/search\/scroll\/_clear$/);
   assert.deepEqual(JSON.parse(calls.at(-1)!.init.body as string), { "snapshot+two": "token-for-clear" });
+  assert.deepEqual(await client.getIssueTypes(), [{ id: "1", key: "task", name: "Задача" }]);
 });
 test("database import/push, mappings, typed fields, permissions, repeat sync and conflicts", async (t) => {
   const connection =
@@ -209,7 +212,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     estimate: 3,
     due: "2026-09-07",
     reviewer: { id: "different-reference", uid: 101 },
-    type: { id: "task", key: "task", display: "Задача" },
+    type: { id: "1", key: "task", display: "Задача" },
   };
   const remoteIssues = [remote];
   const comments: YTComment[] = [
@@ -239,6 +242,9 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     }
     override async getPriorities() {
       return [];
+    }
+    override async getIssueTypes() {
+      return [{ id: "1", key: "task", name: "Задача" }];
     }
     override async getFields() {
       return [];
@@ -412,7 +418,9 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     ).rows[0].external_id,
     "jira-field",
   );
-  assert.equal((await tracker.metadata("owner", p.id)).statuses[0]!.id, "open");
+  const metadata = await tracker.metadata("owner", p.id);
+  assert.equal(metadata.statuses[0]!.id, "open");
+  assert.deepEqual(metadata.issueTypes, [{ id: "1", key: "task", name: "Задача" }]);
   assert.equal(
     (await db.select().from(schema.project))[0]!.externalId,
     "queue-id",
@@ -953,6 +961,83 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
   assert.deepEqual(await files.attachments("owner", p.id, local.id), []);
   assert.equal(downloads, 1);
+
+  await t.test("the next scheduled import fills blank issue types, including on unchanged issues", async () => {
+    await db.update(schema.exportSetting).set({ config: { ...exportSetting!.config, mode: "off" } });
+    const task = await issues.saveOption("owner", { projectId: p.id, kind: "type", name: "Task", color: null });
+    const bug = await issues.saveOption("owner", { projectId: p.id, kind: "type", name: "Bug", color: null });
+    const list = () => issues.list("owner", p.id);
+    const before = await list();
+    const clean = before.find((item) => item.externalId && item.externalId !== remote.id && item.id !== moving.id)!;
+    const trackerType = { id: "1", key: "task", display: "Задача" };
+    const cleanRemote = remoteIssues.find((item) => item.id === clean.externalId)!;
+    cleanRemote.type = trackerType;
+    remote.type = trackerType;
+    await issues.update("owner", { projectId: p.id, id: moving.id, issueTypeId: bug.id });
+    await issues.update("owner", { projectId: p.id, id: local.id, title: "Keep my local title" });
+    remote.summary = "Conflicting Tracker title";
+    remote.updatedAt = "type-backfill-conflict";
+    remoteIssues.push({ ...remote, id: "new-type", key: "TEAM-20", summary: "New typed issue" });
+
+    const existing = (await tracker.get("owner", p.id))!;
+    const mappings = { ...existing.mappings, issueTypes: { 1: task.id } };
+    await assert.rejects(tracker.save("owner", { ...input, token: undefined, mappings: {
+      ...mappings, issueTypes: { 1: task.id, 2: task.id },
+    } }), /distinct project value for each issue type/);
+    const [beforeMapping] = await db.select().from(schema.projectIntegration);
+    assert.ok(beforeMapping?.scheduledImportWatermark, "The connection has already completed a full scan");
+    await tracker.save("owner", { ...input, token: undefined, mappings });
+    await tracker.save("owner", { ...input, token: undefined, mappings: existing.mappings });
+    assert.deepEqual((await tracker.get("owner", p.id))!.mappings.issueTypes, { 1: task.id });
+
+    await tracker.schedule("owner", p.id, 1);
+    await makeDue();
+    const calls = importBounds.length;
+    await tracker.runScheduledImports(() => false);
+    const result = (await tracker.get("owner", p.id))!.lastScheduleResult!;
+    assert.deepEqual(importBounds.slice(calls), [undefined], result);
+    const after = await list();
+    assert.equal(after.find((item) => item.id === clean.id)?.issueTypeId, task.id, result);
+    assert.equal(after.find((item) => item.externalId === "new-type")?.issueTypeId, task.id);
+    assert.equal(after.find((item) => item.id === moving.id)?.issueTypeId, bug.id);
+    const conflict = after.find((item) => item.id === local.id)!;
+    assert.equal(conflict.issueTypeId, task.id);
+    assert.equal(conflict.title, "Keep my local title");
+    assert.match(result, /has local edits/);
+    const cleanCheckpoint = (await pool.query(
+      "select local_updated_at from integration_entities where entity_type='issue' and local_id=$1", [clean.id],
+    )).rows[0];
+    assert.equal(cleanCheckpoint.local_updated_at.toISOString(), after.find((item) => item.id === clean.id)?.updatedAt);
+
+    const repeated = await tracker.run("owner", p.id, "import");
+    assert.ok(repeated.errors.some((error) => error.includes("has local edits")));
+    const history = await issues.history("owner", p.id, clean.id);
+    assert.deepEqual(history.filter((entry) => entry.changes.issueTypeId).map((entry) => entry.changes.issueTypeId), [
+      { before: null, after: task.id },
+    ]);
+
+    const unmapped = { ...remote, id: "unmapped-type", key: "TEAM-21", type: { id: "2", key: "bug", display: "Ошибка" } };
+    remoteIssues.push(unmapped);
+    await tracker.run("owner", p.id, "import");
+    const getUnmapped = async () => (await list()).find((item) => item.externalId === unmapped.id)!;
+    assert.equal((await getUnmapped()).issueTypeId, null);
+    await tracker.save("owner", { ...input, token: undefined, mappings: {
+      ...mappings, issueTypes: { ...mappings.issueTypes, 2: bug.id },
+    } });
+    await tracker.run("owner", p.id, "import");
+    assert.equal((await getUnmapped()).issueTypeId, bug.id);
+
+    await issues.deleteOption("owner", { projectId: p.id, kind: "type", id: bug.id });
+    await tracker.save("owner", { ...input, token: undefined, mappings: existing.mappings });
+    assert.deepEqual((await tracker.get("owner", p.id))!.mappings.issueTypes, { 1: task.id, 2: bug.id });
+    remoteIssues.push({ ...unmapped, id: "removed-type", key: "TEAM-22", summary: "Issue with a removed type mapping" });
+    const afterDeletion = await tracker.run("owner", p.id, "import");
+    assert.equal(afterDeletion.errors.length, 1, "Only the pending title conflict is reported");
+    assert.match(afterDeletion.errors[0]!, /has local edits/);
+    const withRemovedType = (await list()).find((item) => item.externalId === "removed-type");
+    assert.equal(withRemovedType?.title, "Issue with a removed type mapping");
+    assert.equal(withRemovedType.issueTypeId, null);
+  });
 });
 
 test("Tracker suggestions match Russian names and keys without overwriting choices or ambiguous pairs", async () => {

@@ -137,6 +137,7 @@ export function matchJiraStatuses(
 export type TrackerMappings = {
   statuses: Record<string, string | null>;
   priorities: Record<string, string | null>;
+  issueTypes?: Record<string, string | null> | undefined;
   users: Record<string, string | null>;
   fields: Record<string, string | null>;
 };
@@ -167,6 +168,7 @@ type TrackerOption = { id: string; key?: string; name?: string; display?: string
 export type TrackerMetadata = {
   statuses: TrackerOption[];
   priorities: TrackerOption[];
+  issueTypes: TrackerOption[];
   fields: (TrackerOption & { schema?: { type?: string } })[];
   users: { id: string; display: string }[];
 };

@@ -6,7 +6,7 @@ The integration builds on the Yandex Tracker v3 client from `spectron-prototype`
 
 1. Store one Tracker queue connection per project, with encrypted credentials and owner-only configuration.
 2. Add project issue fields (Text, Date, Number, User), validated on every issue write.
-3. Map remote statuses, priorities, users and fields to local project values. Fields can be ignored.
+3. Map remote statuses, priorities, issue types, users and fields to local project values. Fields can be ignored.
 4. Import issues and comments, retain external identities, and update existing records on subsequent imports.
 5. Push local issue creation/updates and comment creation/updates to Tracker; perform status changes through transitions.
 6. Keep entity checkpoints for repeatability, concurrent sync exclusion, conflict reporting and explicit conflict resolution.
@@ -26,11 +26,13 @@ Open **Project settings → Fields** to create optional issue fields. Each field
 Open **Project settings → Integrations**:
 
 1. Select Yandex Tracker, choose Yandex Cloud / Identity Hub or Yandex 360, enter the organization ID, queue key and OAuth token. **Test connection** checks them without saving; **Connect Yandex Tracker** saves them.
-2. The page then loads Tracker statuses, priorities, global/local fields and users on its own, on every visit; **Refresh Tracker options** reloads them. A connection with nothing mapped gets its name matches filled in, ready to check and save.
+2. The page then loads Tracker statuses, priorities, issue types, global/local fields and users on its own, on every visit; **Refresh Tracker options** reloads them. A connection with nothing mapped gets its name matches filled in, ready to check and save.
 3. **Field mapping** is always editable; **Save** and **Discard** appear once something changed. Map statuses to project states; issues in a status without a state are skipped on import, and the page says how many statuses are left. Map priorities and users as needed. Send additional Tracker fields into project fields, or leave them ignored. **Create a state…**, **Create a priority…** and **Create a field…** in a row's picker add the option to the project right away, with an editable name and category or type, and select it. When unmapped values have a unique, type-compatible match by name, stable key or a common Russian/English alias, the page says how many and **Fill them in** applies them, marked **Suggested** until you change them. Explicit mappings and ignores are preserved; ambiguous matches remain unselected. Outbound mappings must be one-to-one, so a picker leaves out values taken by another row.
 4. **Save** the mapping. Editing the connection with a blank token keeps the existing encrypted token. The organization and queue can be corrected before any records have synced, which clears the mapping. After sync, they are fixed to protect existing identities; use another project for another queue.
 5. Under **Sync**, set **Automatic import** to every minute, every 5 or 15 minutes, every hour, or every day. The server runs the import using the saved mapping and shows the latest result under **Activity**. Use **Import** or **Push…** for a manual sync. Both list per-issue problems and keep successfully processed records if a later entity fails. Save any mapping changes before starting a manual sync.
 6. The **Enabled** switch at the top pauses automatic import and export, cancels queued exports, and stops a running sync after the current issue. It keeps the connection, mappings, schedule, and issue links.
+
+Use **Field mapping → Issue types** to map Tracker types to your project's issue types. The next manual or scheduled import fills blank types on matching issues, including issues that were already imported. Imports preserve assigned types. If a mapped project type is deleted, new issues of that type import with a blank type until you choose another mapping.
 
 Unmapped authors import as the owner running the import. Unmapped assignees import as unassigned. Users are matched only through explicit mappings, never by creating accounts or guessing identities from display names. Imported creation dates are preserved. Issue titles exceeding the local 255-character limit are reported for correction rather than silently truncated.
 

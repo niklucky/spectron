@@ -53,7 +53,7 @@ export function trackerFieldType(field: Named): FieldType | undefined {
 
 /** Preserve explicit ignores and choices; suggest only unique, type-compatible pairs. */
 export function matchTrackerMappings(
-  kind: "statuses" | "priorities" | "fields",
+  kind: "statuses" | "priorities" | "issueTypes" | "fields",
   remote: Named[],
   local: Named[],
   existing: Record<string, string | null>,

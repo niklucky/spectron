@@ -476,8 +476,9 @@ export class YandexTrackerClient {
 
   // ── Issue types ──────────────────────────────────────────────────────────────
 
-  async getIssueTypes(): Promise<YTStatus[]> {
-    return this.request<YTStatus[]>("GET", "/issuetypes");
+  async getIssueTypes() {
+    const types = await this.request<{ id: number | string; key: string; name: string }[]>("GET", "/issuetypes");
+    return types.map(({ id, key, name }) => ({ id: String(id), key, name }));
   }
 
   // ── Test connection ──────────────────────────────────────────────────────────
