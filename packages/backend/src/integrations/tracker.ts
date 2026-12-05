@@ -42,6 +42,11 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Config = typeof integration.$inferSelect;
 type Mappings = Config["mappings"];
 
+function sameTrackerTarget(config: Config, input: TrackerInput) {
+  return config.queue === input.queue && config.organizationId === input.organizationId &&
+    config.organizationType === input.organizationType;
+}
+
 function trackerDate(value: string | undefined) {
   const date = value ? new Date(value) : undefined;
   return date && Number.isFinite(date.getTime()) ? date : undefined;
@@ -1116,23 +1121,62 @@ export function createTrackerService(
       }
     },
     async save(actor: string, input: TrackerInput) {
+      const snapshot = await db.transaction(async (tx) => {
+        await issueAccess(tx, actor, input.projectId, true, true);
+        const [saved] = await tx.select().from(integration).where(eq(integration.projectId, input.projectId));
+        return saved;
+      });
+      const token = input.token ? sealToken(input.token, secret) : snapshot?.token;
+      if (!token) throw new IssueInputError("Enter an OAuth token.");
+      const previousPriorities = snapshot && sameTrackerTarget(snapshot, input) ? snapshot.mappings.priorities : {};
+      let priorities = input.mappings.priorities;
+      if (Object.entries(priorities).some(([remote, local]) =>
+        !Object.hasOwn(previousPriorities, remote) || (local !== null && previousPriorities[remote] !== local),
+      )) {
+        const client = factory({ ...input, token });
+        const catalogue = await client.getPriorities();
+        const byId = new Map(catalogue.map((priority) => [priority.id, priority]));
+        const byKey = new Map(catalogue.map((priority) => [priority.key, priority]));
+        const normalized = new Map<string, string | null>();
+        for (const [remote, local] of Object.entries(priorities)) {
+          const priority = byId.get(remote) ?? byKey.get(remote);
+          const id = priority?.id ?? remote;
+          if (normalized.has(id))
+            throw new IssueInputError("Choose one mapping for each Tracker priority.");
+          normalized.set(id, local);
+          if (local === null || (previousPriorities[id] ?? previousPriorities[priority?.key ?? remote]) === local)
+            continue;
+          if (!priority)
+            throw new IssueInputError(`Tracker no longer lists priority ${remote}. Refresh the Tracker options.`);
+          if ((await client.acceptsIssuePriority(input.queue, id)) === false)
+            throw new IssueInputError(`Tracker queue ${input.queue} does not accept priority ${priority.name || id}.`);
+        }
+        priorities = Object.fromEntries(normalized);
+      }
+
       return db.transaction(async (tx) => {
         await lock(tx, input.projectId);
         await issueAccess(tx, actor, input.projectId, true, true);
-        await validateMappings(tx, input.projectId, input.mappings);
         const [old] = await tx
           .select()
           .from(integration)
           .where(eq(integration.projectId, input.projectId));
-        const targetChanged = old &&
-          (old.queue !== input.queue ||
-            old.organizationId !== input.organizationId ||
-            old.organizationType !== input.organizationType);
+        // The Tracker requests run outside the transaction. Recheck what they
+        // depended on before saving, without treating scheduler updates as edits.
+        if (old?.id !== snapshot?.id || (old && snapshot && (
+          !sameTrackerTarget(old, snapshot) || old.token !== snapshot.token ||
+          stable(old.mappings.priorities) !== stable(snapshot.mappings.priorities)
+        ))) {
+          throw new IssueConflictError("Tracker settings changed while verifying priorities. Refresh and save again.");
+        }
+        const targetChanged = old && !sameTrackerTarget(old, input);
         const mappings = {
           ...input.mappings,
+          priorities,
           // Older clients omit issue types when saving other mappings.
           issueTypes: input.mappings.issueTypes ?? (targetChanged ? undefined : old?.mappings.issueTypes),
         };
+        await validateMappings(tx, input.projectId, { ...mappings, issueTypes: input.mappings.issueTypes });
         if (targetChanged) {
           const [synced] = await tx
             .select({ localId: entity.localId })
@@ -1159,28 +1203,6 @@ export function createTrackerService(
         if (old && backfillTypes)
           await tx.update(trackerImportRetry).set({ availableAt: new Date() })
             .where(eq(trackerImportRetry.integrationId, old.id));
-        const token = input.token ? sealToken(input.token, secret) : old?.token;
-        if (!token) throw new IssueInputError("Enter an OAuth token.");
-        const changedPriorities = Object.entries(mappings.priorities).filter(
-          ([remote, local]) => local !== null && (targetChanged || old?.mappings.priorities[remote] !== local),
-        );
-        if (changedPriorities.length) {
-          const client = factory({ ...input, token });
-          const priorities = await client.getPriorities();
-          const normalized = { ...mappings.priorities };
-          for (const [remote, local] of changedPriorities) {
-            const priority = priorities.find(({ id, key }) => id === remote || key === remote);
-            if (!priority)
-              throw new IssueInputError(`Tracker no longer lists priority ${remote}. Refresh the Tracker options.`);
-            if (priority.id !== remote && Object.hasOwn(normalized, priority.id))
-              throw new IssueInputError("Choose one mapping for each Tracker priority.");
-            if (!(await client.acceptsIssuePriority(input.queue, priority.id)))
-              throw new IssueInputError(`Tracker queue ${input.queue} does not accept priority ${priority.name || priority.id}.`);
-            delete normalized[remote];
-            normalized[priority.id] = local;
-          }
-          mappings.priorities = normalized;
-        }
         const values = { ...input, mappings, token };
         await tx
           .insert(integration)

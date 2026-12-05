@@ -489,39 +489,43 @@ export class YandexTrackerClient {
     return priorities.map((priority) => ({ ...priority, id: String(priority.id) }));
   }
 
-  async acceptsIssuePriority(queue: string, priorityId: string): Promise<boolean> {
+  async acceptsIssuePriority(queue: string, priorityId: string): Promise<boolean | null> {
     const path = "/issues/";
-    // Tracker reports priority errors alongside invalid references. A negative
-    // type ID and assignee ID cannot resolve, so this cannot create an issue.
-    const response = await this.fetchResponse("POST", path, {
-      queue,
-      summary: "Spectron priority validation",
-      type: -1,
-      assignee: { id: "-1" },
-      priority: { id: priorityId },
-    }, { notify: "false" });
-    if (response.status === 422) {
-      const body = await response.json().catch(() => null) as { errors?: Record<string, unknown> } | null;
-      const errors = body?.errors;
-      if (typeof errors?.type === "string" && typeof errors.assignee === "string")
-        return !Object.hasOwn(errors, "priority");
-    } else {
-      await response.body?.cancel();
+    try {
+      // Tracker reports priority errors alongside invalid references. The title
+      // also exceeds Tracker's 32,766-character limit independently of those references.
+      const response = await this.fetchResponse("POST", path, {
+        queue,
+        summary: "Spectron priority validation".padEnd(32767, "."),
+        type: -1,
+        assignee: { id: "-1" },
+        priority: { id: priorityId },
+        unique: `spectron:priority-validation:${queue}`,
+      }, { notify: "false" });
+      if (response.status === 422) {
+        const body = await response.json().catch(() => null) as { errors?: Record<string, unknown> } | null;
+        const errors = body?.errors;
+        if (typeof errors?.type === "string" && typeof errors.assignee === "string")
+          return !Object.hasOwn(errors, "priority");
+      } else {
+        await response.body?.cancel();
+        if (response.ok) throw new Error("Tracker unexpectedly accepted an invalid priority validation request.");
+      }
+    } catch (error) {
+      if (!(error instanceof YTApiError)) throw error;
     }
-    throw new YTApiError(response.status, "Tracker could not verify which priorities this queue accepts.", path);
+    // Read-only tokens and responses without field-level validation have no export evidence.
+    return null;
   }
 
   async getQueuePriorities(queue: string): Promise<Array<YTPriority & { available: boolean | null }>> {
     const priorities = await this.getPriorities();
     const checked: Array<YTPriority & { available: boolean | null }> = [];
     for (const priority of priorities) {
-      try {
-        checked.push({ ...priority, available: await this.acceptsIssuePriority(queue, priority.id) });
-      } catch (error) {
-        // Keep the mapping screen usable when Tracker cannot verify writes.
-        if (!(error instanceof YTApiError)) throw error;
+      const available = await this.acceptsIssuePriority(queue, priority.id);
+      if (available === null)
         return [...checked, ...priorities.slice(checked.length).map((value) => ({ ...value, available: null }))];
-      }
+      checked.push({ ...priority, available });
     }
     return checked;
   }

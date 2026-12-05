@@ -131,8 +131,10 @@ test("queue priorities come from Tracker validation without creating issues", as
     assert.equal(init.method, "POST");
     const body = JSON.parse(String(init.body));
     assert.equal(body.queue, "TEAM");
+    assert.equal(body.summary.length, 32767);
     assert.equal(body.type, -1);
     assert.deepEqual(body.assignee, { id: "-1" });
+    assert.equal(body.unique, "spectron:priority-validation:TEAM");
     if (body.priority.id === "9") return new Response("TOKEN echoed", { status: 403 });
     const errors = body.priority.id === "7"
       ? { ...priorityErrors, priority: "Important is not allowed" }
@@ -143,8 +145,7 @@ test("queue priorities come from Tracker validation without creating issues", as
   assert.deepEqual((await client.getQueuePriorities("TEAM")).map(({ id, available }) => [id, available]), [
     ["3", true], ["7", false], ["9", null],
   ]);
-  await assert.rejects(client.acceptsIssuePriority("TEAM", "9"),
-    (error) => error instanceof YTApiError && error.status === 403 && !error.message.includes("TOKEN"));
+  assert.equal(await client.acceptsIssuePriority("TEAM", "9"), null);
 });
 test("database import/push, mappings, typed fields, permissions, repeat sync and conflicts", async (t) => {
   const connection =
@@ -263,6 +264,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   let commentReads = 0;
   let failImportComments = false;
   const importBounds: (Date | undefined)[] = [];
+  let canVerifyPriorities = true;
+  const priorityChecks: string[] = [];
   class Fake extends YandexTrackerClient {
     override async getQueue() {
       return { id: "queue-id", key: "TEAM", name: "Team" };
@@ -277,7 +280,12 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       ];
     }
     override async acceptsIssuePriority(_queue: string, priorityId: string) {
-      return priorityId === "3";
+      priorityChecks.push(priorityId);
+      const { rows: [lock] } = await pool.query(
+        "select pg_try_advisory_xact_lock(hashtext($1)) as acquired", [`tracker:${p.id}`],
+      );
+      assert.equal(lock.acquired, true, "Tracker verification must run outside the save transaction");
+      return canVerifyPriorities ? priorityId === "3" : null;
     }
     override async getIssueTypes() {
       return [{ id: "1", key: "task", name: "Задача" }];
@@ -467,6 +475,26 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     ...input.mappings, priorities: { normal: localPriority.id },
   } });
   assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 3: localPriority.id });
+  const otherPriority = (await issues.settings("owner", p.id)).priorities[1]!;
+  await pool.query("update project_integrations set mappings = jsonb_set(mappings, '{priorities}', $1) where project_id=$2",
+    [JSON.stringify({ normal: localPriority.id, important: otherPriority.id }), p.id]);
+  for (const duplicate of [null, otherPriority.id]) {
+    await assert.rejects(tracker.save("owner", { ...input, token: undefined, mappings: {
+      ...input.mappings, priorities: { normal: localPriority.id, 3: duplicate },
+    } }), /Choose one mapping for each Tracker priority/);
+  }
+  priorityChecks.length = 0;
+  await tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { 3: localPriority.id, 7: otherPriority.id },
+  } });
+  assert.deepEqual(priorityChecks, [], "Canonicalizing an untouched legacy alias must not reverify it");
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 3: localPriority.id, 7: otherPriority.id });
+  canVerifyPriorities = false;
+  await tracker.save("owner", { ...input, token: undefined, mappings: {
+    ...input.mappings, priorities: { 7: localPriority.id },
+  } });
+  assert.deepEqual((await tracker.get("owner", p.id))!.mappings.priorities, { 7: localPriority.id });
+  canVerifyPriorities = true;
   await tracker.save("owner", { ...input, token: undefined });
   assert.equal(
     (await db.select().from(schema.project))[0]!.externalId,

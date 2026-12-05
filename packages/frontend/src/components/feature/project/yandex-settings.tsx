@@ -322,7 +322,7 @@ export function YandexSettings({
     if (!metadata) return found;
     for (const kind of ["statuses", "priorities", "issueTypes", "fields"] as const) {
       const remote = kind === "fields" ? customFields(metadata)
-        : kind === "priorities" ? metadata.priorities.filter((priority) => priority.available !== false && priority.available !== null)
+        : kind === "priorities" ? metadata.priorities.filter((priority) => priority.available !== false)
         : metadata[kind];
       // A value an entry outside Tracker's current list still holds is taken too.
       const taken = new Set(Object.values(mappings[kind]));
@@ -753,10 +753,9 @@ export function YandexSettings({
                         {visible.map((row) => {
                           const value = mappings[kind][row.id] ?? "";
                           const priority = priorityInfo.get(row.id);
-                          if (kind === "priorities" && metadata && (!priority || priority.available === false || priority.available === null)) {
-                            const reason = priority?.available === null ? "Tracker could not verify this priority." : "Unavailable in this queue.";
+                          if (kind === "priorities" && metadata && (!priority || priority.available === false)) {
                             return (
-                              <MappingRow key={row.id} name={row.name} hint={reason}>
+                              <MappingRow key={row.id} name={row.name} hint="Unavailable in this queue.">
                                 {value && (
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="truncate">{local.priorities.find((item) => item.id === value)?.name}</span>
@@ -776,7 +775,9 @@ export function YandexSettings({
                               key={row.id}
                               name={row.name}
                               hintId={hintId}
-                              hint={field && `Tracker type: ${field.schema?.type ?? field.type ?? "unknown"}`}
+                              hint={kind === "priorities" && priority?.available === null
+                                ? "Export availability unverified."
+                                : field && `Tracker type: ${field.schema?.type ?? field.type ?? "unknown"}`}
                               note={suggested.has(`${kind}:${row.id}`) && <span className="shrink-0 text-xs text-ink-3">Suggested</span>}
                               below={
                                 option && (
