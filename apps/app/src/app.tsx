@@ -200,6 +200,8 @@ function Workspace({
       yandex: {
         exports: exportActionsFor(settingsId!, "tracker"),
         get: () => trpc.tracker.get.query({ projectId: settingsId! }),
+        schedule: (minutes: import("@spectron/shared").TrackerImportInterval | null) =>
+          trpc.tracker.schedule.mutate({ projectId: settingsId!, minutes }),
         test: (config: import("@spectron/shared").TrackerConfigInput) =>
           trpc.tracker.test.mutate({ projectId: settingsId!, ...config }),
         save: async (

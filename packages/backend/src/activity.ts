@@ -1,5 +1,5 @@
 import { commentSyncStates } from "./integrations/comment-sync-state";
-import { normalizeHistoryChanges } from "./history-changes";
+import { historyDisplayDate, normalizeHistoryChanges } from "./history-changes";
 import { and, or, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import { commentText } from "@spectron/shared";
@@ -11,6 +11,7 @@ const {
   projectMember,
   issue,
   issueHistory: history,
+  issueHistorySourceDate: sourceDate,
   user,
   issueComment: comment,
   commentAttachment,
@@ -54,34 +55,28 @@ export function createActivityService(db: Database) {
             ),
           );
         if (!i) throw new ProjectAccessError("Issue not found.");
-        if (input.cursor) {
-          const [anchor] = await tx
-            .select({ id: history.id })
-            .from(history)
-            .where(
-              and(
-                eq(history.id, input.cursor),
-                eq(history.issueId, input.issueId),
-              ),
-            );
-          if (!anchor)
-            throw new ProjectAccessError("Activity cursor not found.");
-        }
+        const anchor = input.cursor ? tx.select({ createdAt: historyDisplayDate, id: history.id })
+          .from(history)
+          .leftJoin(sourceDate, eq(sourceDate.historyId, history.id))
+          .where(and(eq(history.id, input.cursor), eq(history.issueId, input.issueId))) : undefined;
+        if (anchor && !(await anchor).length)
+          throw new ProjectAccessError("Activity cursor not found.");
         // Compare against the stored timestamp, preserving PostgreSQL microseconds.
         const rows = await tx
-          .select({ entry: history, actorName: user.name })
+          .select({ entry: history, createdAt: historyDisplayDate, actorName: user.name })
           .from(history)
+          .leftJoin(sourceDate, eq(sourceDate.historyId, history.id))
           .innerJoin(user, eq(user.id, history.actorUserId))
           .where(
             and(
               eq(history.issueId, input.issueId),
               visibleLinkHistory(actor, input.projectId),
-              input.cursor
-                ? sql`(${history.createdAt}, ${history.id}) < (SELECT created_at, id FROM issue_history WHERE id = ${input.cursor} AND issue_id = ${input.issueId})`
+              anchor
+                ? sql`(${historyDisplayDate}, ${history.id}) < (${anchor})`
                 : undefined,
             ),
           )
-          .orderBy(desc(history.createdAt), desc(history.id))
+          .orderBy(desc(historyDisplayDate), desc(history.id))
           .limit(51);
         const page = rows.slice(0, 50),
           ids = page.flatMap(({ entry: e }) =>
@@ -207,7 +202,7 @@ export function createActivityService(db: Database) {
         const syncStates = await commentSyncStates(tx, input.projectId, comments.map(c => c.row));
         return {
           nextCursor: rows.length > 50 ? page.at(-1)!.entry.id : null,
-          events: page.reverse().map(({ entry: e, actorName }) => {
+          events: page.reverse().map(({ entry: e, createdAt, actorName }) => {
             e.changes = normalizeHistoryChanges(e.changes);
             const found =
                 e.entityType === "comment" && e.action === "created"
@@ -247,7 +242,7 @@ export function createActivityService(db: Database) {
                       : commentText(parent.row.body).slice(0, 240),
                   }
                 : null,
-              entry: { ...e, actorName, createdAt: e.createdAt.toISOString() },
+              entry: { ...e, actorName, createdAt: createdAt.toISOString() },
               files: summaries.filter((f) => eventFileIds.has(f.id)),
               comment:
                 r && found

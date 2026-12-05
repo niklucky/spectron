@@ -1,4 +1,20 @@
 import type { HistoryChanges } from "@spectron/shared";
+import { schema, type Database } from "@spectron/db";
+import { ne, sql } from "drizzle-orm";
+
+const { issueHistory, issueHistorySourceDate } = schema;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+export const historyDisplayDate = sql<Date>`coalesce(${issueHistorySourceDate.createdAt}, ${issueHistory.createdAt})`
+  .mapWith(issueHistory.createdAt);
+
+// Keep the recorded audit event and use the original date for display and ordering.
+export async function saveHistorySourceDate(tx: Tx, historyId: string, createdAt: Date) {
+  await tx.insert(issueHistorySourceDate).values({ historyId, createdAt }).onConflictDoUpdate({
+    target: issueHistorySourceDate.historyId, set: { createdAt },
+    setWhere: ne(issueHistorySourceDate.createdAt, createdAt),
+  });
+}
 
 function canonical(value: unknown): string {
   return JSON.stringify(value ?? null, (_key, part) =>

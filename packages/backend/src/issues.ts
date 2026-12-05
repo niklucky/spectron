@@ -5,6 +5,7 @@ import { enqueueExport, removedLinkHash } from "./integrations/export-events";
 import { queueSentryStatus } from "./integrations/sentry-events";
 import {
   historyChanges as changes,
+  historyDisplayDate,
   normalizeHistoryChanges,
 } from "./history-changes";
 import { and, asc, desc, eq, isNull, inArray, getTableColumns, max, or, sql } from "drizzle-orm";
@@ -38,6 +39,7 @@ const {
   issuePriority,
   issueType, tag, issueTag,
   issueHistory,
+  issueHistorySourceDate,
   projectHistory,
   user,
 } = schema;
@@ -462,20 +464,22 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         const latest = await tx
           .selectDistinctOn([issueHistory.issueId], {
             entry: issueHistory,
+            createdAt: historyDisplayDate,
             actorName: user.name,
             actorImage: user.image,
           })
           .from(issueHistory)
+          .leftJoin(issueHistorySourceDate, eq(issueHistorySourceDate.historyId, issueHistory.id))
           .innerJoin(issue, eq(issue.id, issueHistory.issueId))
           .innerJoin(user, eq(user.id, issueHistory.actorUserId))
           .where(and(eq(issue.projectId, projectId), visibleLinkHistory(userId, projectId)))
           .orderBy(
             issueHistory.issueId,
-            desc(issueHistory.createdAt),
+            desc(historyDisplayDate),
             desc(issueHistory.id),
           );
         const activity = new Map(
-          latest.map(({ entry, actorName, actorImage }) => {
+          latest.map(({ entry, createdAt, actorName, actorImage }) => {
             // Imported issues are created by the sync on behalf of the remote
             // author: credit the author, not the importing user.
             const row =
@@ -491,7 +495,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
                 actorName: author?.name ?? actorName,
                 actorImage: author?.image ?? actorImage,
                 preview: activityPreview(entry),
-                createdAt: entry.createdAt.toISOString(),
+                createdAt: createdAt.toISOString(),
               },
             ];
           }),
@@ -1079,18 +1083,19 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           .where(and(eq(issue.id, id), eq(issue.projectId, projectId)));
         if (!row) throw new ProjectAccessError("Issue not found.");
         const rows = await tx
-          .select({ entry: issueHistory, actorName: user.name })
+          .select({ entry: issueHistory, createdAt: historyDisplayDate, actorName: user.name })
           .from(issueHistory)
+          .leftJoin(issueHistorySourceDate, eq(issueHistorySourceDate.historyId, issueHistory.id))
           .innerJoin(user, eq(user.id, issueHistory.actorUserId))
           .where(and(eq(issueHistory.issueId, id), visibleLinkHistory(userId, projectId)))
-          .orderBy(asc(issueHistory.createdAt), asc(issueHistory.id))
+          .orderBy(asc(historyDisplayDate), asc(issueHistory.id))
           .limit(100)
           .offset(offset);
-        return rows.map(({ entry, actorName }) => ({
+        return rows.map(({ entry, createdAt, actorName }) => ({
           ...entry,
           changes: normalizeHistoryChanges(entry.changes),
           actorName,
-          createdAt: entry.createdAt.toISOString(),
+          createdAt: createdAt.toISOString(),
         }));
       });
     },

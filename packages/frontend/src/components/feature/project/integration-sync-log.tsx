@@ -21,7 +21,7 @@ export function IntegrationSyncLog({ active, feedback, error, lastScheduledAt, l
         </p>
       )}
       {!entries.length ? (
-        <p className="text-sm text-ink-3">Nothing has run yet.</p>
+        !lastScheduledAt && <p className="text-sm text-ink-3">Nothing has run yet.</p>
       ) : (
         <ul className="flex flex-col text-sm">
           {entries.map((entry, index) => (

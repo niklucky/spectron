@@ -78,7 +78,8 @@ export function TrackerSettingsDemo() {
     let connection: TrackerConnection | null =
       start === "new"
         ? null
-        : { organizationType: "cloud", organizationId: "bpf3crucp1v2", queue: "SPC", mappings, hasToken: true, enabled: true, createdAt: "2026-11-02T09:00:00.000Z", synced: true, linkedIssues: 214 };
+        : { organizationType: "cloud", organizationId: "bpf3crucp1v2", queue: "SPC", mappings, hasToken: true, enabled: true, createdAt: "2026-11-02T09:00:00.000Z", synced: true, linkedIssues: 214,
+            scheduleMinutes: null, scheduleNeedsOwner: false, nextImportAt: null, lastScheduledAt: null, lastScheduleResult: null };
     let exportConfig: ExportConfig = { mode: "off", intervalMinutes: 60, actions: ["issue.create", "issue.update", "comment.create"] };
     let count = 0;
     return {
@@ -99,6 +100,13 @@ export function TrackerSettingsDemo() {
         await wait(250);
         return connection;
       },
+      schedule: async (minutes) => {
+        await wait(300);
+        if (connection) connection = {
+          ...connection, scheduleMinutes: minutes, scheduleNeedsOwner: false,
+          nextImportAt: minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null,
+        };
+      },
       test: async (config) => {
         await wait(700);
         if (config.queue === "NOPE") throw new Error("Tracker has no queue NOPE, or the token cannot read it.");
@@ -115,6 +123,11 @@ export function TrackerSettingsDemo() {
           createdAt: connection?.createdAt ?? new Date().toISOString(),
           synced: connection?.synced ?? false,
           linkedIssues: connection?.linkedIssues ?? 0,
+          scheduleMinutes: connection?.scheduleMinutes ?? null,
+          scheduleNeedsOwner: connection?.scheduleNeedsOwner ?? false,
+          nextImportAt: connection?.nextImportAt ?? null,
+          lastScheduledAt: connection?.lastScheduledAt ?? null,
+          lastScheduleResult: connection?.lastScheduleResult ?? null,
         };
       },
       setEnabled: async (enabled) => {

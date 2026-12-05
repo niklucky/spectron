@@ -356,6 +356,11 @@ export const appRouter = t.router({
     get: authenticated
       .input(issueScope)
       .query(({ ctx, input }) => ctx.tracker.get(ctx.userId, input.projectId)),
+    schedule: authenticated
+      .input(issueScope.extend({ minutes: z.union([
+        z.literal(1), z.literal(5), z.literal(15), z.literal(60), z.literal(1440),
+      ]).nullable() }))
+      .mutation(({ ctx, input }) => ctx.tracker.schedule(ctx.userId, input.projectId, input.minutes)),
     save: authenticated
       .input(
         issueScope.extend({

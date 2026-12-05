@@ -9,6 +9,7 @@ import {
   type ProjectMemberSummary,
   type TrackerConfigInput,
   type TrackerConnection,
+  type TrackerImportInterval,
   type TrackerMappings,
   type TrackerMetadata,
   type TrackerRunResult,
@@ -25,12 +26,14 @@ import { IntegrationEnabled } from "./integration-enabled";
 import { IntegrationSyncLog } from "./integration-sync-log";
 import { MappingList, MappingPicker, MappingRow, type MappingChoice } from "./mapping-picker";
 import { availableMappingOptions, mappingRows, sameMappings } from "../../../lib/mapping-rows";
+import { formatDateTime } from "../../../lib/date-format";
 
 type CreatedFieldType = "text" | "date" | "number" | "user";
 type Direction = "import" | "push";
 export type YandexActions = {
   exports: ExportActions;
   get: () => Promise<TrackerConnection | null>;
+  schedule: (minutes: TrackerImportInterval | null) => Promise<unknown>;
   test: (config: TrackerConfigInput) => Promise<unknown>;
   save: (config: TrackerConfigInput, mappings: TrackerMappings) => Promise<unknown>;
   /** The off switch: nothing is imported, pushed or exported while it is off. */
@@ -48,7 +51,7 @@ export type YandexActions = {
 
 const kinds = ["statuses", "priorities", "users", "fields"] as const;
 type Kind = (typeof kinds)[number];
-type Scope = "connection" | "mapping" | "sync";
+type Scope = "connection" | "mapping" | "schedule" | "sync";
 const createChoice = "tracker:create";
 const groups: Record<Kind, { title: string; one: string; clear: string; search: string; create?: string; note: string }> = {
   statuses: {
@@ -176,6 +179,7 @@ export function YandexSettings({
   // the controls that triggered it.
   const [scope, setScope] = useState<Scope>("connection");
   const [overwrite, setOverwrite] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState<TrackerImportInterval | null | undefined>(undefined);
   const [confirming, setConfirming] = useState<Direction | null>(null);
   const [running, setRunning] = useState<Direction | null>(null);
   const [result, setResult] = useState<(TrackerRunResult & { direction: Direction }) | null>(null);
@@ -221,6 +225,26 @@ export function YandexSettings({
       active = false;
     };
   }, [actions, owner, reload]);
+
+  const scheduleEnabled = !!connection?.scheduleMinutes && connection.enabled;
+  useEffect(() => {
+    if (!scheduleEnabled || locked) return;
+    let active = true;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const latest = await actions.get();
+        if (active && latest) setConnection(latest);
+      } catch {
+        // Keep showing the last known result when the API is briefly unavailable.
+      } finally {
+        pending = false;
+      }
+    }, 5_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [actions, scheduleEnabled, locked]);
 
   const connected = !!connection;
   useEffect(() => {
@@ -400,6 +424,16 @@ export function YandexSettings({
       setFeedback("Mapping saved.");
     }, "mapping");
   }
+  function saveSchedule() {
+    const minutes = scheduleDraft === undefined ? connection?.scheduleMinutes : scheduleDraft;
+    if (minutes === undefined) return;
+    void run(async () => {
+      await actions.schedule(minutes);
+      setConnection(await actions.get());
+      setScheduleDraft(undefined);
+      setFeedback("Import schedule saved.");
+    }, "schedule");
+  }
   async function toggle(enabled: boolean) {
     // Not through run(): a sync holds its lock for as long as it takes.
     if (toggling || (locked && !running)) return;
@@ -411,7 +445,7 @@ export function YandexSettings({
       const latest = await actions.get();
       flips.current++;
       // Only the switch: a sync that ends meanwhile brings the rest.
-      setConnection((shown) => (shown && latest ? { ...shown, enabled: latest.enabled } : latest));
+      setConnection((shown) => (shown && latest ? { ...shown, enabled: latest.enabled, nextImportAt: latest.nextImportAt } : latest));
       setConfirming(null);
       // Issues offer "Push to Tracker" only while it is on.
       await actions.refresh().catch(() => {});
@@ -513,7 +547,7 @@ export function YandexSettings({
           disabled={toggling || (locked && !running)}
           onChange={(enabled) => void toggle(enabled)}
           on={`Imports, pushes and exports run for ${connection.queue}. Turning it off stops them and cancels queued exports.`}
-          off={`Off. Nothing is imported, pushed or exported. The connection, mapping and links to ${connection.queue} are kept.`}
+          off={`Off. Nothing is imported, pushed or exported. The connection, mapping, schedule and links to ${connection.queue} are kept.`}
         >
           <Feedback {...switched} />
         </IntegrationEnabled>
@@ -796,8 +830,37 @@ export function YandexSettings({
 
           <SettingsSection
             title="Sync"
-            description="A sync runs from this page: keep it open until it finishes. Deleted issues and comments are skipped."
+            description="Automatic imports run in the background. Keep this page open for a manual import or push."
+            actions={(scheduleDraft !== undefined || connection.scheduleNeedsOwner) && (
+              <>
+                {scheduleDraft !== undefined && <Button variant="ghost" size="sm" disabled={locked} onClick={() => setScheduleDraft(undefined)}>Discard</Button>}
+                <Button variant="primary" size="sm" disabled={locked} onClick={saveSchedule}>Save</Button>
+              </>
+            )}
           >
+            <Field label="Automatic import" className="max-w-[280px]">
+              <Select
+                disabled={locked}
+                value={(scheduleDraft === undefined ? connection.scheduleMinutes : scheduleDraft) ?? ""}
+                onChange={(e) => {
+                  const minutes = e.target.value ? Number(e.target.value) as TrackerImportInterval : null;
+                  setScheduleDraft(minutes === connection.scheduleMinutes ? undefined : minutes);
+                }}
+              >
+                <option value="">Off</option>
+                <option value="1">Every minute</option>
+                <option value="5">Every 5 minutes</option>
+                <option value="15">Every 15 minutes</option>
+                <option value="60">Every hour</option>
+                <option value="1440">Every day</option>
+              </Select>
+            </Field>
+            <Note>
+              The first scheduled run imports the whole queue. Later runs import recently updated issues and retry any issues that could not be imported.
+              {connection.lastScheduleResult !== "Running…" && connection.nextImportAt && <> Next run {formatDateTime(connection.nextImportAt)}.</>}
+            </Note>
+            {connection.scheduleNeedsOwner && <Note>Automatic import is paused because the previous owner no longer has access. Save the schedule to resume it under your account.</Note>}
+            {scope === "schedule" && <Feedback error={error} feedback={feedback} />}
             <ul className="overflow-hidden rounded-xl hairline">
               {(["import", "push"] as const).map((direction) => {
                 const incoming = direction === "import";
@@ -896,7 +959,8 @@ export function YandexSettings({
             onBusyChange={setExportBusy}
             off={off ? "Yandex Tracker is off, so nothing is exported whatever is set here. These settings apply again once it is back on." : undefined}
           />
-          <IntegrationSyncLog active feedback={feedback} error={error} />
+          <IntegrationSyncLog active feedback={feedback} error={error}
+            lastScheduledAt={connection.lastScheduledAt} lastScheduleResult={connection.lastScheduleResult} />
         </>
       )}
     </div>

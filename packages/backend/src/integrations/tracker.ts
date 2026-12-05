@@ -1,16 +1,19 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, trackerReservedFields } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, trackerReservedFields, type TrackerImportInterval } from "@spectron/shared";
 import { exportWorklog } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import { type CommentBody } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
+import { ProjectAccessError } from "../projects";
 import { validateFieldValues } from "../fields";
+import { saveHistorySourceDate } from "../history-changes";
 import {
   YandexTrackerClient,
+  YTApiError,
   trackerUserId,
   type YTIssue,
   type YTComment,
@@ -21,16 +24,63 @@ const {
   integrationEntity: entity,
   issue,
   issueComment,
+  issueHistory,
+  issueHistorySourceDate,
   projectField,
   project,
   issueState,
   issuePriority,
   projectMember,
   user,
+  trackerImportRetry,
+  trackerIncrementalIssue,
+  exportSetting,
+  exportJob,
 } = schema;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Config = typeof integration.$inferSelect;
 type Mappings = Config["mappings"];
+
+function trackerDate(value: string | undefined) {
+  const date = value ? new Date(value) : undefined;
+  return date && Number.isFinite(date.getTime()) ? date : undefined;
+}
+
+function trackerCreationDate(value: string) {
+  const createdAt = trackerDate(value);
+  if (!createdAt) throw new IssueInputError("Tracker returned an invalid creation date.");
+  return createdAt;
+}
+
+function issueCreationHistory(tx: Tx, issueId: string) {
+  return tx.select({ entry: issueHistory, sourceDate: issueHistorySourceDate.createdAt }).from(issueHistory)
+    .leftJoin(issueHistorySourceDate, eq(issueHistorySourceDate.historyId, issueHistory.id))
+    .where(and(eq(issueHistory.issueId, issueId), eq(issueHistory.entityType, "issue"), eq(issueHistory.action, "created")))
+    .orderBy(asc(issueHistory.createdAt)).limit(1);
+}
+
+async function repairIssueCreation(
+  tx: Tx, row: typeof issue.$inferSelect, link: typeof entity.$inferSelect, createdAt: Date,
+) {
+  const [creation] = await issueCreationHistory(tx, row.id);
+  if (creation?.entry.changes.externalId?.after !== link.externalId) return;
+  const historyNeedsRepair = (creation.sourceDate ?? creation.entry.createdAt).getTime() !== createdAt.getTime();
+  if (!historyNeedsRepair && row.createdAt.getTime() === createdAt.getTime()) return;
+
+  let updatedAt = row.updatedAt;
+  if (historyNeedsRepair && !creation.sourceDate && updatedAt.getTime() === link.localUpdatedAt.getTime()) {
+    const [later] = await tx.select({ id: issueHistory.id }).from(issueHistory)
+      .where(and(eq(issueHistory.issueId, row.id), eq(issueHistory.entityType, "issue"), ne(issueHistory.id, creation.entry.id))).limit(1);
+    if (!later) updatedAt = trackerDate(link.remoteUpdatedAt) ?? createdAt;
+  }
+  await tx.update(issue).set({ createdAt, updatedAt }).where(eq(issue.id, row.id));
+  if (updatedAt.getTime() !== row.updatedAt.getTime()) {
+    await tx.update(entity).set({ localUpdatedAt: updatedAt })
+      .where(identity({ id: link.integrationId }, "issue", row.id));
+  }
+  if (historyNeedsRepair)
+    await saveHistorySourceDate(tx, creation.entry.id, createdAt);
+}
 
 const trackerAuthorId = (person: YTComment["createdBy"] | undefined) => trackerUserId(person) || "__unknown__";
 async function hasTrackerAuthor(tx: Tx, c: Config, identityId: string | null, person: YTComment["createdBy"] | undefined) {
@@ -66,10 +116,8 @@ async function correctIssueAuthor(tx: Tx, c: Config, row: typeof issue.$inferSel
   const [identity] = row.externalAuthorId ? await tx.select().from(schema.externalIdentity)
     .where(eq(schema.externalIdentity.id, row.externalAuthorId)) : [];
   if (identity?.trackerIntegrationId !== c.id) {
-    const [creation] = await tx.select().from(schema.issueHistory)
-      .where(and(eq(schema.issueHistory.issueId, row.id), eq(schema.issueHistory.entityType, "issue"), eq(schema.issueHistory.action, "created")))
-      .orderBy(asc(schema.issueHistory.createdAt)).limit(1);
-    if (creation?.changes.externalId?.after !== remote.id || creation?.changes.externalKey?.after !== remote.key) return;
+    const [creation] = await issueCreationHistory(tx, row.id);
+    if (creation?.entry.changes.externalId?.after !== remote.id || creation.entry.changes.externalKey?.after !== remote.key) return;
   }
   const author = await trackerAuthor(tx, c, remote.createdBy);
   await tx.update(issue).set({ ...author, updatedAt: sql`${issue.updatedAt}` }).where(eq(issue.id, row.id));
@@ -129,7 +177,7 @@ export function reverseMapping(
     );
   return matches[0]?.[0];
 }
-const identity = (c: Config, kind: "issue" | "comment", id: string) =>
+const identity = (c: Pick<Config, "id">, kind: "issue" | "comment", id: string) =>
   and(
     eq(entity.integrationId, c.id),
     eq(entity.entityType, kind),
@@ -141,6 +189,37 @@ const stripMarker = (text: string) =>
 const plain = (body: CommentBody) =>
   body.map((b) => (b.type === "text" ? b.text : `@${b.label}`)).join("");
 const turnedOff = "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.";
+const scheduleOwnerRequired = "Save the import schedule as a current project owner to resume it.";
+const scheduledImportGapMs = 20_000;
+const importRetryDelayMs = 5 * 60_000;
+const importRetryMaxDelayMs = 24 * 60 * 60_000;
+const scheduledPageSize = 10;
+export const trackerBusyRetryDelayMs = 5_000;
+export class TrackerSyncBusyError extends IssueConflictError {}
+const stoppedResult = (processed: number) =>
+  `Stopped: Yandex Tracker was turned off. ${processed} processed ${processed === 1 ? "issue is" : "issues are"} saved.`;
+const hasScheduleOwner = sql<boolean>`exists (
+  select 1 from ${projectMember} where ${projectMember.projectId} = ${integration.projectId}
+  and ${projectMember.userId} = ${integration.scheduleUserId} and ${projectMember.role} = 'owner'
+)`;
+// Include jobs just deferred because a Tracker sync held the lock.
+const dueExports = (now: Date) => sql<boolean>`exists (
+    select 1 from ${exportSetting} join ${exportJob} on ${exportJob.settingId} = ${exportSetting.id}
+    where ${exportSetting.projectId} = ${integration.projectId} and ${exportSetting.provider} = 'tracker'
+      and (${exportSetting.config}->>'mode' = 'on_save' or (
+        ${exportSetting.config}->>'mode' = 'scheduled'
+        and (${exportSetting.nextRunAt} is null or ${exportSetting.nextRunAt} <= ${now.toISOString()}::timestamptz)
+      ))
+      and (${exportJob.status} = 'running' or (
+        ${exportJob.status} = 'pending'
+        and ${exportJob.availableAt} <= ${new Date(now.getTime() + trackerBusyRetryDelayMs).toISOString()}::timestamptz
+      ))
+  )`;
+const scheduledDue = (now: Date) => and(
+  eq(integration.enabled, true), isNotNull(integration.scheduleMinutes),
+  isNotNull(integration.scheduleUserId), lte(integration.nextImportAt, now),
+  hasScheduleOwner, sql`not ${dueExports(now)}`,
+);
 export function createTrackerService(
   db: Database,
   secret = process.env.INTEGRATION_ENCRYPTION_KEY ?? "",
@@ -317,8 +396,10 @@ export function createTrackerService(
         ? await tx.select().from(issue).where(eq(issue.id, link.localId))
         : [];
       if (current?.deletedAt) return current.id;
+      const createdAt = trackerCreationDate(remote.createdAt);
       if (current) await correctIssueAuthor(tx, c, current, remote);
       if (current && link) {
+        await repairIssueCreation(tx, current, link, createdAt);
         if (!overwriteConflicts && link.remoteUpdatedAt === remote.updatedAt)
           return current.id;
         if (
@@ -418,16 +499,17 @@ export function createTrackerService(
             ...values,
             projectId: p.id,
             number: p.issueCounter + 1,
-            createdAt: new Date(remote.createdAt),
+            createdAt,
             ...await trackerAuthor(tx, c, remote.createdBy),
-            updatedAt: now,
+            updatedAt: trackerDate(remote.updatedAt) ?? createdAt,
           })
           .returning()) as [typeof issue.$inferSelect];
       }
-      await tx.insert(schema.issueHistory).values({
+      await tx.insert(issueHistory).values({
         issueId: row.id,
         actorUserId: actor,
         action: current ? "updated" : "created",
+        createdAt: current ? now : createdAt,
         changes: Object.fromEntries(
           Object.entries(values)
             .filter(
@@ -537,16 +619,29 @@ export function createTrackerService(
               .from(issueComment)
               .where(eq(issueComment.id, link.localId))
           : [];
-        if (current && !current.deletedAt && !markerId && !link?.preserveAuthor &&
-            !await hasTrackerAuthor(tx, c, current.externalAuthorId, comment.createdBy)) {
-          await tx.update(issueComment).set({
-            ...await trackerAuthor(tx, c, comment.createdBy), updatedAt: sql`${issueComment.updatedAt}`,
-          }).where(eq(issueComment.id, current.id));
+        if (current?.deletedAt) return;
+        if (current && link && !markerId && !link.preserveAuthor) {
+          const createdAt = trackerCreationDate(comment.createdAt);
+          const author = await hasTrackerAuthor(tx, c, current.externalAuthorId, comment.createdBy)
+            ? undefined : await trackerAuthor(tx, c, comment.createdBy);
+          const [creation] = await tx.select({
+            id: issueHistory.id, createdAt: issueHistory.createdAt, sourceDate: issueHistorySourceDate.createdAt,
+          }).from(issueHistory)
+            .leftJoin(issueHistorySourceDate, eq(issueHistorySourceDate.historyId, issueHistory.id))
+            .where(and(eq(issueHistory.issueId, issueId), eq(issueHistory.entityType, "comment"),
+              eq(issueHistory.entityId, current.id), eq(issueHistory.action, "created"))).limit(1);
+          const historyNeedsRepair = creation && (creation.sourceDate ?? creation.createdAt).getTime() !== createdAt.getTime();
+          const keepRevision = !historyNeedsRepair || !!creation.sourceDate || current.updatedAt.getTime() !== creation.createdAt.getTime()
+            || current.updatedAt.getTime() !== link.localUpdatedAt.getTime();
+          const updatedAt = keepRevision ? current.updatedAt : (trackerDate(link.remoteUpdatedAt) ?? createdAt);
+          if (author || current.createdAt.getTime() !== createdAt.getTime() || !keepRevision)
+            await tx.update(issueComment).set({ ...author, createdAt, updatedAt }).where(eq(issueComment.id, current.id));
+          if (!keepRevision)
+            await tx.update(entity).set({ localUpdatedAt: updatedAt }).where(identity(c, "comment", current.id));
+          if (historyNeedsRepair)
+            await saveHistorySourceDate(tx, creation.id, createdAt);
         }
-        if (
-          current?.deletedAt ||
-          (!overwriteConflicts && link?.remoteUpdatedAt === comment.updatedAt)
-        )
+        if (!overwriteConflicts && link?.remoteUpdatedAt === comment.updatedAt)
           return;
         if (
           !overwriteConflicts &&
@@ -563,6 +658,7 @@ export function createTrackerService(
         const now = new Date(
           Math.max(Date.now(), (current?.updatedAt.getTime() ?? 0) + 1),
         );
+        const createdAt = current ? current.createdAt : trackerCreationDate(comment.createdAt);
         const [row] = current
           ? await tx
               .update(issueComment)
@@ -574,7 +670,8 @@ export function createTrackerService(
               .values({
                 projectId: c.projectId,
                 issueId,
-                createdAt: new Date(comment.createdAt),
+                createdAt,
+                updatedAt: trackerDate(comment.updatedAt) ?? createdAt,
                 ...await trackerAuthor(tx, c, comment.createdBy),
                 body,
                 externalId: String(comment.id),
@@ -596,16 +693,259 @@ export function createTrackerService(
             target: [entity.integrationId, entity.entityType, entity.localId],
             set: values,
           });
-        await tx.insert(schema.issueHistory).values({
+        await tx.insert(issueHistory).values({
           issueId,
           entityType: "comment",
           entityId: row!.id,
           actorUserId: actor,
           action: current ? "updated" : "created",
+          createdAt: current ? now : createdAt,
           changes: { body: { before: current?.body ?? null, after: body } },
         });
         await webhooks?.commentChanged(tx, { type: "system" }, row!, current);
       });
+  }
+  async function withSyncLock<T>(projectId: string, work: () => Promise<T>, scheduled = false) {
+    // Session advisory locks do not hold an idle transaction during HTTP requests.
+    // Two database-wide slots bound Tracker concurrency across API replicas.
+    const guard = await db.$client.connect();
+    let slot: string | undefined;
+    let projectLocked = false;
+    let broken = false;
+    try {
+      // Leave the second slot available for manual syncs and outbound work.
+      for (let index = 0; index < (scheduled ? 1 : 2); index++) {
+        const key = `tracker:sync-slot:${index}`;
+        const result = await guard.query(
+          "select pg_try_advisory_lock(hashtext($1)) as locked",
+          [key],
+        );
+        if (result.rows[0]?.locked) {
+          slot = key;
+          break;
+        }
+      }
+      if (!slot)
+        throw new TrackerSyncBusyError(
+          "Two Tracker sync operations are running. Try again when one finishes.",
+        );
+      const result = await guard.query(
+        "select pg_try_advisory_lock(hashtext($1)) as locked",
+        [`tracker:${projectId}`],
+      );
+      projectLocked = !!result.rows[0]?.locked;
+      if (!projectLocked)
+        throw new TrackerSyncBusyError(
+          "Integration is busy. Try again after the current operation finishes.",
+        );
+      return await work();
+    } finally {
+      try {
+        if (projectLocked)
+          await guard.query("select pg_advisory_unlock(hashtext($1))", [
+            `tracker:${projectId}`,
+          ]);
+        if (slot)
+          await guard.query("select pg_advisory_unlock(hashtext($1))", [
+            slot,
+          ]);
+      } catch {
+        broken = true;
+      }
+      guard.release(broken);
+    }
+  }
+  async function switchedOff(c: Config) {
+    const [now] = await db.select({ enabled: integration.enabled, stops: integration.stops })
+      .from(integration).where(eq(integration.id, c.id));
+    return !now?.enabled || now.stops !== c.stops;
+  }
+  async function importQueue(
+    actor: string, c: Config, overwriteConflicts: boolean,
+    schedule?: { updatedAfter: Date | undefined; shouldStop: () => boolean; runStartedAt: Date; scanStartedAt: Date },
+  ) {
+    const client = factory(c);
+    let processed = 0;
+    let scanned = false;
+    let yielded = false;
+    const errors: string[] = [];
+    const retries = eq(trackerImportRetry.integrationId, c.id);
+    const clearRetry = (id: string) => db.delete(trackerImportRetry)
+      .where(and(retries, eq(trackerImportRetry.externalId, id)));
+    const halted = async () => {
+      if (schedule?.shouldStop()) return true;
+      if (!await switchedOff(c)) return false;
+      errors.push(stoppedResult(processed));
+      return true;
+    };
+    async function yieldToExport() {
+      if (!schedule) return false;
+      const [waiting] = await db.select({ id: integration.id }).from(integration)
+        .where(and(eq(integration.id, c.id), dueExports(new Date())));
+      yielded = !!waiting;
+      return yielded;
+    }
+    async function saveFullScanCursor(cursor: string | null) {
+      if (!schedule) return;
+      await db.update(integration).set({
+        scheduledFullScanCursor: cursor, scheduledFullScanStartedAt: cursor ? schedule.scanStartedAt : null,
+      }).where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, schedule.runStartedAt)));
+    }
+    async function recordFailure(externalId: string, externalKey: string, error: unknown, previousAttempts = 0) {
+      errors.push(error instanceof IssueInputError || error instanceof IssueConflictError
+        ? `${externalKey}: ${error.message}`
+        : `${externalKey}: import failed. Retry after checking Tracker access.`);
+      if (schedule) {
+        const attempts = previousAttempts + 1;
+        const delay = Math.min(importRetryMaxDelayMs, importRetryDelayMs * 2 ** previousAttempts);
+        const availableAt = new Date(Date.now() + delay);
+        await db.insert(trackerImportRetry).values({ integrationId: c.id, externalId, externalKey, availableAt, attempts })
+          .onConflictDoUpdate({ target: [trackerImportRetry.integrationId, trackerImportRetry.externalId], set: { externalKey, availableAt, attempts } });
+      }
+    }
+    async function importOne(remote: YTIssue, retry?: typeof trackerImportRetry.$inferSelect) {
+      try {
+        const issueId = await importIssue(actor, c, remote, overwriteConflicts);
+        await importComments(actor, c, client, remote, issueId, overwriteConflicts);
+        if (files) for (const attachment of await client.getAttachments(remote.key)) {
+          const externalId = `yandex:${c.id}:${attachment.id}`;
+          const imported = { externalId, createdAt: trackerDate(attachment.createdAt) };
+          const [saved] = await db.select({ id: schema.projectFile.id }).from(schema.projectFile).where(and(
+            eq(schema.projectFile.projectId, c.projectId), eq(schema.projectFile.externalId, externalId),
+          ));
+          if (saved) {
+            await files.link(actor, {
+              projectId: c.projectId, issueId, sourceProjectId: c.projectId, projectFileId: saved.id,
+            }, imported);
+          } else {
+            await files.upload(actor, c.projectId, attachment.name,
+              await client.downloadAttachment(remote.key, String(attachment.id), attachment.name),
+              attachment.size, { attachToIssueId: issueId, imported });
+          }
+        }
+      } catch (error) {
+        await recordFailure(String(remote.id), remote.key, error, retry?.attempts);
+        return;
+      }
+      if (retry) await clearRetry(String(remote.id));
+      processed++;
+    }
+    async function importByReference(
+      { externalId, externalKey }: { externalId: string; externalKey: string },
+      retry?: typeof trackerImportRetry.$inferSelect,
+    ) {
+      let remote: YTIssue;
+      try {
+        remote = await client.getIssue(externalId);
+      } catch (error) {
+        if (error instanceof YTApiError && error.status === 404) {
+          if (retry) await clearRetry(externalId);
+        } else {
+          await recordFailure(externalId, externalKey, error, retry?.attempts);
+        }
+        return true;
+      }
+      if (await halted()) return false;
+      if (remote.queue ? remote.queue.key === c.queue : remote.key.startsWith(`${c.queue}-`)) {
+        await importOne(remote, retry);
+      } else if (retry) {
+        await clearRetry(externalId);
+      }
+      return true;
+    }
+    async function drainIncrementalScan(updatedAfter: Date, scan: NonNullable<typeof schedule>) {
+      const queued = eq(trackerIncrementalIssue.integrationId, c.id);
+      if (!c.scheduledIncrementalStartedAt) {
+        // Snapshot discovery is fast and holds no database transaction. Persist
+        // only issue references before importing anything from the snapshot.
+        const refs = await client.getUpdatedIssueRefs(c.queue, updatedAfter, halted);
+        if (!refs || await halted()) return false;
+        const saved = await db.transaction(async tx => {
+          const [current] = await tx.update(integration).set({ scheduledIncrementalStartedAt: scan.scanStartedAt })
+            .where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, scan.runStartedAt),
+              eq(integration.enabled, true), eq(integration.stops, c.stops)))
+            .returning({ id: integration.id });
+          if (!current) return false;
+          for (let offset = 0; offset < refs.length; offset += 1000) {
+            await tx.insert(trackerIncrementalIssue).values(
+              refs.slice(offset, offset + 1000).map(ref => ({ ...ref, integrationId: c.id })),
+            );
+          }
+          return true;
+        });
+        if (!saved) return false;
+      }
+      while (!await halted()) {
+        const batch = await db.select({ ref: trackerIncrementalIssue, retry: trackerImportRetry })
+          .from(trackerIncrementalIssue)
+          .leftJoin(trackerImportRetry, and(retries, eq(trackerImportRetry.externalId, trackerIncrementalIssue.externalId)))
+          .where(queued).orderBy(asc(trackerIncrementalIssue.externalId)).limit(scheduledPageSize);
+        if (!batch.length) return true;
+        if (await yieldToExport()) return false;
+        for (const { ref, retry } of batch) {
+          if (await halted()) return false;
+          if (!retry || retry.availableAt <= new Date()) {
+            if (!await importByReference(ref, retry ?? undefined)) return false;
+          }
+          await db.delete(trackerIncrementalIssue).where(and(queued, eq(trackerIncrementalIssue.externalId, ref.externalId)));
+        }
+      }
+      return false;
+    }
+    if (schedule?.updatedAfter) {
+      scanned = await drainIncrementalScan(schedule.updatedAfter, schedule);
+    } else {
+      let cursor = c.scheduledFullScanCursor;
+      pages: for (let page = 1; ; page++) {
+        if (await halted() || await yieldToExport()) break;
+        let result: { issues: YTIssue[]; hasMore: boolean };
+        if (schedule) {
+          try {
+            const next = await client.getQueueIssuesPage(c.queue, cursor ?? undefined, scheduledPageSize);
+            cursor = next.nextCursor;
+            result = { issues: next.issues, hasMore: !!cursor };
+          } catch (error) {
+            // A vanished continuation can be retried from the start on the next run.
+            if (cursor && error instanceof YTApiError && (error.status === 400 || error.status === 404))
+              await saveFullScanCursor(null);
+            throw error;
+          }
+        } else {
+          result = await client.getIssuesPaginated({ queue: c.queue, page });
+        }
+        const inRetry = new Map<string, typeof trackerImportRetry.$inferSelect>();
+        if (schedule && result.issues.length) {
+          const pending = await db.select().from(trackerImportRetry).where(and(
+            retries, inArray(trackerImportRetry.externalId, result.issues.map(remote => String(remote.id))),
+          ));
+          for (const row of pending) inRetry.set(row.externalId, row);
+        }
+        for (const remote of result.issues) {
+          if (await halted()) break pages;
+          const retry = inRetry.get(String(remote.id));
+          if (!retry || retry.availableAt <= new Date()) await importOne(remote, retry);
+        }
+        if (schedule && cursor) await saveFullScanCursor(cursor);
+        if (!result.hasMore) {
+          scanned = true;
+          break;
+        }
+      }
+    }
+    let waiting = 0;
+    if (schedule && scanned) {
+      // Retries remain pending across restarts and do not hold back the queue search.
+      const due = await db.select().from(trackerImportRetry)
+        .where(and(retries, lte(trackerImportRetry.availableAt, new Date())))
+        .orderBy(asc(trackerImportRetry.availableAt), asc(trackerImportRetry.externalId)).limit(25);
+      for (const pending of due) {
+        if (await halted() || await yieldToExport()) break;
+        if (!await importByReference(pending, pending)) break;
+      }
+      const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(trackerImportRetry).where(retries);
+      waiting = count?.value ?? 0;
+    }
+    return { processed, errors, scanned, waiting, yielded };
   }
   return {
     // Read-only at Tracker: repair local attribution without importing content
@@ -639,11 +979,14 @@ export function createTrackerService(
     async get(actor: string, projectId: string) {
       return db.transaction(async (tx) => {
         await issueAccess(tx, actor, projectId, false, true);
-        const [c] = await tx
-          .select()
+        const [saved] = await tx
+          // Keep the table qualifiers in the correlated membership query.
+          .select({ connection: integration, scheduleHasOwner: sql<boolean>`${hasScheduleOwner}` })
           .from(integration)
           .where(eq(integration.projectId, projectId));
-        if (!c) return null;
+        if (!saved) return null;
+        const c = saved.connection;
+        const scheduleNeedsOwner = c.scheduleMinutes !== null && !saved.scheduleHasOwner;
         const [linked] = await tx
           .select({
             any: sql<number>`count(*)::int`,
@@ -662,8 +1005,82 @@ export function createTrackerService(
           // Once anything has synced, save() refuses another organization or queue.
           synced: (linked?.any ?? 0) > 0,
           linkedIssues: linked?.issues ?? 0,
+          scheduleMinutes: c.scheduleMinutes,
+          scheduleNeedsOwner,
+          nextImportAt: c.enabled && !scheduleNeedsOwner ? (c.nextImportAt?.toISOString() ?? null) : null,
+          lastScheduledAt: c.lastScheduledAt?.toISOString() ?? null,
+          lastScheduleResult: c.lastScheduleResult,
         };
       });
+    },
+    async schedule(actor: string, projectId: string, minutes: TrackerImportInterval | null) {
+      return db.transaction(async (tx) => {
+        const c = await config(tx, actor, projectId);
+        await tx.update(integration).set({
+          scheduleMinutes: minutes,
+          scheduleUserId: minutes ? actor : null,
+          nextImportAt: minutes ? new Date(Date.now() + minutes * 60_000) : null,
+        }).where(eq(integration.id, c.id));
+        return { saved: true };
+      });
+    },
+    async runScheduledImports(shouldStop: () => boolean) {
+      const due = await db.select({ id: integration.id, projectId: integration.projectId })
+        .from(integration).where(scheduledDue(new Date()))
+        .orderBy(asc(integration.nextImportAt)).limit(10);
+      for (const { id, projectId } of due) {
+        if (shouldStop()) break;
+        try {
+          await withSyncLock(projectId, async () => {
+            const startedAt = new Date();
+            const [c] = await db.update(integration).set({
+              lastScheduledAt: startedAt, lastScheduleResult: "Running…",
+            }).where(and(eq(integration.id, id), scheduledDue(startedAt))).returning();
+            if (!c?.scheduleMinutes || !c.scheduleUserId) return;
+            const actor = c.scheduleUserId;
+            // Retry an overlap for indexing delays. Keep the same bound on every page.
+            const updatedAfter = c.scheduledImportWatermark
+              ? new Date(c.scheduledImportWatermark.getTime() - 5 * 60_000) : undefined;
+            const scanStartedAt = c.scheduledFullScanStartedAt ?? c.scheduledIncrementalStartedAt ?? startedAt;
+            let result: string;
+            let scanned = false;
+            let yielded = false;
+            try {
+              const saved = await db.transaction(tx => runnable(tx, actor, projectId, c.stops));
+              const outcome = await importQueue(actor, saved, false, { updatedAfter, shouldStop, runStartedAt: startedAt, scanStartedAt });
+              scanned = outcome.scanned;
+              yielded = outcome.yielded;
+              const waiting = outcome.waiting ? ` ${outcome.waiting} awaiting retry.` : "";
+              const pause = yielded ? " Paused for pending exports." : "";
+              result = `${outcome.processed} processed, ${outcome.errors.length} problems.${waiting}${pause} ${outcome.errors.slice(0, 3).join(" ")}`.trimEnd();
+            } catch (error) {
+              result = error instanceof ProjectAccessError ? scheduleOwnerRequired
+                : error instanceof IssueInputError || error instanceof IssueConflictError
+                  ? error.message : "Import failed. Check Tracker access and try again.";
+            }
+            const interrupted = shouldStop();
+            const afterGap = Date.now() + scheduledImportGapMs;
+            const nextImportAt = new Date(yielded && !scanned ? afterGap : Math.max(startedAt.getTime() + c.scheduleMinutes * 60_000, afterGap));
+            const stillEnabled = sql`${integration.enabled} AND ${integration.stops} = ${c.stops}`;
+            await db.update(integration).set({
+              lastScheduleResult: interrupted ? "Import interrupted by server shutdown." : result.slice(0, 4000),
+              // If the owner changed the schedule during this run, keep their choice.
+              ...(!interrupted && { nextImportAt: sql`CASE WHEN ${integration.nextImportAt} <= ${startedAt.toISOString()}::timestamptz
+                THEN ${nextImportAt.toISOString()}::timestamptz ELSE ${integration.nextImportAt} END` }),
+              ...(scanned && !interrupted && {
+                scheduledImportWatermark: sql`CASE WHEN ${stillEnabled}
+                  THEN ${scanStartedAt.toISOString()}::timestamptz ELSE ${integration.scheduledImportWatermark} END`,
+                scheduledFullScanCursor: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledFullScanCursor} END`,
+                scheduledFullScanStartedAt: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledFullScanStartedAt} END`,
+                scheduledIncrementalStartedAt: sql`CASE WHEN ${stillEnabled} THEN NULL ELSE ${integration.scheduledIncrementalStartedAt} END`,
+              }),
+            }).where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, startedAt)));
+          }, true);
+        } catch (error) {
+          // A manual sync, an export, or another worker holds the lock. Leave the import due.
+          if (!(error instanceof TrackerSyncBusyError)) throw error;
+        }
+      }
     },
     async save(actor: string, input: TrackerInput) {
       return db.transaction(async (tx) => {
@@ -674,12 +1091,11 @@ export function createTrackerService(
           .select()
           .from(integration)
           .where(eq(integration.projectId, input.projectId));
-        if (
-          old &&
+        const targetChanged = old &&
           (old.queue !== input.queue ||
             old.organizationId !== input.organizationId ||
-            old.organizationType !== input.organizationType)
-        ) {
+            old.organizationType !== input.organizationType);
+        if (targetChanged) {
           const [synced] = await tx
             .select({ localId: entity.localId })
             .from(entity)
@@ -693,14 +1109,27 @@ export function createTrackerService(
             .update(project)
             .set({ externalId: null })
             .where(eq(project.id, input.projectId));
+          await tx.delete(trackerImportRetry).where(eq(trackerImportRetry.integrationId, old.id));
         }
+        const resetScan = targetChanged || !!input.token;
+        if (old && resetScan)
+          await tx.delete(trackerIncrementalIssue).where(eq(trackerIncrementalIssue.integrationId, old.id));
         const token = input.token ? sealToken(input.token, secret) : old?.token;
         if (!token) throw new IssueInputError("Enter an OAuth token.");
         const values = { ...input, token };
         await tx
           .insert(integration)
           .values(values)
-          .onConflictDoUpdate({ target: integration.projectId, set: values });
+          .onConflictDoUpdate({
+            target: integration.projectId,
+            set: {
+              ...values,
+              ...(targetChanged && { scheduledImportWatermark: null }),
+              ...(resetScan && {
+                scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
+              }),
+            },
+          });
         if (old) {
           const identities = await tx.select().from(schema.externalIdentity).where(eq(schema.externalIdentity.trackerIntegrationId, old.id));
           for (const identity of identities) await tx.update(schema.externalIdentity)
@@ -755,6 +1184,9 @@ export function createTrackerService(
         organizationId: input.organizationId, organizationType: input.organizationType,
         queue: input.queue, token, mappings: { statuses: {}, priorities: {}, fields: {}, users: {} },
         enabled: saved?.enabled ?? true, stops: saved?.stops ?? 0,
+        scheduleMinutes: null, scheduleUserId: null, nextImportAt: null, scheduledImportWatermark: null,
+        scheduledFullScanCursor: null, scheduledFullScanStartedAt: null, scheduledIncrementalStartedAt: null,
+        lastScheduledAt: null, lastScheduleResult: null,
         createdAt: saved?.createdAt ?? new Date(), updatedAt: saved?.updatedAt ?? new Date(),
       };
       await factory(preview).getQueue(input.queue);
@@ -795,111 +1227,12 @@ export function createTrackerService(
     ) {
       // Reject unauthorized callers before occupying a sync slot.
       await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
-      // Re-read under the lock below in case access or mappings changed during acquisition.
-      // Session advisory locks do not hold an idle transaction during HTTP requests.
-      // Two database-wide slots bound Tracker concurrency across API replicas.
-      const guard = await db.$client.connect();
-      let slot: string | undefined;
-      let projectLocked = false;
-      let broken = false;
-      try {
-        for (let index = 0; index < 2; index++) {
-          const key = `tracker:sync-slot:${index}`;
-          const result = await guard.query(
-            "select pg_try_advisory_lock(hashtext($1)) as locked",
-            [key],
-          );
-          if (result.rows[0]?.locked) {
-            slot = key;
-            break;
-          }
-        }
-        if (!slot)
-          throw new IssueConflictError(
-            "Two Tracker sync operations are running. Try again when one finishes.",
-          );
-        const result = await guard.query(
-          "select pg_try_advisory_lock(hashtext($1)) as locked",
-          [`tracker:${projectId}`],
-        );
-        projectLocked = !!result.rows[0]?.locked;
-        if (!projectLocked)
-          throw new IssueConflictError(
-            "Integration is busy. Try again after the current operation finishes.",
-          );
+      return withSyncLock(projectId, async () => {
         const c = await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
-        const client = factory(c);
-        let processed = 0;
-        const errors: string[] = [];
-        // The owner turned it off after this run began. Checked before every
-        // page and every issue, so at most the issue in hand is finished.
-        // `stops` keeps the run stopped if it is switched back on meanwhile.
-        const halted = async () => {
-          const [now] = await db
-            .select({ enabled: integration.enabled, stops: integration.stops })
-            .from(integration)
-            .where(eq(integration.id, c.id));
-          if (now?.enabled && now.stops === c.stops) return false;
-          if (target) throw new IssueInputError(turnedOff);
-          errors.push(
-            `Stopped: Yandex Tracker was turned off. ${processed} processed ${processed === 1 ? "issue is" : "issues are"} saved.`,
-          );
-          return true;
-        };
-        if (direction === "import") {
-          pages: for (let page = 1; ; page++) {
-            if (await halted()) break;
-            const result = await client.getIssuesPaginated({
-              queue: c.queue,
-              page,
-            });
-            for (const remote of result.issues) {
-              if (await halted()) break pages;
-              try {
-                const id = await importIssue(
-                  actor,
-                  c,
-                  remote,
-                  overwriteConflicts,
-                );
-                await importComments(
-                  actor,
-                  c,
-                  client,
-                  remote,
-                  id,
-                  overwriteConflicts,
-                );
-                if (files) for (const attachment of await client.getAttachments(remote.key)) {
-                  const externalId = `yandex:${c.id}:${attachment.id}`;
-                  const [saved] = await db.select().from(schema.projectFile).where(and(
-                    eq(schema.projectFile.projectId, c.projectId), eq(schema.projectFile.externalId, externalId),
-                  ));
-                  let projectFileId = saved?.id;
-                  if (!projectFileId) {
-                    const uploaded = await files.upload(actor, c.projectId, attachment.name,
-                      await client.downloadAttachment(remote.key, String(attachment.id), attachment.name), attachment.size);
-                    projectFileId = uploaded.projectFileId;
-                    await db.update(schema.projectFile).set({ externalId }).where(eq(schema.projectFile.id, projectFileId));
-                    await db.update(schema.storedFile).set({
-                      externalId, ...(attachment.createdAt ? { createdAt: new Date(attachment.createdAt) } : {}),
-                    }).where(eq(schema.storedFile.id, uploaded.id));
-                  }
-                  await files.link(actor, { projectId: c.projectId, issueId: id, sourceProjectId: c.projectId, projectFileId });
-                }
-                processed++;
-              } catch (error) {
-                errors.push(
-                  error instanceof IssueInputError ||
-                    error instanceof IssueConflictError
-                    ? `${remote.key}: ${error.message}`
-                    : `${remote.key}: import failed. Retry after checking Tracker access.`,
-                );
-              }
-            }
-            if (!result.hasMore) break;
-          }
-        } else {
+        if (direction === "push") {
+          const client = factory(c);
+          let processed = 0;
+          const errors: string[] = [];
           const rows = await db
             .select()
             .from(issue)
@@ -907,7 +1240,11 @@ export function createTrackerService(
               and(eq(issue.projectId, projectId), isNull(issue.deletedAt), target ? eq(issue.id, target.issueId) : undefined),
             );
           for (const row of rows) {
-            if (await halted()) break;
+            if (await switchedOff(c)) {
+              if (target) throw new IssueInputError(turnedOff);
+              errors.push(stoppedResult(processed));
+              break;
+            }
             try {
               const [link] = await db
                 .select()
@@ -1165,23 +1502,11 @@ export function createTrackerService(
               );
             }
           }
+          return { processed, errors };
         }
+        const { processed, errors } = await importQueue(actor, c, overwriteConflicts);
         return { processed, errors };
-      } finally {
-        try {
-          if (projectLocked)
-            await guard.query("select pg_advisory_unlock(hashtext($1))", [
-              `tracker:${projectId}`,
-            ]);
-          if (slot)
-            await guard.query("select pg_advisory_unlock(hashtext($1))", [
-              slot,
-            ]);
-        } catch {
-          broken = true;
-        }
-        guard.release(broken);
-      }
+      });
     },
   };
 }

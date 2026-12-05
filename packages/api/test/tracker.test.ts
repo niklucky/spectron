@@ -1,14 +1,19 @@
 import { webhookTestEmitter } from "./webhook-test-emitter";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase, schema } from "@spectron/db";
 import {
   ProjectAccessError,
+  createActivityService,
   createProjectService,
   createIssueService,
   createCommentService,
   createFieldService,
+  createFileService,
 } from "@spectron/backend";
 import {
   createTrackerService,
@@ -18,6 +23,7 @@ import {
 } from "../../backend/src/integrations/tracker";
 import {
   YandexTrackerClient,
+  YTApiError,
   type YTIssue,
   type YTComment,
 } from "../../backend/src/integrations/yandex-client";
@@ -39,6 +45,19 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     calls.push({ url, init });
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.includes("_search") && body?.queue === "RELATIVE") {
+      return Response.json([], new URL(url).searchParams.has("id") ? undefined : {
+        headers: { Link: '<api.tracker.yandex.net/v3/issues/_search?id=opaque%2Bcursor&perPage=10>; rel="next"' },
+      });
+    }
+    if (url.includes("_search") && body?.filter?.queue === "SCROLL") {
+      return new URL(url).searchParams.has("scrollId")
+        ? Response.json([{ id: "two", key: "SCROLL-2" }])
+        : Response.json([{ id: "one", key: "SCROLL-1" }], {
+            headers: { "X-Scroll-Id": "snapshot+two", "X-Scroll-Token": "token-for-clear" },
+          });
+    }
     if (url.includes("comments"))
       return Response.json(
         calls.filter((c) => c.url.includes("comments")).length === 1
@@ -54,8 +73,11 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
     return Response.json([]);
   });
   const client = new YandexTrackerClient("secret", undefined, "org");
-  await client.getIssuesPaginated({ queue: "TEAM", page: 2 });
+  const updatedAfter = new Date("2026-01-02T00:00:00Z");
+  await client.getIssuesPaginated({ queue: "TEAM", page: 2, updatedAfter });
   assert.match(calls[0]!.url, /page=2/);
+  assert.deepEqual(JSON.parse(calls[0]!.init.body as string).filter,
+    { queue: "TEAM", updatedAt: { from: updatedAfter.toISOString() } });
   assert.equal(
     (calls[0]!.init.headers as Record<string, string>)["X-Cloud-Org-Id"],
     "org",
@@ -70,6 +92,26 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
     client.getIssue("SECRET"),
     (e) => e instanceof Error && !e.message.includes("TOKEN"),
   );
+  assert.equal((await client.getQueueIssuesPage("RELATIVE")).nextCursor, "opaque+cursor");
+  assert.equal((await client.getQueueIssuesPage("RELATIVE", "opaque+cursor")).nextCursor, null);
+  const resumedURL = new URL(calls.at(-1)!.url);
+  assert.equal(resumedURL.hostname, "api.tracker.yandex.net");
+  assert.equal(resumedURL.searchParams.get("id"), "opaque+cursor");
+  assert.equal(resumedURL.searchParams.has("page"), false);
+  assert.deepEqual(await client.getUpdatedIssueRefs("SCROLL", updatedAfter, async () => false), [
+    { externalId: "one", externalKey: "SCROLL-1" },
+    { externalId: "two", externalKey: "SCROLL-2" },
+  ]);
+  const [first, second] = calls.slice(-2);
+  assert.equal(new URL(first!.url).searchParams.get("scrollType"), "unsorted");
+  assert.equal(new URL(second!.url).searchParams.get("scrollId"), "snapshot+two");
+  assert.equal(first!.init.body, second!.init.body);
+  assert.deepEqual(JSON.parse(first!.init.body as string).filter,
+    { queue: "SCROLL", updatedAt: { from: updatedAfter.toISOString() } });
+  let pages = 0;
+  assert.equal(await client.getUpdatedIssueRefs("SCROLL", updatedAfter, async () => pages++ > 0), null);
+  assert.match(calls.at(-1)!.url, /\/system\/search\/scroll\/_clear$/);
+  assert.deepEqual(JSON.parse(calls.at(-1)!.init.body as string), { "snapshot+two": "token-for-clear" });
 });
 test("database import/push, mappings, typed fields, permissions, repeat sync and conflicts", async (t) => {
   const connection =
@@ -81,10 +123,12 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   const url = new URL(connection);
   url.pathname = `/${name}`;
   const { db, pool } = createDatabase(url.toString());
+  const root = await mkdtemp(join(tmpdir(), "spectron-tracker-test-"));
   t.after(async () => {
     await pool.end();
     await admin.pool.query(`DROP DATABASE "${name}"`);
     await admin.pool.end();
+    await rm(root, { recursive: true, force: true });
   });
   await migrateDatabase(db);
   await db.insert(schema.user).values([
@@ -160,8 +204,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     summary: "Imported",
     createdBy: { id: "remote-author", uid: 202, login: "remote.author", display: "Remote Author" },
     status: { id: "open", key: "open", display: "Open" },
-    createdAt: "2026-01-01",
-    updatedAt: "v1",
+    createdAt: "2026-01-01T10:00:00.000+0300",
+    updatedAt: "2026-01-01T10:00:00.000+0300",
     estimate: 3,
     due: "2026-09-07",
     reviewer: { id: "different-reference", uid: 101 },
@@ -173,14 +217,19 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       id: "1",
       text: "Remote comment",
       createdBy: { id: "different-reference", uid: 101, display: "Owner" },
-      createdAt: "2026-01-01",
-      updatedAt: "c1",
+      createdAt: "2026-01-02T10:00:00.000+0300",
+      updatedAt: "2026-01-02T10:00:00.000+0300",
     },
   ];
   let allowTransition = false,
     transitionsExecuted = 0;
   let failComment = false,
     failIssue = false;
+  const attachment = { id: "original-file", name: "notes.txt", size: 5, createdAt: "2026-01-03T10:00:00.000+0300" };
+  let downloads = 0;
+  let commentReads = 0;
+  let failImportComments = false;
+  const importBounds: (Date | undefined)[] = [];
   class Fake extends YandexTrackerClient {
     override async getQueue() {
       return { id: "queue-id", key: "TEAM", name: "Team" };
@@ -200,12 +249,28 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     override async getUsers() {
       return [{ id: "101", display: "Owner" }];
     }
-    override async getIssuesPaginated() {
+    override async getIssuesPaginated(options?: Parameters<YandexTrackerClient["getIssuesPaginated"]>[0]) {
+      importBounds.push(options?.updatedAfter);
       return {
         issues: remoteIssues.map((r) => ({ ...r })),
         total: remoteIssues.length,
         hasMore: false,
       };
+    }
+    override async getQueueIssuesPage(queue: string) {
+      const { issues } = await this.getIssuesPaginated({ queue });
+      return { issues, nextCursor: null as string | null };
+    }
+    override async getUpdatedIssueRefs(_queue: string, updatedAfter: Date) {
+      importBounds.push(updatedAfter);
+      return remoteIssues.map(r => ({ externalId: r.id, externalKey: r.key }));
+    }
+    override async getAttachments(key: string) {
+      return key === remote.key ? [attachment] : [];
+    }
+    override async downloadAttachment() {
+      downloads++;
+      return new Response("notes").body!;
     }
     override async getTransitions() {
       return allowTransition
@@ -229,7 +294,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       );
     }
     override async getIssue(key: string) {
-      return { ...remoteIssues.find((r) => r.key === key)! };
+      return { ...remoteIssues.find((r) => r.key === key || r.id === key)! };
     }
     override async findByUnique(unique: string) {
       return remoteIssues.find((r) => r.unique === unique);
@@ -262,6 +327,8 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       return { ...r };
     }
     override async getComments() {
+      commentReads++;
+      if (failImportComments) throw new Error("Tracker temporarily unavailable");
       return comments.map((c) => ({ ...c }));
     }
     override async createComment(_key: string, text: string) {
@@ -285,11 +352,12 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       return { ...c };
     }
   }
+  const files = createFileService(db, { root });
   const tracker = createTrackerService(
     db,
     Buffer.alloc(32).toString("base64"),
     () => new Fake("unused"),
-    undefined,
+    files,
     webhookTestEmitter(),
   );
   const input = {
@@ -391,6 +459,200 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     /synced records/,
   );
   let local = (await issues.list("owner", p.id))[0]!;
+  const expectedDates = [remote.createdAt, comments[0]!.createdAt, attachment.createdAt].map(date => new Date(date).toISOString());
+  const assertDates = async () => {
+    const [item] = await issues.list("owner", p.id);
+    const [message] = await db.select().from(schema.issueComment);
+    const [file] = await files.attachments("owner", p.id, local.id);
+    assert.deepEqual([item!.createdAt, message!.createdAt.toISOString(), file!.attachedAt], expectedDates);
+    assert.equal(item!.updatedAt, expectedDates[0]);
+    assert.equal(message!.updatedAt.toISOString(), expectedDates[1]);
+    assert.equal(item!.readState?.activityAt, expectedDates[2]);
+    assert.deepEqual((await issues.history("owner", p.id, local.id)).map(entry => entry.createdAt), expectedDates);
+    const activityService = createActivityService(db);
+    const scope = { projectId: p.id, issueId: local.id };
+    const activity = await activityService.list("owner", scope);
+    assert.deepEqual(activity.events.map(({ entry }) => entry.createdAt), expectedDates);
+    const earlier = await activityService.list("owner", { ...scope, cursor: activity.events.at(-1)!.entry.id });
+    assert.deepEqual(earlier.events.map(({ entry }) => entry.createdAt), expectedDates.slice(0, 2));
+    assert.equal(downloads, 1, "Repeat imports reuse the same file");
+  };
+  await assertDates();
+
+  // Model an existing import whose history and revisions still show the import time.
+  const importedAt = new Date();
+  await pool.query("update issues set created_at=$1, updated_at=$1 where id=$2", [importedAt, local.id]);
+  await pool.query("update issue_comments set created_at=$1, updated_at=$1 where issue_id=$2", [importedAt, local.id]);
+  await pool.query("update issue_attachments set external_id=null, created_at=$1 where issue_id=$2", [importedAt, local.id]);
+  await pool.query("update files set created_at=$1", [importedAt]);
+  // Only the fixture changes the immutable audit log, to emulate data from an older release.
+  await pool.query("alter table issue_history disable trigger issue_history_immutable");
+  await pool.query("update issue_history set created_at=$1 where issue_id=$2", [importedAt, local.id]);
+  await pool.query("alter table issue_history enable trigger issue_history_immutable");
+  await pool.query("update integration_entities set local_updated_at=$1", [importedAt]);
+  assert.deepEqual(await tracker.run("owner", p.id, "import"), { processed: 1, errors: [] });
+  await assertDates();
+  assert.ok((await db.select().from(schema.issueHistory)).every(entry => entry.createdAt.getTime() === importedAt.getTime()));
+  local = (await issues.list("owner", p.id))[0]!;
+
+  await assert.rejects(tracker.schedule("outsider", p.id, 1), ProjectAccessError);
+  for (const minutes of [5, 1] as const) {
+    const before = Date.now();
+    await tracker.schedule("owner", p.id, minutes);
+    const saved = (await tracker.get("owner", p.id))!;
+    assert.equal(saved.scheduleMinutes, minutes);
+    const next = Date.parse(saved.nextImportAt!);
+    assert.ok(next >= before + minutes * 60_000 && next <= Date.now() + minutes * 60_000);
+  }
+  const callsBefore = importBounds.length;
+  await tracker.runScheduledImports(() => false);
+  assert.equal(importBounds.length, callsBefore, "The schedule waits until it is due");
+  const makeDue = () => pool.query("update project_integrations set next_import_at=now() - interval '1 minute' where project_id=$1", [p.id]);
+  await createProjectService(db).create("outsider", { name: "Other project", key: "OTHER" });
+  for (const actor of [null, "outsider"]) {
+    await pool.query("update project_integrations set schedule_user_id=$1 where project_id=$2", [actor, p.id]);
+    await makeDue();
+    const paused = (await tracker.get("owner", p.id))!;
+    assert.equal(paused.scheduleNeedsOwner, true);
+    assert.equal(paused.nextImportAt, null);
+    await tracker.runScheduledImports(() => false);
+    assert.equal(importBounds.length, callsBefore);
+  }
+  await tracker.schedule("owner", p.id, 1);
+  assert.equal((await tracker.get("owner", p.id))!.scheduleNeedsOwner, false);
+  await makeDue();
+  await tracker.setEnabled("owner", p.id, false);
+  await tracker.runScheduledImports(() => false);
+  assert.equal(importBounds.length, callsBefore, "A disabled integration keeps its schedule paused");
+  await tracker.setEnabled("owner", p.id, true);
+  failImportComments = true;
+  const [exportSetting] = await db.insert(schema.exportSetting).values({
+    projectId: p.id, provider: "tracker", actorId: "owner",
+    config: { mode: "on_save", actions: ["issue.update"], intervalMinutes: 15 },
+  }).returning();
+  class ExportInterrupted extends Fake {
+    override async getQueueIssuesPage(queue: string, cursor?: string) {
+      assert.equal(cursor, undefined);
+      await db.insert(schema.exportJob).values({
+        settingId: exportSetting!.id, issueId: local.id, entityId: local.id,
+        action: "issue.update", availableAt: new Date(Date.now() + 4_000),
+      });
+      const { issues } = await super.getQueueIssuesPage(queue);
+      return { issues, nextCursor: "page-two" };
+    }
+  }
+  const scheduler = (client: YandexTrackerClient) => createTrackerService(db, Buffer.alloc(32).toString("base64"), () => client);
+  await Promise.all([scheduler(new ExportInterrupted("unused")).runScheduledImports(() => false),
+    scheduler(new ExportInterrupted("unused")).runScheduledImports(() => false)]);
+  assert.deepEqual(importBounds.slice(callsBefore), [undefined], "Workers claim the first full import once");
+  const [partial] = await db.select().from(schema.projectIntegration);
+  assert.equal(partial?.scheduledFullScanCursor, "page-two");
+  assert.equal(partial.scheduledImportWatermark, null);
+  assert.match((await tracker.get("owner", p.id))!.lastScheduleResult!, /Paused for pending exports/);
+  await db.update(schema.exportJob).set({ status: "succeeded" });
+
+  let stopping = false;
+  const resumedCursors: string[] = [];
+  class ResumedScan extends Fake {
+    override async getQueueIssuesPage(_queue: string, cursor?: string) {
+      assert.equal(cursor, "page-two");
+      resumedCursors.push(cursor);
+      if (resumedCursors.length === 1) stopping = true;
+      return { issues: [], nextCursor: null };
+    }
+  }
+  await makeDue();
+  await scheduler(new ResumedScan("unused")).runScheduledImports(() => stopping);
+  assert.equal((await db.select().from(schema.projectIntegration))[0]!.scheduledFullScanCursor, "page-two");
+  await makeDue();
+  await scheduler(new ResumedScan("unused")).runScheduledImports(() => false);
+  assert.deepEqual(resumedCursors, ["page-two", "page-two"]);
+  const [finished] = await db.select().from(schema.projectIntegration);
+  assert.equal(finished?.scheduledFullScanCursor, null);
+  assert.equal(finished.scheduledImportWatermark?.getTime(), partial.scheduledFullScanStartedAt?.getTime(),
+    "Use the start of the entire scan, including changes made while it was paused");
+  const scheduled = (await tracker.get("owner", p.id))!;
+  assert.match(scheduled.lastScheduleResult!, /1 awaiting retry/);
+  assert.equal(Date.parse(scheduled.nextImportAt!) - Date.parse(scheduled.lastScheduledAt!), 60_000);
+  assert.equal((await db.select().from(schema.trackerImportRetry))[0]!.externalId, remote.id);
+  const readsAfterFailure = commentReads;
+  await makeDue();
+  await tracker.runScheduledImports(() => false);
+  assert.equal(importBounds.at(-1)?.getTime(), finished.scheduledImportWatermark!.getTime() - 5 * 60_000,
+    "An issue failure must not stop incremental searches");
+  assert.equal(commentReads, readsAfterFailure, "The overlap must respect retry backoff");
+
+  const beforeRetry = Date.now();
+  await db.update(schema.trackerImportRetry).set({ availableAt: new Date(0) });
+  await makeDue();
+  await tracker.runScheduledImports(() => false);
+  const [retried] = await db.select().from(schema.trackerImportRetry);
+  assert.equal(retried?.attempts, 2);
+  assert.ok(retried.availableAt.getTime() >= beforeRetry + 10 * 60_000, "A second failure doubles the delay");
+  await db.update(schema.trackerImportRetry).set({ availableAt: new Date(0) });
+  failImportComments = false;
+  await makeDue();
+  class ScheduleChanged extends Fake {
+    override async getUpdatedIssueRefs(_queue: string, updatedAfter: Date) {
+      await tracker.schedule("owner", p.id, null);
+      assert.ok(updatedAfter);
+      return [];
+    }
+  }
+  await createTrackerService(db, Buffer.alloc(32).toString("base64"), () => new ScheduleChanged("unused"))
+    .runScheduledImports(() => false);
+  const disabledSchedule = (await tracker.get("owner", p.id))!;
+  assert.equal(disabledSchedule.scheduleMinutes, null);
+  assert.equal(disabledSchedule.nextImportAt, null);
+  assert.equal(disabledSchedule.lastScheduleResult, "1 processed, 0 problems.");
+  assert.deepEqual(await db.select().from(schema.trackerImportRetry), []);
+
+  // The result set may change while exports run. Resume from the saved issue
+  // references, including the last item, without opening another search.
+  await tracker.schedule("owner", p.id, 1);
+  await makeDue();
+  const [beforeIncremental] = await db.select().from(schema.projectIntegration);
+  let snapshots = 0;
+  let fetched = 0;
+  class IncrementalInterrupted extends Fake {
+    override async getUpdatedIssueRefs() {
+      snapshots++;
+      return [
+        ...Array.from({ length: 10 }, (_, n) => ({ externalId: `gone-${n}`, externalKey: `TEAM-${n + 10}` })),
+        { externalId: remote.id, externalKey: remote.key },
+      ];
+    }
+    override async getIssue(externalId: string) {
+      fetched++;
+      if (fetched === 1) {
+        await db.insert(schema.exportJob).values({
+          settingId: exportSetting!.id, issueId: local.id, entityId: local.id, action: "issue.update",
+        });
+      }
+      if (externalId.startsWith("gone-")) throw new YTApiError(404, "Gone", "/issues");
+      return super.getIssue(externalId);
+    }
+  }
+  const incremental = () => scheduler(new IncrementalInterrupted("unused"));
+  await incremental().runScheduledImports(() => false);
+  assert.equal(snapshots, 1);
+  assert.equal(fetched, 10);
+  assert.deepEqual((await db.select().from(schema.trackerIncrementalIssue)).map(ref => ref.externalId), [remote.id]);
+  const [pausedIncremental] = await db.select().from(schema.projectIntegration);
+  assert.equal(pausedIncremental?.scheduledImportWatermark?.getTime(), beforeIncremental?.scheduledImportWatermark?.getTime());
+  assert.ok(pausedIncremental?.scheduledIncrementalStartedAt);
+  assert.match((await tracker.get("owner", p.id))!.lastScheduleResult!, /Paused for pending exports/);
+  await db.update(schema.exportJob).set({ status: "succeeded" });
+  await makeDue();
+  await incremental().runScheduledImports(() => false);
+  assert.equal(snapshots, 1, "The resumed run must not search Tracker again");
+  assert.equal(fetched, 11);
+  assert.deepEqual(await db.select().from(schema.trackerIncrementalIssue), []);
+  const [completedIncremental] = await db.select().from(schema.projectIntegration);
+  assert.equal(completedIncremental?.scheduledIncrementalStartedAt, null);
+  assert.equal(completedIncremental.scheduledImportWatermark?.getTime(), pausedIncremental.scheduledIncrementalStartedAt.getTime());
+  await tracker.schedule("owner", p.id, null);
+
   assert.equal(local.externalId, "remote1");
   assert.notEqual(local.authorId, "owner");
   assert.equal(local.author?.name, "Remote Author");
@@ -501,6 +763,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
   const preservedAuthor = (await db.select().from(schema.issueComment)).find(c => c.id === lc!.id)!;
   assert.equal(preservedAuthor.authorId, "owner");
   assert.equal(preservedAuthor.externalAuthorId, null);
+  assert.equal(preservedAuthor.createdAt.getTime(), lc!.createdAt.getTime());
   await pool.query(
     "update issue_comments set body = $1::jsonb, updated_at = $2 where id = $3",
     [
@@ -685,6 +948,11 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       number.id,
     ]);
   }
+  const [linkedFile] = await files.attachments("owner", p.id, local.id);
+  await files.unlink("owner", { projectId: p.id, issueId: local.id, attachmentId: linkedFile!.attachmentId });
+  assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
+  assert.deepEqual(await files.attachments("owner", p.id, local.id), []);
+  assert.equal(downloads, 1);
 });
 
 test("Tracker suggestions match Russian names and keys without overwriting choices or ambiguous pairs", async () => {

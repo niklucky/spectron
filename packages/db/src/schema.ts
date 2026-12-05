@@ -757,6 +757,10 @@ export const issueHistory = pgTable(
   },
   (t) => [index("issue_history_issue_idx").on(t.issueId, t.createdAt)],
 );
+export const issueHistorySourceDate = pgTable("issue_history_source_dates", {
+  historyId: text("history_id").primaryKey().references(() => issueHistory.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+});
 export const projectHistory = pgTable(
   "project_history",
   {
@@ -1081,6 +1085,15 @@ export const projectIntegration = pgTable("project_integrations", {
     .$type<TrackerMappings>()
     .default({ statuses: {}, priorities: {}, users: {}, fields: {} })
     .notNull(),
+  scheduleMinutes: integer("schedule_minutes").$type<import("@spectron/shared").TrackerImportInterval>(),
+  scheduleUserId: text("schedule_user_id").references(() => user.id, { onDelete: "set null" }),
+  nextImportAt: timestamp("next_import_at", { withTimezone: true }),
+  scheduledImportWatermark: timestamp("scheduled_import_watermark", { withTimezone: true }),
+  scheduledFullScanCursor: text("scheduled_full_scan_cursor"),
+  scheduledFullScanStartedAt: timestamp("scheduled_full_scan_started_at", { withTimezone: true }),
+  scheduledIncrementalStartedAt: timestamp("scheduled_incremental_started_at", { withTimezone: true }),
+  lastScheduledAt: timestamp("last_scheduled_at", { withTimezone: true }),
+  lastScheduleResult: text("last_schedule_result"),
   // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
   enabled: boolean("enabled").default(true).notNull(),
   // Counts the times it was turned off. A sync that started before the latest
@@ -1114,6 +1127,23 @@ export const integrationEntity = pgTable(
     ),
   ],
 );
+
+export const trackerImportRetry = pgTable("tracker_import_retries", {
+  integrationId: text("integration_id").notNull().references(() => projectIntegration.id, { onDelete: "cascade" }),
+  externalId: text("external_id").notNull(),
+  externalKey: text("external_key").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull(),
+}, t => [
+  primaryKey({ columns: [t.integrationId, t.externalId] }),
+  index("tracker_import_retries_due_idx").on(t.integrationId, t.availableAt),
+]);
+
+export const trackerIncrementalIssue = pgTable("tracker_incremental_issues", {
+  integrationId: text("integration_id").notNull().references(() => projectIntegration.id, { onDelete: "cascade" }),
+  externalId: text("external_id").notNull(),
+  externalKey: text("external_key").notNull(),
+}, t => [primaryKey({ columns: [t.integrationId, t.externalId] })]);
 
 export const exportSetting = pgTable("export_settings", {
   id: text("id").$defaultFn(createId).primaryKey(),
