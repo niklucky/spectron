@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
@@ -35,6 +35,7 @@ export function BoardCard({
   onDragStart,
   onDragEnd,
   onUpdate,
+  onLongPress,
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
@@ -48,6 +49,8 @@ export function BoardCard({
   onDragEnd?: (() => void) | undefined;
   /** Saves a new type or priority; rejects when it could not be saved. Without it both are read-only. */
   onUpdate?: ((fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
+  /** A finger held on the card, where there is no dragging: the way to move it. With it, touch never drags the card. */
+  onLongPress?: (() => void) | undefined;
 }) {
   // Remembers which image failed, so a replacement cover still gets its chance.
   const [failedCover, setFailedCover] = useState<string | null>(null);
@@ -55,6 +58,14 @@ export function BoardCard({
   const detailsId = useId();
   // Whether the pointer went down on a type or priority picker, so it does not drag the card.
   const fromControl = useRef(false);
+  // A finger that is down and has not moved yet, and whether its hold already acted (the tap that follows must not open the card).
+  const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const held = useRef(false);
+  const endHold = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  useEffect(() => endHold, []);
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
   const type = settings?.issueTypes?.find((t) => t.id === item.issueTypeId);
   const tags = (item.tagIds ?? [])
@@ -111,8 +122,42 @@ export function BoardCard({
       onClick={onOpen}
       onPointerDownCapture={(event) => {
         fromControl.current = event.target instanceof Element && !!event.target.closest("[data-card-control]");
+        const touch = !!onLongPress && event.pointerType === "touch";
         // Set before the gesture starts: a draggable card would also stop text selection in the picker's search box.
-        event.currentTarget.draggable = draggable && !fromControl.current;
+        event.currentTarget.draggable = draggable && !fromControl.current && !touch;
+        held.current = false;
+        endHold();
+        if (!touch || fromControl.current) return;
+        hold.current = {
+          x: event.clientX,
+          y: event.clientY,
+          timer: window.setTimeout(() => {
+            hold.current = null;
+            held.current = true;
+            onLongPress();
+          }, 450),
+        };
+      }}
+      onPointerMove={(event) => {
+        // A finger that travels is scrolling the board, not holding the card.
+        if (hold.current && Math.hypot(event.clientX - hold.current.x, event.clientY - hold.current.y) > 8) endHold();
+      }}
+      onPointerUp={endHold}
+      onPointerCancel={endHold}
+      onClickCapture={(event) => {
+        if (!held.current) return;
+        held.current = false;
+        // The sheet usually takes the finger's release, and then no click comes to clear the flag. A later
+        // click from the keyboard or assistive technology (no pointer behind it) or from a mouse is not the
+        // held finger's and goes through.
+        const from = (event.nativeEvent as PointerEvent).pointerType as string | undefined;
+        if (event.detail === 0 || (!!from && from !== "touch")) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onContextMenu={(event) => {
+        // Android reports a long press as a context menu; the card has its own answer to it.
+        if (hold.current || held.current) event.preventDefault();
       }}
       onDragStart={(event) => {
         // A drag that starts on a picker, its list included, never moves the card.
@@ -125,6 +170,8 @@ export function BoardCard({
       onDragEnd={onDragEnd}
       className={cn(
         "group/card flex cursor-pointer has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-accent flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
+        // No system callout (copy, save image) under a held finger.
+        onLongPress && "[-webkit-touch-callout:none]",
         "border shadow-[0_1px_1px_rgb(var(--sp-shadow-rgb)/0.04)]",
         selected ? "border-accent" : "border-line-soft hover:border-line-2",
         dragging && "opacity-40",
@@ -194,6 +241,20 @@ export function BoardCard({
           {/* Clamped inside: line clamping on a button itself fails in Safari and Firefox. */}
           <span className="line-clamp-3">{item.title}</span>
         </button>
+        {onLongPress && (
+          // The same sheet for a keyboard, a switch or a screen reader, where nothing can be held: out of sight until focused.
+          <button
+            type="button"
+            data-card-control
+            onClick={(event) => {
+              event.stopPropagation();
+              onLongPress();
+            }}
+            className="sr-only self-start rounded-sm text-xs font-medium text-accent-ink focus-visible:not-sr-only focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            Move {item.key}…
+          </button>
+        )}
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
             {(editable || priority) && !priorityOnKeyLine && (

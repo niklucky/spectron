@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { IssueSettings, IssueState, IssueTrigger } from "@spectron/shared";
 import { IconButton } from "../../ui/button";
+import { Icon } from "../../ui/icon";
 import { PageToolbar } from "../../ui/page-shell";
 import { PeekFrame } from "../../ui/peek";
+import { Sheet, SheetItem } from "../../ui/sheet";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
+import { usePhone } from "../../../hooks/use-phone";
 import { QuickSearch } from "../task/quick-search";
 import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
@@ -44,6 +47,8 @@ export type IssueBoardProps = {
   /** Saves a type or priority picked on a card; rejects when it could not be saved. */
   onUpdate?: ((item: TaskListItem, fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
   onNewIssue: (stateId: string) => void;
+  /** On a phone, where one column fills the screen: the state in view, or null when there is none. */
+  onVisibleStateChange?: ((stateId: string | null) => void) | undefined;
   onError?: ((message: string) => void) | undefined;
   /** The open issue, shown over the right side of the board. */
   peek?: ReactNode;
@@ -53,6 +58,10 @@ export type IssueBoardProps = {
 /**
  * Kanban view of one project: a column per state, cards moved between columns
  * by dragging. Finished and cancelled columns only show their latest issues.
+ *
+ * On a phone one column fills the screen. The states sit in the toolbar as
+ * chips that follow the swipe and jump to a column; a card is moved by holding
+ * a finger on it, which asks where it should go.
  */
 export function IssueBoard({
   project,
@@ -72,10 +81,29 @@ export function IssueBoard({
   onMove,
   onUpdate,
   onNewIssue,
+  onVisibleStateChange,
   onError,
   peek,
   onClosePeek,
 }: IssueBoardProps) {
+  const phone = usePhone();
+  const scroller = useRef<HTMLDivElement>(null);
+  const chips = useRef<HTMLDivElement>(null);
+  // The column in view on a phone, and the card being asked where to go.
+  const [inView, setInView] = useState<string | null>(null);
+  const [movingId, setMovingId] = useState<string | null>(null);
+  // Read from the list each time: the issue can change, or go, under an open sheet.
+  const moving = (movingId && tasks.find((task) => task.id === movingId && !task.deletedAt)) || null;
+  useEffect(() => {
+    if (movingId && !moving) setMovingId(null);
+  }, [movingId, moving]);
+  // The phone's toolbar shows the search box in place of the chips while it is in use.
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    // Opened by its button and only there: a wider window has its own search box, and coming back starts with the chips.
+    if (!phone) setSearching(false);
+  }, [phone]);
+  const searchShown = searching || !!query;
   // Cards move at once; the saved issue replaces the override when it arrives.
   const [moves, setMoves] = useState<Record<string, string>>({});
   const [drag, setDrag] = useState<{ id: string; from: string } | null>(null);
@@ -134,8 +162,128 @@ export function IssueBoard({
   };
 
   const shown = columns.reduce((sum, column) => sum + column.items.length, 0);
+  const showsColumns = !error && !(loading && !tasks.length);
+  const columnIds = columns.map((column) => column.state.id).join(" ");
+  /** Where a column starts, measured from the left padding of the board as it is scrolled now. */
+  const columnOffset = (section: HTMLElement) =>
+    section.getBoundingClientRect().left - scroller.current!.getBoundingClientRect().left - 12;
+  useEffect(() => {
+    const element = scroller.current;
+    if (!phone || !showsColumns || !element) {
+      setInView(null);
+      return;
+    }
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const sections = [...element.querySelectorAll<HTMLElement>("[data-board-column]")];
+      const last = sections[sections.length - 1];
+      if (!last) return setInView(null);
+      // The last column cannot reach the left edge on a wide phone: the end of the board is its place.
+      const atEnd = element.scrollLeft > 0 && element.scrollLeft >= element.scrollWidth - element.clientWidth - 2;
+      const nearest = atEnd
+        ? last
+        : sections.reduce((best, section) => (Math.abs(columnOffset(section)) < Math.abs(columnOffset(best)) ? section : best));
+      setInView(nearest.dataset.boardColumn ?? null);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    read();
+    element.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      element.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
+  }, [phone, showsColumns, columnIds]);
+  const reportInView = useRef(onVisibleStateChange);
+  reportInView.current = onVisibleStateChange;
+  // A removed state takes no new issues, so its column is no destination: New issue falls back to the default state.
+  const destination = inView && columns.some((column) => column.state.id === inView && !column.state.deletedAt) ? inView : null;
+  useEffect(() => {
+    reportInView.current?.(destination);
+    return () => reportInView.current?.(null);
+  }, [destination]);
+  useEffect(() => {
+    // Keep the chip of the column in view on screen. The row is scrolled itself: scrollIntoView would move the page too.
+    const row = chips.current;
+    const chip = inView ? row?.querySelector<HTMLElement>(`[data-state-chip="${CSS.escape(inView)}"]`) : null;
+    if (row && chip) row.scrollTo({ left: chip.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2, behavior: "smooth" });
+    // Also when the row comes back from behind the search box: it returns scrolled to its start.
+  }, [inView, searchShown]);
+  const showColumn = (stateId: string) => {
+    const section = scroller.current?.querySelector<HTMLElement>(`[data-board-column="${CSS.escape(stateId)}"]`);
+    if (section) scroller.current!.scrollTo({ left: scroller.current!.scrollLeft + columnOffset(section), behavior: "smooth" });
+  };
+  const moveTargets = (settings?.states ?? [])
+    .filter((state) => !state.deletedAt)
+    .sort((a, b) => triggerOrder[a.trigger] - triggerOrder[b.trigger] || a.position - b.position);
+  const filters = (compact: boolean) => (
+    <TaskFiltersSelect
+      isFlow={false}
+      emptyLabel="Filter"
+      compact={compact}
+      value={filter}
+      onChange={onFilterChange}
+      projects={[project]}
+      settings={settings ? { [project.id]: settings } : {}}
+    />
+  );
   return (
     <>
+      {phone ? (
+        <div className="flex h-11 shrink-0 items-center gap-1 pl-2 hairline-b">
+          {filters(true)}
+          {searchShown ? (
+            <label className="mr-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-surface-2 pr-0.5 pl-2.5 text-ink-3">
+              <Icon name="search" size={15} />
+              <input
+                type="search"
+                // Opened by its button: the keyboard comes up with it. A search left from a wider window just shows.
+                autoFocus={searching}
+                placeholder="Search this board"
+                aria-label="Search issues on the board"
+                value={query}
+                onChange={(event) => onQueryChange(event.target.value)}
+                className="h-full min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+              />
+              <IconButton
+                icon="close"
+                size="sm"
+                label="Close search"
+                onClick={() => {
+                  onQueryChange("");
+                  setSearching(false);
+                }}
+              />
+            </label>
+          ) : (
+          <>
+          <IconButton icon="search" label="Search issues on the board" onClick={() => setSearching(true)} />
+          <div ref={chips} role="group" aria-label="States" className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-2 [scrollbar-width:none]">
+            {showsColumns && columns.map(({ state, items }) => (
+              <button
+                key={state.id}
+                type="button"
+                data-state-chip={state.id}
+                aria-current={inView === state.id || undefined}
+                onClick={() => showColumn(state.id)}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm",
+                  inView === state.id ? "bg-surface-3 font-medium text-ink" : "text-ink-2",
+                )}
+              >
+                <StatusDot trigger={state.trigger} color={state.color} />
+                {state.name}
+                {state.deletedAt ? " (removed)" : ""}
+                <span className="font-normal text-ink-3 tabular-nums">{items.length}</span>
+              </button>
+            ))}
+          </div>
+          </>
+          )}
+        </div>
+      ) : (
       <PageToolbar
         trailing={
           <span className="px-1 text-sm text-ink-3 tabular-nums">
@@ -143,16 +291,10 @@ export function IssueBoard({
           </span>
         }
       >
-        <TaskFiltersSelect
-          isFlow={false}
-          emptyLabel="Filter"
-          value={filter}
-          onChange={onFilterChange}
-          projects={[project]}
-          settings={settings ? { [project.id]: settings } : {}}
-        />
+        {filters(false)}
         <QuickSearch value={query} onChange={onQueryChange} label="Search issues on the board" />
       </PageToolbar>
+      )}
       <PeekFrame peek={peek} peekKey={selectedId} onClose={onClosePeek}>
         {error ? (
           <p className="m-auto px-6 text-center text-base text-ink-2" role="alert">
@@ -169,18 +311,20 @@ export function IssueBoard({
           // Measured for snapping: the board's whole width, whatever the open issue covers.
           <div className="@container flex min-h-0 min-w-0 flex-1">
             <div
+              ref={scroller}
               // Keep the board's scrollbar beside an issue docked to the side.
               // Columns snap only on a board an open issue covers whole (up to peekMinWidth + peekViewRemainder,
               // 580px), which never changes size. A browser re-snaps a board that does, so its columns would jump as
               // the issue opens or closes. The query is strict: WebKit rounds the width it compares, and a board a
-              // fraction over 580px already has the issue beside it.
-              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory"
+              // fraction over 580px already has the issue beside it. A phone's board is covered at any width.
+              // On a phone the board moves only sideways; each column scrolls down by itself.
+              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory max-[700px]:snap-x max-[700px]:snap-mandatory max-[700px]:overflow-y-hidden"
               onClick={(event) => {
                 // A click on the board itself, not on a card or control, puts the open issue away.
                 if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
               }}
             >
-              <div className="flex min-h-full w-max min-w-full gap-3 p-3">
+              <div className="flex min-h-full w-max min-w-full gap-3 p-3 max-[700px]:h-full">
                 {columns.map(({ state, items }) => (
                   <BoardColumn
                     key={state.id}
@@ -204,6 +348,7 @@ export function IssueBoard({
                         }))
                     }
                     onNewIssue={() => onNewIssue(state.id)}
+                    onLongPress={phone ? (item) => setMovingId(item.id) : undefined}
                     onDragStart={(item, event) => {
                       event.dataTransfer.setData(dragType, item.id);
                       event.dataTransfer.effectAllowed = "move";
@@ -253,6 +398,25 @@ export function IssueBoard({
           </p>
         )}
       </PeekFrame>
+      {moving && (
+        <Sheet
+          title={<>Move <span className="mono text-sm font-normal text-ink-3">{moving.key}</span> to</>}
+          onClose={() => setMovingId(null)}
+        >
+          {moveTargets.map((state) => (
+            <SheetItem
+              key={state.id}
+              label={state.name}
+              mark={<StatusDot trigger={state.trigger} color={state.color} />}
+              checked={(moves[moving.id] ?? moving.stateId) === state.id}
+              onSelect={() => {
+                move(moving.id, state.id);
+                setMovingId(null);
+              }}
+            />
+          ))}
+        </Sheet>
+      )}
     </>
   );
 }
@@ -271,6 +435,7 @@ function BoardColumn({
   onOpen,
   onUpdate,
   onNewIssue,
+  onLongPress,
   onDragStart,
   onDragEnd,
   onDragOver,
@@ -291,6 +456,7 @@ function BoardColumn({
   onOpen: (id: string) => void;
   onUpdate?: IssueBoardProps["onUpdate"];
   onNewIssue: () => void;
+  onLongPress?: ((item: TaskListItem) => void) | undefined;
   onDragStart: (item: TaskListItem, event: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
   onDragOver: (event: DragEvent<HTMLElement>) => void;
@@ -303,17 +469,22 @@ function BoardColumn({
   const more = Math.min(step, hidden);
   return (
     <section
+      data-board-column={state.id}
       aria-label={`${state.name}, ${items.length} ${items.length === 1 ? "issue" : "issues"}`}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className={cn(
         "group/column relative isolate flex w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-colors",
+        // On a phone a column is the screen, less a strip of the next one. It scrolls by itself there: with one
+        // scroll for the whole board, a short column reached from deep inside a long one would look empty.
+        "max-[700px]:w-[calc(100vw-46px)] max-[700px]:overflow-y-auto",
         "after:pointer-events-none after:absolute after:inset-0 after:z-20 after:rounded-[inherit] after:transition-shadow",
         target ? "bg-accent-soft after:shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
       )}
     >
-      <header className="sticky top-0 z-10 flex h-10 shrink-0 items-center gap-2 rounded-t-xl bg-inherit pr-1.5 pl-3">
+      {/* On a phone the toolbar's chips name the columns, and the bottom bar adds an issue to the one in view. */}
+      <header className="sticky top-0 z-10 flex h-10 shrink-0 items-center gap-2 rounded-t-xl bg-inherit pr-1.5 pl-3 max-[700px]:hidden">
         <StatusDot trigger={state.trigger} color={state.color} />
         <h3 className="min-w-0 truncate text-sm font-medium text-ink">
           {state.name}
@@ -330,7 +501,8 @@ function BoardColumn({
           />
         )}
       </header>
-      <div className="flex flex-col gap-2 px-2 pb-2">
+      <div className="flex flex-col gap-2 px-2 pb-2 max-[700px]:pt-2">
+        {!items.length && <p className="hidden py-6 text-center text-sm text-ink-3 max-[700px]:block">No issues</p>}
         {visible.map((item) => (
           <BoardCard
             key={item.id}
@@ -343,6 +515,7 @@ function BoardColumn({
             draggable={!item.deletedAt && !(item.id in pending)}
             onOpen={() => onOpen(item.id)}
             onUpdate={onUpdate && ((fields) => onUpdate(item, fields))}
+            onLongPress={onLongPress && !item.deletedAt && !(item.id in pending) ? () => onLongPress(item) : undefined}
             onDragStart={(event) => onDragStart(item, event)}
             onDragEnd={onDragEnd}
           />

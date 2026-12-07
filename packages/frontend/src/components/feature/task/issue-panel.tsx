@@ -29,13 +29,14 @@ import { IssueFiles, type IssueFileActions } from "./issue-files";
 import { IssueWorklogs, type WorklogActions } from "./issue-worklogs";
 import { formatWorklogDuration } from "@spectron/shared";
 import type { CommentActions } from "./issue-comments";
-import { SnoozeMenu, type SnoozeActions } from "./snooze";
+import { SnoozeMenu, SnoozeSheet, type SnoozeActions } from "./snooze";
 import { IssueLinks, type IssueLinkActions } from "./issue-links";
 import { ParentIssuePicker } from "./issue-parent";
 import { IssueForm } from "./issue-form";
 import { identityName } from "./people";
 import { PeekControls, PeekFrame, ResizeHandle } from "../../ui/peek";
 import { issueSnoozed, linkHistoryText } from "@spectron/shared";
+import { usePhone } from "../../../hooks/use-phone";
 import { commentText, type CommentBody } from "@spectron/shared";
 
 export type IssuePanelActions = {
@@ -143,6 +144,23 @@ export function IssuePanel({
       sessionStorage.setItem("issue-drawer", open ? "open" : "closed");
     } catch {}
   };
+  const phone = usePhone();
+  // On a phone the details cover the conversation, so each issue starts on its conversation.
+  const [phoneDetails, setPhoneDetails] = useState(false);
+  useEffect(() => setPhoneDetails(false), [issue.id]);
+  const detailsOpen = phone ? phoneDetails : drawer;
+  const showDetails = (open: boolean) => (phone ? setPhoneDetails(open) : toggleDrawer(open));
+  // The page takes focus when it opens and hands it back to the header when it closes.
+  const detailsPage = useRef<HTMLElement>(null);
+  const detailsOpener = useRef<HTMLButtonElement>(null);
+  const detailsWereOpen = useRef(false);
+  useEffect(() => {
+    if (!phone) return;
+    if (phoneDetails) detailsPage.current?.focus();
+    else if (detailsWereOpen.current) detailsOpener.current?.focus();
+    detailsWereOpen.current = phoneDetails;
+  }, [phone, phoneDetails]);
+  const [snoozeSheet, setSnoozeSheet] = useState(false);
   const [descriptionOpen, setDescriptionOpen] = useState(false);
   useEffect(() => { if (!keyCopied) return; const timer = window.setTimeout(() => setKeyCopied(false), 2000); return () => window.clearTimeout(timer); }, [keyCopied]);
   const [chatTool, setChatTool] = useState<"files" | "worklog" | null>(null);
@@ -329,7 +347,7 @@ export function IssuePanel({
       setJiraFeedback(overwriteRemote ? `Replaced Jira values: ${result.key}` : `Saved to Jira: ${result.key}`);
     } catch (cause) {
       setJiraError(cause instanceof Error ? cause.message : "Could not send to Jira.");
-      toggleDrawer(true);
+      showDetails(true);
     } finally {
       setBusy(false);
     }
@@ -372,7 +390,7 @@ export function IssuePanel({
       ? [{ label: issue.trackerKey ? "Sync to Yandex Tracker" : "Create in Yandex Tracker", icon: "external" as const, onSelect: async () => {
           setBusy(true); setError(""); setJiraFeedback("");
           try { await actions.pushTracker!(issue.projectId, issue.id); setJiraFeedback("Saved to Yandex Tracker."); }
-          catch (e) { setError(e instanceof Error ? e.message : "Could not send to Yandex Tracker."); toggleDrawer(true); }
+          catch (e) { setError(e instanceof Error ? e.message : "Could not send to Yandex Tracker."); showDetails(true); }
           finally { setBusy(false); }
         } }]
       : []),
@@ -383,6 +401,33 @@ export function IssuePanel({
         finally { setBusy(false); }
       } },
   ];
+  const snoozed = issue.snooze && issueSnoozed(issue) ? issue.snooze : null;
+  /** Copies the bare key ("SPC-12"); true when it reached the clipboard. */
+  const copyKey = async () => {
+    try {
+      await navigator.clipboard.writeText(issue.key);
+      setKeyCopied(true);
+      return true;
+    } catch {
+      setError("Could not copy issue key.");
+      return false;
+    }
+  };
+  // What the desktop header shows as controls of their own.
+  const phoneItems = [
+    { label: "Details", icon: "panel" as const, onSelect: () => showDetails(true) },
+    { label: "Developer view", icon: "terminal" as const, checked: detail === "dev", onSelect: () => setDetail(detail === "dev" ? "simple" : "dev") },
+    ...(actions.snooze && !issue.deletedAt
+      ? [{ label: snoozed ? "Snoozed…" : "Snooze…", icon: "clock" as const, onSelect: () => setSnoozeSheet(true) }]
+      : []),
+    // The key in the header opens the details here, so copying it is a row of its own; a short notice says it worked.
+    { label: "Copy issue key", icon: "copy" as const, onSelect: () => void copyKey() },
+  ];
+  const statusSelect = (
+    <select aria-label="Status" className="absolute inset-0 cursor-pointer opacity-0" value={issue.stateId} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ stateId: e.target.value }, "Could not update status.")}>
+      {settings.states.filter((s) => !s.deletedAt || s.id === issue.stateId).map((s) => <option key={s.id} value={s.id} disabled={!!s.deletedAt}>{s.name}</option>)}
+    </select>
+  );
   const stopEditing = () => {
     const stop = () => setEditing(false);
     if (canLeave(stop)) stop();
@@ -428,67 +473,84 @@ export function IssuePanel({
     );
   const kv = "grid grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-sm";
   const dt = "text-ink-3";
-  const bannerError = titleError || (drawer ? "" : jiraError || error);
+  const bannerError = titleError || (detailsOpen ? "" : jiraError || error);
+  // The desktop header says "Copied" on the key itself; a phone has no key button to say it on.
+  const copiedNotice = phone && keyCopied;
   return (
     <AttachmentGallery projectId={issue.projectId} issueId={issue.id} actions={actions.files}>
     <main className="chat-column @container/issue relative flex min-w-0 bg-surface" aria-label={`${issue.key} issue`}>
       {frame(<>
-      <div className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
-        <header data-peek-drag className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center gap-2.5 py-2.5 pr-3.5 pl-5 glass">
+      {/* Under the phone's details page the conversation is out of reach, for a keyboard too. */}
+      <div inert={phone && phoneDetails} className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
+        <header data-peek-drag className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center gap-2.5 py-2.5 pr-3.5 pl-5 glass max-[700px]:gap-1 max-[700px]:py-1.5 max-[700px]:pr-1.5 max-[700px]:pl-3">
           {onClose
             ? <PeekControls onClose={onClose} closeLabel="Close issue" />
-            : <span className="hidden max-[700px]:contents"><IconButton icon="back" label="Back to tasks" onClick={onBack} /></span>}
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <button type="button" className="mono shrink-0 text-xs text-ink-3 hover:text-ink" title={keyCopied ? "Copied!" : "Click to copy key"} aria-label={keyCopied ? "Issue key copied" : `Copy issue key ${issue.key}`} onClick={async () => {
-              try { await navigator.clipboard.writeText(issue.key); setKeyCopied(true); }
-              catch { setError("Could not copy issue key."); }
-            }}>{keyCopied ? "Copied" : issue.key}</button>
-            <span className="text-line-2">/</span>
-            <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.012em]">
-              {issue.deletedAt ? <span className="block truncate">{issue.title}</span> : <input className="w-full truncate bg-transparent text-ink outline-none placeholder:text-ink-3" aria-label="Issue title" value={titleDraft} maxLength={ISSUE_TITLE_MAX_LENGTH} disabled={titleSaving} onChange={e => setTitleDraft(e.target.value)} onKeyDown={e => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") { titleCancelled.current = true; setTitleDraft(issue.title); e.currentTarget.blur(); }
-              }} onBlur={async () => {
-                if (titleCancelled.current) { titleCancelled.current = false; return; }
-                const title = titleDraft.trim();
-                if (!title) { setTitleDraft(issue.title); return; }
-                if (title === issue.title || titleSaving) return;
-                setTitleError("");
-                setTitleSaving(true);
-                try { await actions.save(issue, { title }); setTitleDraft(title); }
-                catch (cause) { setTitleError(cause instanceof Error ? cause.message : "Could not save title."); setTitleDraft(issue.title); }
-                finally { setTitleSaving(false); }
-              }} />}
-            </h2>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <label className="group/status relative flex h-[26px] cursor-pointer items-center gap-0 rounded-md px-1.5 transition-[padding,gap] hover:gap-1.5 hover:bg-surface hover:px-2 hover:hairline focus-within:gap-1.5 focus-within:bg-surface focus-within:px-2 focus-within:hairline" title={`Status: ${state?.name ?? "Unknown"}`}>
-              <span aria-hidden="true" className="h-[11px] w-[22px] rounded-md transition-all group-hover/status:size-[7px] group-hover/status:rounded-full group-focus-within/status:size-[7px] group-focus-within/status:rounded-full" style={{ background: stateFill }} />
-              <span className="hidden text-sm font-medium text-ink-2 group-hover/status:inline group-focus-within/status:inline">{state?.name}{state?.deletedAt ? " (deleted)" : ""}</span>
-              <Icon name="chevron" size={12} className="hidden text-ink-3 group-hover/status:inline group-focus-within/status:inline" />
-              <select aria-label="Status" className="absolute inset-0 cursor-pointer opacity-0" value={issue.stateId} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ stateId: e.target.value }, "Could not update status.")}>
-                {settings.states.filter((s) => !s.deletedAt || s.id === issue.stateId).map((s) => <option key={s.id} value={s.id} disabled={!!s.deletedAt}>{s.name}</option>)}
-              </select>
-            </label>
-            <label className="relative flex h-[26px] max-w-40 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm font-medium text-ink-2 hairline hover:bg-surface-2 @max-[700px]/chat:hidden" title={`Assignee: ${issue.assignee?.name ?? person(issue.assigneeId)}`}>
-              {issue.assigneeId ? <Avatar name={issue.assignee?.name ?? person(issue.assigneeId)} image={issue.assignee?.image} size="xs" /> : <Icon name="user" size={13} className="text-ink-3" />}
-              <span className="truncate">{issue.assigneeId ? (issue.assignee?.name ?? person(issue.assigneeId)).split(" ")[0] : "Unassigned"}</span>
-              <select aria-label="Assignee" className="absolute inset-0 cursor-pointer opacity-0" value={assigneeValue} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ assigneeId: e.target.value || null }, "Could not update assignee.")}>
-                {assigneeOptions}
-              </select>
-            </label>
-            <span className="mx-1 h-[18px] w-px bg-line @max-[700px]/chat:hidden" />
-            <Segmented label="Conversation detail" size="sm" value={detail} onChange={setDetail} options={[{ value: "simple", label: "Simple", title: "People and agent summaries" }, { value: "dev", label: "Developer", title: "Requests, checks, branches and logs" }]} />
-            {actions.snooze && !issue.deletedAt && (
-              <SnoozeMenu
-                snooze={issue.snooze && issueSnoozed(issue) ? issue.snooze : null}
-                onSnooze={(until) => void actions.snooze!.snooze(issue.projectId, issue.id, until)}
-                onUnsnooze={() => void actions.snooze!.unsnooze(issue.projectId, issue.id)}
-              />
-            )}
-            <IconButton icon="panel" label={drawer ? "Hide issue details" : "Show issue details"} active={drawer} onClick={() => toggleDrawer(!drawer)} />
-            <Menu compact label="Issue actions" items={menuItems} align="end" disabled={busy} />
-          </div>
+            : <span className="hidden max-[700px]:contents"><IconButton icon="back" label="Back to tasks" className="-ml-2" onClick={onBack} /></span>}
+          {phone ? (
+            <>
+              {/* Like a messenger: who and what on the left (a tap opens the details), the rest behind the menu. */}
+              <button ref={detailsOpener} type="button" className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-1.5 py-1 text-left active:bg-surface-3" aria-label={`${issue.title}. Show issue details`} onClick={() => showDetails(true)}>
+                <span className="block w-full truncate text-base font-semibold tracking-[-0.012em]">{issue.title}</span>
+                <span className="block w-full truncate text-xs text-ink-3">
+                  {state?.name ?? "Unknown"} · <span className="mono">{issue.key}</span> · {issue.assigneeId ? (issue.assignee?.name ?? person(issue.assigneeId)).split(" ")[0] : "Unassigned"}
+                </span>
+              </button>
+              <label className="relative flex h-9 shrink-0 cursor-pointer items-center px-2" title={`Status: ${state?.name ?? "Unknown"}`}>
+                <span aria-hidden="true" className="h-[11px] w-[22px] rounded-md" style={{ background: stateFill }} />
+                {statusSelect}
+              </label>
+              <Menu label="Issue actions" items={[...phoneItems, ...menuItems.map((item, index) => (index === 0 ? { ...item, separator: true } : item))]} align="end" disabled={busy} />
+            </>
+          ) : (
+            <>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <button type="button" className="mono shrink-0 text-xs text-ink-3 hover:text-ink" title={keyCopied ? "Copied!" : "Click to copy key"} aria-label={keyCopied ? "Issue key copied" : `Copy issue key ${issue.key}`} onClick={() => void copyKey()}>{keyCopied ? "Copied" : issue.key}</button>
+              <span className="text-line-2">/</span>
+              <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.012em]">
+                {issue.deletedAt ? <span className="block truncate">{issue.title}</span> : <input className="w-full truncate bg-transparent text-ink outline-none placeholder:text-ink-3" aria-label="Issue title" value={titleDraft} maxLength={ISSUE_TITLE_MAX_LENGTH} disabled={titleSaving} onChange={e => setTitleDraft(e.target.value)} onKeyDown={e => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                  if (e.key === "Escape") { titleCancelled.current = true; setTitleDraft(issue.title); e.currentTarget.blur(); }
+                }} onBlur={async () => {
+                  if (titleCancelled.current) { titleCancelled.current = false; return; }
+                  const title = titleDraft.trim();
+                  if (!title) { setTitleDraft(issue.title); return; }
+                  if (title === issue.title || titleSaving) return;
+                  setTitleError("");
+                  setTitleSaving(true);
+                  try { await actions.save(issue, { title }); setTitleDraft(title); }
+                  catch (cause) { setTitleError(cause instanceof Error ? cause.message : "Could not save title."); setTitleDraft(issue.title); }
+                  finally { setTitleSaving(false); }
+                }} />}
+              </h2>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <label className="group/status relative flex h-[26px] cursor-pointer items-center gap-0 rounded-md px-1.5 transition-[padding,gap] hover:gap-1.5 hover:bg-surface hover:px-2 hover:hairline focus-within:gap-1.5 focus-within:bg-surface focus-within:px-2 focus-within:hairline" title={`Status: ${state?.name ?? "Unknown"}`}>
+                <span aria-hidden="true" className="h-[11px] w-[22px] rounded-md transition-all group-hover/status:size-[7px] group-hover/status:rounded-full group-focus-within/status:size-[7px] group-focus-within/status:rounded-full" style={{ background: stateFill }} />
+                <span className="hidden text-sm font-medium text-ink-2 group-hover/status:inline group-focus-within/status:inline">{state?.name}{state?.deletedAt ? " (deleted)" : ""}</span>
+                <Icon name="chevron" size={12} className="hidden text-ink-3 group-hover/status:inline group-focus-within/status:inline" />
+                {statusSelect}
+              </label>
+              <label className="relative flex h-[26px] max-w-40 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm font-medium text-ink-2 hairline hover:bg-surface-2 @max-[700px]/chat:hidden" title={`Assignee: ${issue.assignee?.name ?? person(issue.assigneeId)}`}>
+                {issue.assigneeId ? <Avatar name={issue.assignee?.name ?? person(issue.assigneeId)} image={issue.assignee?.image} size="xs" /> : <Icon name="user" size={13} className="text-ink-3" />}
+                <span className="truncate">{issue.assigneeId ? (issue.assignee?.name ?? person(issue.assigneeId)).split(" ")[0] : "Unassigned"}</span>
+                <select aria-label="Assignee" className="absolute inset-0 cursor-pointer opacity-0" value={assigneeValue} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ assigneeId: e.target.value || null }, "Could not update assignee.")}>
+                  {assigneeOptions}
+                </select>
+              </label>
+              <span className="mx-1 h-[18px] w-px bg-line @max-[700px]/chat:hidden" />
+              <Segmented label="Conversation detail" size="sm" value={detail} onChange={setDetail} options={[{ value: "simple", label: "Simple", title: "People and agent summaries" }, { value: "dev", label: "Developer", title: "Requests, checks, branches and logs" }]} />
+              {actions.snooze && !issue.deletedAt && (
+                <SnoozeMenu
+                  snooze={snoozed}
+                  onSnooze={(until) => void actions.snooze!.snooze(issue.projectId, issue.id, until)}
+                  onUnsnooze={() => void actions.snooze!.unsnooze(issue.projectId, issue.id)}
+                />
+              )}
+              <IconButton icon="panel" label={drawer ? "Hide issue details" : "Show issue details"} active={drawer} onClick={() => toggleDrawer(!drawer)} />
+              <Menu compact label="Issue actions" items={menuItems} align="end" disabled={busy} />
+            </div>
+            </>
+          )}
         </header>
         <IssueChat
           issue={issue}
@@ -505,14 +567,26 @@ export function IssuePanel({
           onChange={() => { setReload((n) => n + 1); onActivityChange?.(); }}
           onSelect={onSelect}
           valueLabel={valueLabel}
-          notice={(bannerError || jiraFeedback) && (
-            <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
+          notice={(bannerError || jiraFeedback || copiedNotice) && (
+            <div className="flex flex-col items-center gap-2">
+              {(bannerError || jiraFeedback) && (
+                <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
+              )}
+              {/* Its own line, so an error already showing does not hide that the copy worked. Spoken by the live region below. */}
+              {copiedNotice && <p className="rounded-lg bg-surface px-3 py-1.5 text-sm text-ink-2 shadow-soft hairline">Copied {issue.key}.</p>}
+            </div>
           )}
         />
       </div>
-      {drawer && (
-        <div className="relative flex max-w-full shrink-0 @min-[720px]/issue:max-w-[calc(100%-360px)] @max-[720px]/issue:absolute @max-[720px]/issue:inset-y-0 @max-[720px]/issue:right-0 @max-[720px]/issue:z-20 @max-[720px]/issue:shadow-pop" style={{ width: drawerWidth }}>
-        <ResizeHandle
+      {detailsOpen && (
+        <div
+          className={phone
+            // On a phone the details are a page of their own over the conversation.
+            ? "absolute inset-0 z-20 flex"
+            : "relative flex max-w-full shrink-0 @min-[720px]/issue:max-w-[calc(100%-360px)] @max-[720px]/issue:absolute @max-[720px]/issue:inset-y-0 @max-[720px]/issue:right-0 @max-[720px]/issue:z-20 @max-[720px]/issue:shadow-pop"}
+          style={phone ? undefined : { width: drawerWidth }}
+        >
+        {!phone && <ResizeHandle
           label="Resize issue details"
           width={drawerWidth}
           min={detailsWidth.min}
@@ -527,13 +601,14 @@ export function IssuePanel({
             setDrawerWidth(detailsWidth.default);
             try { localStorage.removeItem(detailsWidthKey); } catch { /* Storage may be disabled. */ }
           }}
-        />
-        <aside className="flex min-w-0 flex-1 flex-col overflow-y-auto border-l border-line bg-surface" aria-label="Issue details">
-          <div className="sticky top-0 z-10 flex min-h-14 items-center justify-between py-2.5 pr-2.5 pl-4 glass">
-            <h3 className="text-base font-semibold">Issue</h3>
+        />}
+        <aside ref={detailsPage} tabIndex={phone ? -1 : undefined} className="flex min-w-0 flex-1 flex-col overflow-y-auto border-l border-line bg-surface outline-none max-[700px]:border-l-0" aria-label="Issue details">
+          <div className="sticky top-0 z-10 flex min-h-14 items-center justify-between py-2.5 pr-2.5 pl-4 glass max-[700px]:pl-3">
+            {phone && <IconButton icon="back" label="Back to the conversation" className="-ml-2 mr-1" onClick={() => showDetails(false)} />}
+            <h3 className="mr-auto text-base font-semibold">Issue</h3>
             <div className="flex gap-0.5">
               {!issue.deletedAt && <IconButton icon="edit" label="Edit issue" onClick={startEdit} />}
-              <IconButton icon="close" label="Close details" onClick={() => toggleDrawer(false)} />
+              {!phone && <IconButton icon="close" label="Close details" onClick={() => showDetails(false)} />}
             </div>
           </div>
           {jiraError && (
@@ -723,6 +798,16 @@ export function IssuePanel({
         </div>
       )}
       </>)}
+      {/* On the page before the copy, and filled by it: a screen reader skips a status that arrives with its text. */}
+      {phone && <p role="status" className="sr-only">{keyCopied ? `Copied ${issue.key}.` : ""}</p>}
+      {snoozeSheet && actions.snooze && (
+        <SnoozeSheet
+          snooze={snoozed}
+          onSnooze={(until) => void actions.snooze!.snooze(issue.projectId, issue.id, until)}
+          onUnsnooze={() => void actions.snooze!.unsnooze(issue.projectId, issue.id)}
+          onClose={() => setSnoozeSheet(false)}
+        />
+      )}
       {/* In a window the form takes the window over; the conversation stays mounted under it. */}
       {onClose && editForm && <div className="absolute inset-0 z-30 flex bg-surface [&>*]:min-w-0 [&>*]:flex-1">{editForm}</div>}
       {reimportVersion && reimportJira && (

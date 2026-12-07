@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ProjectMark } from "./project-mark";
-import { EmptyState, PageBody, PageHeader, PageShell, PageTabs, WidgetSlot, type PageTab } from "../../ui/page-shell";
+import { EmptyState, PageBody, PageHeader, PageShell, PageTabs, PageTabsMenu, WidgetSlot, type PageTab } from "../../ui/page-shell";
 import type { Project } from "../task/types";
 
 export const projectSections = ["board", "issues", "settings", "overview", "wiki", "gantt"] as const;
@@ -52,6 +52,7 @@ export function ProjectPage({
           { label: project.name, mark: <ProjectMark project={project} size="sm" />, onClick: onOpenHome },
         ]}
         tabs={<PageTabs label="Project sections" value={section} tabs={projectTabs} onChange={onSectionChange} />}
+        tabsMenu={<PageTabsMenu label="Project section" value={section} tabs={projectTabs} onChange={onSectionChange} />}
         actions={actions}
       />
       {children ?? <ProjectSectionBody section={section} project={project} />}

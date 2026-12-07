@@ -61,6 +61,12 @@
   color: var(--color-text-secondary);
   background: var(--color-surface);
 }
+/* Without the sidebar, which Tailwind's max-[700px] hides: the same query. */
+@media (width < 700px) {
+  .project-empty-state {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 700px) {
   .chat-empty-state {
     display: none;

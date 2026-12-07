@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { ISSUE_SNOOZE_MAX_DAYS, type IssueSnooze } from "@spectron/shared";
 import { dateLocale } from "../../../lib/date-format";
 import { Menu, type MenuItem } from "../../ui/menu";
@@ -7,6 +7,7 @@ import { Button } from "../../ui/button";
 import { Field, Input, Select } from "../../ui/input";
 import { Segmented } from "../../ui/segmented";
 import { cn } from "../../ui/cn";
+import { Sheet, SheetItem, SheetSeparator } from "../../ui/sheet";
 
 /** Snoozes until `until` (ISO time), or until the issue changes when null. */
 export type SnoozeActions = {
@@ -62,6 +63,41 @@ export function snoozeUntilLabel(until: string | null, now = new Date()): string
   return `until ${day}${clock(date)}`;
 }
 
+/** The snooze choices as menu rows. Hints follow `now`; deadlines follow the time of the click. */
+function snoozeItems({
+  now,
+  snooze,
+  onSnooze,
+  onUnsnooze,
+  openCustom,
+}: {
+  now: Date;
+  snooze: IssueSnooze | null;
+  onSnooze: (until: string | null) => void;
+  onUnsnooze: () => void;
+  openCustom: () => void;
+}): MenuItem[] {
+  return [
+    { label: "When it changes", onSelect: () => onSnooze(null) },
+    ...snoozePresets(now).map((preset, index) => ({
+      label: preset.label,
+      hint: preset.label === "Next week" ? `${weekday(preset.until)} ${clock(preset.until)}` : clock(preset.until),
+      separator: index === 0,
+      onSelect: () => {
+        // "In N hours" counts from the click; calendar presets keep the time shown.
+        const until = preset.label.startsWith("In ")
+          ? snoozePresets().find((p) => p.label === preset.label)!.until
+          : preset.until;
+        // A calendar preset can lapse while the menu is open: let the user pick a time.
+        if (until.getTime() <= Date.now()) openCustom();
+        else onSnooze(until.toISOString());
+      },
+    })),
+    { label: "Custom…", separator: true, onSelect: openCustom },
+    ...(snooze ? [{ label: "Unsnooze", icon: "close" as const, separator: true, onSelect: onUnsnooze }] : []),
+  ];
+}
+
 /**
  * Clock button with the snooze choices. "When it changes" keeps the issue out
  * of Flow until someone updates it; the rest are wake-up times.
@@ -89,25 +125,7 @@ export function SnoozeMenu({
   // Hints follow the time the menu opened; deadlines follow the time of the click.
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   const now = new Date(openedAt);
-  const items: MenuItem[] = [
-    { label: "When it changes", onSelect: () => onSnooze(null) },
-    ...snoozePresets(now).map((preset, index) => ({
-      label: preset.label,
-      hint: preset.label === "Next week" ? `${weekday(preset.until)} ${clock(preset.until)}` : clock(preset.until),
-      separator: index === 0,
-      onSelect: () => {
-        // "In N hours" counts from the click; calendar presets keep the time shown.
-        const until = preset.label.startsWith("In ")
-          ? snoozePresets().find((p) => p.label === preset.label)!.until
-          : preset.until;
-        // A calendar preset can lapse while the menu is open: let the user pick a time.
-        if (until.getTime() <= Date.now()) openCustom();
-        else onSnooze(until.toISOString());
-      },
-    })),
-    { label: "Custom…", separator: true, onSelect: openCustom },
-    ...(snooze ? [{ label: "Unsnooze", icon: "close" as const, separator: true, onSelect: onUnsnooze }] : []),
-  ];
+  const items = snoozeItems({ now, snooze, onSnooze, onUnsnooze, openCustom });
   return (
     <>
       <Menu
@@ -131,6 +149,65 @@ export function SnoozeMenu({
         />
       )}
     </>
+  );
+}
+
+/**
+ * The same choices as a sheet, for a phone, where snooze is a row in the
+ * issue's menu instead of a button of its own. Closes itself after a choice.
+ */
+export function SnoozeSheet({
+  snooze,
+  onSnooze,
+  onUnsnooze,
+  onClose,
+}: {
+  snooze: IssueSnooze | null;
+  onSnooze: (until: string | null) => void;
+  onUnsnooze: () => void;
+  onClose: () => void;
+}) {
+  const [custom, setCustom] = useState(false);
+  const [now] = useState(() => new Date());
+  // Set by a choice that goes on to the Custom dialog, so the sheet does not report itself closed.
+  const wentCustom = useRef(false);
+  if (custom)
+    return (
+      <CustomSnoozeDialog
+        onClose={onClose}
+        onSnooze={(until) => {
+          onClose();
+          onSnooze(until);
+        }}
+      />
+    );
+  const items = snoozeItems({
+    now,
+    snooze,
+    onSnooze,
+    onUnsnooze,
+    openCustom: () => {
+      wentCustom.current = true;
+      setCustom(true);
+    },
+  });
+  return (
+    <Sheet title={snooze ? `Snoozed ${snoozeUntilLabel(snooze.until, now)}` : "Snooze in Flow"} onClose={onClose}>
+      {items.map((item) => (
+        <Fragment key={item.label}>
+          {item.separator && <SheetSeparator />}
+          <SheetItem
+            label={item.label}
+            icon={item.icon}
+            hint={item.hint}
+            onSelect={() => {
+              item.onSelect();
+              if (!wentCustom.current) onClose();
+            }}
+          />
+        </Fragment>
+      ))}
+    </Sheet>
   );
 }
 

@@ -80,7 +80,7 @@ export function Sidebar({
   return (
     <aside
       id="workspace-sidebar"
-      className="sidebar flex min-w-0 flex-col gap-1 bg-bg px-3 py-3.5 max-[700px]:px-2"
+      className="sidebar flex min-w-0 flex-col gap-1 bg-bg px-3 py-3.5 max-[700px]:hidden"
       aria-label="Main navigation"
     >
       <div className="flex items-center pb-3 pl-1">
@@ -132,7 +132,7 @@ export function Sidebar({
       {/* Projects and Team scroll on their own, so a long project list never
           pushes the version notice or the account menu out of reach. The
           negative margin keeps row shadows and focus rings unclipped. */}
-      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 max-[700px]:-mx-2 max-[700px]:px-2">
+      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3">
       <div
         className={cn(
           "label-caps flex items-center px-2.5 pt-3.5 pb-1.5",

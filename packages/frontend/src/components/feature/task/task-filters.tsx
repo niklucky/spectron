@@ -1,10 +1,11 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { issueTriggers, type IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { Button } from "../../ui/button";
 import { resolveDatePeriod } from "./date-period";
 import { cn } from "../../ui/cn";
 import type { Project } from "./types";
+import { usePhone } from "../../../hooks/use-phone";
 
 export type TaskFilters = {
   field: "trigger" | "state" | "type";
@@ -48,7 +49,10 @@ export function TaskFiltersSelect({
   settings,
   emptyLabel = "Open",
   defaults,
+  compact = false,
 }: {
+  /** Only the icon and how many filters are set, where the row has other things to show. */
+  compact?: boolean | undefined;
   /** What Reset returns to; the view's usual filters when left out. */
   defaults?: TaskFilters | undefined;
   /** Button text while no status or deleted filter is set. */
@@ -64,6 +68,11 @@ export function TaskFiltersSelect({
     button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false),
     [position, setPosition] = useState({ top: 0, left: 0 });
+  const phone = usePhone();
+  useEffect(() => {
+    // Placed for the layout it opened in: crossing to the other one puts it away.
+    if (panel.current?.matches(":popover-open")) panel.current.hidePopover();
+  }, [phone]);
   const toggle = (id: string) =>
     onChange({
       ...value,
@@ -86,30 +95,38 @@ export function TaskFiltersSelect({
         ref={button}
         type="button"
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink",
+          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink max-[700px]:h-8",
           active ? "font-medium text-accent-ink" : "text-ink-3",
         )}
         aria-label="Filter tasks"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
+          if (phone) return void panel.current?.togglePopover();
           const rect = button.current!.getBoundingClientRect();
           setPosition({ top: rect.bottom + 8, left: Math.max(8, Math.min(rect.left, window.innerWidth - 432)) });
           panel.current?.togglePopover();
         }}
       >
-        <Icon name="filter" size={13} />
-        {summary}
-        {value.typeIds?.length ? ` · ${value.typeIds.length === 1 ? Object.values(settings).flatMap((s) => s.issueTypes ?? []).find((t) => t.id === value.typeIds![0])?.name ?? "Type" : `${value.typeIds.length} types`}` : ""}
-        {value.projectIds?.length ? ` · ${value.projectIds.length} projects` : ""}
-        {value.dateFrom || value.dateTo ? " · Date range" : ""}
+        <Icon name="filter" size={compact ? 15 : 13} />
+        {compact ? (active > 0 && <span className="tabular-nums">{active}</span>) : (
+          <>
+            {summary}
+            {value.typeIds?.length ? ` · ${value.typeIds.length === 1 ? Object.values(settings).flatMap((s) => s.issueTypes ?? []).find((t) => t.id === value.typeIds![0])?.name ?? "Type" : `${value.typeIds.length} types`}` : ""}
+            {value.projectIds?.length ? ` · ${value.projectIds.length} projects` : ""}
+            {value.dateFrom || value.dateTo ? " · Date range" : ""}
+          </>
+        )}
       </button>
       <div
         ref={panel}
         id={id}
         popover="auto"
-        className="m-0 max-h-[calc(100dvh-140px)] w-[min(420px,calc(100vw-16px))] overflow-auto rounded-xl border-0 bg-surface p-3.5 text-base text-ink shadow-pop hairline"
-        style={{ ...position, position: "fixed", inset: "auto" }}
+        className={phone
+          // On a phone the filters rise from the bottom edge, like the menus.
+          ? "m-0 max-h-[85dvh] w-full max-w-none overflow-auto rounded-t-2xl border-0 bg-surface px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+16px)] text-base text-ink shadow-pop backdrop:bg-black/35"
+          : "m-0 max-h-[calc(100dvh-140px)] w-[min(420px,calc(100vw-16px))] overflow-auto rounded-xl border-0 bg-surface p-3.5 text-base text-ink shadow-pop hairline"}
+        style={phone ? { position: "fixed", inset: "auto 0 0 0" } : { ...position, position: "fixed", inset: "auto" }}
         role="dialog"
         aria-label="Issue filters"
         onToggle={(e) => setOpen(e.newState === "open")}

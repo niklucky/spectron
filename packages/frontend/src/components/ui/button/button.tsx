@@ -70,7 +70,8 @@ export function IconButton({
       type="button"
       className={cn(
         "inline-grid shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:not-disabled:bg-surface-3 hover:not-disabled:text-ink disabled:opacity-40",
-        size === "sm" ? "size-6" : "size-7",
+        // On a phone the same button is a finger-sized target.
+        size === "sm" ? "size-6 max-[700px]:size-8" : "size-7 max-[700px]:size-9",
         active && "bg-accent-soft text-accent-ink hover:not-disabled:bg-accent-soft",
         className,
       )}

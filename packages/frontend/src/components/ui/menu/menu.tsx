@@ -3,12 +3,14 @@ import {
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
+  useEffect,
   useId,
   useRef,
   useState,
 } from "react";
 import { Icon } from "../icon";
 import { cn } from "../cn";
+import { usePhone } from "../../../hooks/use-phone";
 
 export type MenuItem = {
   label: string;
@@ -18,11 +20,16 @@ export type MenuItem = {
   hint?: string | undefined;
   /** Draws a divider above the item. */
   separator?: boolean | undefined;
+  /** An option that is on or off: marked with a check when on. Leave out for a plain action. */
+  checked?: boolean | undefined;
+  /** With `checked`: one of several choices of which exactly one is current, not a switch. */
+  radio?: boolean | undefined;
 };
 
 /**
  * Small action menu on the native Popover API. `trigger` replaces the default
- * icon button when a custom control should open the menu.
+ * icon button when a custom control should open the menu. On a phone it opens
+ * as a sheet along the bottom edge, with rows tall enough for a thumb.
  */
 export function Menu({
   label,
@@ -57,6 +64,11 @@ export function Menu({
   const [position, setPosition] = useState<CSSProperties>({ top: 0, bottom: "auto", left: 0, right: "auto" });
   const [open, setOpen] = useState(false);
   const width = 220;
+  const phone = usePhone();
+  useEffect(() => {
+    // Placed for the layout it opened in: crossing to the other one puts it away.
+    if (ref.current?.matches(":popover-open")) ref.current.hidePopover();
+  }, [phone]);
   return (
     <>
       <button
@@ -65,7 +77,7 @@ export function Menu({
         ref={triggerRef}
         className={cn(
           !trigger &&
-            "inline-grid size-7 shrink-0 place-items-center rounded-md transition-colors disabled:opacity-40",
+            "inline-grid size-7 shrink-0 place-items-center rounded-md transition-colors disabled:opacity-40 max-[700px]:size-9",
           !trigger && !active && "text-ink-2 hover:not-disabled:bg-surface-3 hover:not-disabled:text-ink",
           !trigger && active && "bg-accent-soft text-accent-ink",
           open && !trigger && !active && "bg-surface-3 text-ink",
@@ -77,6 +89,11 @@ export function Menu({
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
+          if (phone) {
+            setPosition({ top: "auto", bottom: 0, left: 0, right: 0 });
+            ref.current?.togglePopover();
+            return;
+          }
           const rect = triggerRef.current!.getBoundingClientRect();
           const height = items.length * 36 + items.filter((item) => item.separator).length * 9 + 8;
           const above =
@@ -114,8 +131,13 @@ export function Menu({
         popover="auto"
         role="menu"
         aria-label={label}
-        className="m-0 rounded-xl border-0 bg-surface p-1 text-ink shadow-pop hairline"
-        style={{ ...position, width, position: "fixed" }}
+        className={cn(
+          "m-0 border-0 bg-surface text-ink shadow-pop",
+          phone
+            ? "max-h-[85dvh] max-w-none overflow-y-auto rounded-t-2xl px-2 pt-3 pb-[calc(env(safe-area-inset-bottom)+8px)] backdrop:bg-black/35"
+            : "rounded-xl p-1 hairline",
+        )}
+        style={{ ...position, width: phone ? "100%" : width, position: "fixed" }}
         onToggle={(event) => {
           const shown = event.newState === "open";
           setOpen(shown);
@@ -152,10 +174,11 @@ export function Menu({
           {item.separator && <div role="separator" className="mx-2.5 my-1 h-px bg-line-soft" />}
           <button
             type="button"
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
+            aria-checked={item.checked}
             className={cn(
-              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
-              compact ? "text-compact" : "text-base",
+              "flex w-full items-center rounded-lg text-left hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
+              phone ? "min-h-12 gap-3 px-3 text-md" : cn("gap-2.5 px-2.5 py-1.5", compact ? "text-compact" : "text-base"),
               item.danger ? "text-bad" : "text-ink",
             )}
             onClick={() => {
@@ -166,7 +189,7 @@ export function Menu({
             {item.icon && (
               <Icon
                 name={item.icon}
-                size={15}
+                size={phone ? 17 : 15}
                 className={item.danger ? "text-bad" : "text-ink-2"}
               />
             )}
@@ -174,6 +197,7 @@ export function Menu({
             {item.hint && (
               <span className="text-xs text-ink-3 tabular-nums">{item.hint}</span>
             )}
+            {item.checked && <Icon name="check" size={phone ? 16 : 14} className="shrink-0 text-ink-2" />}
           </button>
           </Fragment>
         ))}

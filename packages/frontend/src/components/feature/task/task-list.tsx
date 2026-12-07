@@ -229,7 +229,7 @@ export function TaskList({
   let lastGroup = "";
   return (
     <section
-      className="task-panel flex min-w-0 flex-col border-r border-line bg-surface"
+      className="task-panel flex min-w-0 flex-col border-r border-line bg-surface max-[700px]:border-r-0"
       aria-label={isFlow ? "Flow tasks" : `${projectName} tasks`}
     >
       {!embedded && <header className="flex items-center gap-2 px-3.5 pt-3.5 pb-2 pl-4">
@@ -249,7 +249,8 @@ export function TaskList({
           icon="plus"
           label="New task"
           onClick={onNewTask}
-          className="bg-ink text-surface hover:not-disabled:bg-ink hover:not-disabled:text-surface hover:not-disabled:opacity-90"
+          // On a phone the bottom bar has New issue.
+          className="bg-ink text-surface hover:not-disabled:bg-ink hover:not-disabled:text-surface hover:not-disabled:opacity-90 max-[700px]:hidden"
         />
       </header>}
       {searchOpen && (
