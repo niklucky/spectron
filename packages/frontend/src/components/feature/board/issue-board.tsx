@@ -170,10 +170,11 @@ export function IssueBoard({
           <div className="@container flex min-h-0 min-w-0 flex-1">
             <div
               // Keep the board's scrollbar beside an issue docked to the side.
-              // Columns snap only on a board an open issue covers whole (no wider than peekMinWidth +
-              // peekViewRemainder), which never changes size. A browser re-snaps a board that does, so its columns
-              // would jump as the issue opens or closes.
-              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[581px]:snap-x @max-[581px]:snap-mandatory"
+              // Columns snap only on a board an open issue covers whole (up to peekMinWidth + peekViewRemainder,
+              // 580px), which never changes size. A browser re-snaps a board that does, so its columns would jump as
+              // the issue opens or closes. The query is strict: WebKit rounds the width it compares, and a board a
+              // fraction over 580px already has the issue beside it.
+              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory"
               onClick={(event) => {
                 // A click on the board itself, not on a card or control, puts the open issue away.
                 if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
