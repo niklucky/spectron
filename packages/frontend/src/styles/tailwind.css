@@ -110,7 +110,7 @@
   *::after {
     box-sizing: border-box;
   }
-  @media (max-width: 700px) {
+  @media (width < 700px) {
     /* iOS zooms the page into any field with text under 16px, and does not zoom back. */
     input:not([type="checkbox"], [type="radio"], [type="range"]),
     textarea,
@@ -259,7 +259,7 @@
     /* Four lines at the current text scale, plus the editor’s vertical padding. */
     min-height: calc(4lh + 0.875rem);
   }
-  @media (max-width: 700px) {
+  @media (width < 700px) {
     /* On a phone the keyboard takes half the screen: leave the rest to the conversation. */
     .composer-writing-area {
       min-height: calc(2lh + 0.875rem);

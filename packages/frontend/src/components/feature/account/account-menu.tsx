@@ -41,6 +41,8 @@ export function AccountMenu({
       setPosition({
         left: Math.max(8, Math.min(rect.left, window.innerWidth - 256 - 8)),
         bottom: window.innerHeight - rect.top + 8,
+        // Never taller than the room above the trigger: a short window scrolls the menu instead.
+        maxHeight: Math.max(120, rect.top - 16),
       });
     setOpen((value) => !value);
   };
@@ -68,7 +70,7 @@ export function AccountMenu({
     <div className={cn("relative", tab ? "flex flex-1" : "mt-1")} ref={ref}>
       {open && (
         <div
-          className="fixed z-30 w-64 rounded-xl bg-surface p-1.5 shadow-pop hairline"
+          className="fixed z-30 w-64 overflow-y-auto rounded-xl bg-surface p-1.5 shadow-pop hairline"
           style={position}
           aria-label="Account options"
           role="menu"

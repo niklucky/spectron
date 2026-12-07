@@ -236,6 +236,20 @@ export function BoardCard({
           {/* Clamped inside: line clamping on a button itself fails in Safari and Firefox. */}
           <span className="line-clamp-3">{item.title}</span>
         </button>
+        {onLongPress && (
+          // The same sheet for a keyboard, a switch or a screen reader, where nothing can be held: out of sight until focused.
+          <button
+            type="button"
+            data-card-control
+            onClick={(event) => {
+              event.stopPropagation();
+              onLongPress();
+            }}
+            className="sr-only self-start rounded-sm text-xs font-medium text-accent-ink focus-visible:not-sr-only focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            Move {item.key}…
+          </button>
+        )}
         {hasMeta && (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
             {(editable || priority) && !priorityOnKeyLine && (

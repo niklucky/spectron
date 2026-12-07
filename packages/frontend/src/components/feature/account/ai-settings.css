@@ -147,10 +147,13 @@
 .ai-dialog .ai-error {
   color: var(--color-text-danger);
 }
-@media (max-width: 700px) {
+/* Without the sidebar, which Tailwind's max-[700px] hides: the same query. */
+@media (width < 700px) {
   .ai-settings-page {
     grid-column: 1 / -1;
   }
+}
+@media (max-width: 700px) {
   .ai-settings-page {
     padding: 20px 16px;
   }

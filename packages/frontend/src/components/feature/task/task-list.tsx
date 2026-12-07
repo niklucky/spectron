@@ -244,13 +244,12 @@ export function TaskList({
           aria-expanded={searchOpen}
           active={searchOpen}
           onClick={onSearchToggle}
-          // On a phone the bottom bar has Search and New issue.
-          className="max-[700px]:hidden"
         />
         <IconButton
           icon="plus"
           label="New task"
           onClick={onNewTask}
+          // On a phone the bottom bar has New issue.
           className="bg-ink text-surface hover:not-disabled:bg-ink hover:not-disabled:text-surface hover:not-disabled:opacity-90 max-[700px]:hidden"
         />
       </header>}

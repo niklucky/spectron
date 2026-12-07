@@ -92,6 +92,8 @@ export function IssueBoard({
   // The column in view on a phone, and the card being asked where to go.
   const [inView, setInView] = useState<string | null>(null);
   const [moving, setMoving] = useState<TaskListItem | null>(null);
+  // The phone's toolbar shows the search box in place of the chips while it is in use.
+  const [searching, setSearching] = useState(false);
   // Cards move at once; the saved issue replaces the override when it arrives.
   const [moves, setMoves] = useState<Record<string, string>>({});
   const [drag, setDrag] = useState<{ id: string; from: string } | null>(null);
@@ -186,10 +188,12 @@ export function IssueBoard({
   }, [phone, showsColumns, columnIds]);
   const reportInView = useRef(onVisibleStateChange);
   reportInView.current = onVisibleStateChange;
+  // A removed state takes no new issues, so its column is no destination: New issue falls back to the default state.
+  const destination = inView && columns.some((column) => column.state.id === inView && !column.state.deletedAt) ? inView : null;
   useEffect(() => {
-    reportInView.current?.(inView);
+    reportInView.current?.(destination);
     return () => reportInView.current?.(null);
-  }, [inView]);
+  }, [destination]);
   useEffect(() => {
     // Keep the chip of the column in view on screen. The row is scrolled itself: scrollIntoView would move the page too.
     const row = chips.current;
@@ -219,14 +223,33 @@ export function IssueBoard({
       {phone ? (
         <div className="flex h-11 shrink-0 items-center gap-1 pl-2 hairline-b">
           {filters(true)}
+          {searching || query ? (
+            <label className="mr-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-surface-2 pr-0.5 pl-2.5 text-ink-3">
+              <Icon name="search" size={15} />
+              <input
+                type="search"
+                // Opened by its button: the keyboard comes up with it. A search left from a wider window just shows.
+                autoFocus={searching}
+                placeholder="Search this board"
+                aria-label="Search issues on the board"
+                value={query}
+                onChange={(event) => onQueryChange(event.target.value)}
+                className="h-full min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+              />
+              <IconButton
+                icon="close"
+                size="sm"
+                label="Close search"
+                onClick={() => {
+                  onQueryChange("");
+                  setSearching(false);
+                }}
+              />
+            </label>
+          ) : (
+          <>
+          <IconButton icon="search" label="Search issues on the board" onClick={() => setSearching(true)} />
           <div ref={chips} role="group" aria-label="States" className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-2 [scrollbar-width:none]">
-            {query && (
-              // The search box is not shown on a phone; a search left from a wider window can still be dropped.
-              <button type="button" className="flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-accent-soft px-2.5 text-sm font-medium text-accent-ink" aria-label={`Clear search “${query}”`} onClick={() => onQueryChange("")}>
-                <span className="max-w-28 truncate">“{query}”</span>
-                <Icon name="close" size={12} />
-              </button>
-            )}
             {showsColumns && columns.map(({ state, items }) => (
               <button
                 key={state.id}
@@ -241,10 +264,13 @@ export function IssueBoard({
               >
                 <StatusDot trigger={state.trigger} color={state.color} />
                 {state.name}
+                {state.deletedAt ? " (removed)" : ""}
                 <span className="font-normal text-ink-3 tabular-nums">{items.length}</span>
               </button>
             ))}
           </div>
+          </>
+          )}
         </div>
       ) : (
       <PageToolbar

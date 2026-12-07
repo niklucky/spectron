@@ -150,6 +150,16 @@ export function IssuePanel({
   useEffect(() => setPhoneDetails(false), [issue.id]);
   const detailsOpen = phone ? phoneDetails : drawer;
   const showDetails = (open: boolean) => (phone ? setPhoneDetails(open) : toggleDrawer(open));
+  // The page takes focus when it opens and hands it back to the header when it closes.
+  const detailsPage = useRef<HTMLElement>(null);
+  const detailsOpener = useRef<HTMLButtonElement>(null);
+  const detailsWereOpen = useRef(false);
+  useEffect(() => {
+    if (!phone) return;
+    if (phoneDetails) detailsPage.current?.focus();
+    else if (detailsWereOpen.current) detailsOpener.current?.focus();
+    detailsWereOpen.current = phoneDetails;
+  }, [phone, phoneDetails]);
   const [snoozeSheet, setSnoozeSheet] = useState(false);
   const [descriptionOpen, setDescriptionOpen] = useState(false);
   useEffect(() => { if (!keyCopied) return; const timer = window.setTimeout(() => setKeyCopied(false), 2000); return () => window.clearTimeout(timer); }, [keyCopied]);
@@ -455,7 +465,8 @@ export function IssuePanel({
     <AttachmentGallery projectId={issue.projectId} issueId={issue.id} actions={actions.files}>
     <main className="chat-column @container/issue relative flex min-w-0 bg-surface" aria-label={`${issue.key} issue`}>
       {frame(<>
-      <div className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
+      {/* Under the phone's details page the conversation is out of reach, for a keyboard too. */}
+      <div inert={phone && phoneDetails} className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
         <header data-peek-drag className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center gap-2.5 py-2.5 pr-3.5 pl-5 glass max-[700px]:gap-1 max-[700px]:py-1.5 max-[700px]:pr-1.5 max-[700px]:pl-3">
           {onClose
             ? <PeekControls onClose={onClose} closeLabel="Close issue" />
@@ -463,7 +474,7 @@ export function IssuePanel({
           {phone ? (
             <>
               {/* Like a messenger: who and what on the left (a tap opens the details), the rest behind the menu. */}
-              <button type="button" className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-1.5 py-1 text-left active:bg-surface-3" aria-label={`${issue.title}. Show issue details`} onClick={() => showDetails(true)}>
+              <button ref={detailsOpener} type="button" className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-1.5 py-1 text-left active:bg-surface-3" aria-label={`${issue.title}. Show issue details`} onClick={() => showDetails(true)}>
                 <span className="block w-full truncate text-base font-semibold tracking-[-0.012em]">{issue.title}</span>
                 <span className="block w-full truncate text-xs text-ink-3">
                   {state?.name ?? "Unknown"} · <span className="mono">{issue.key}</span> · {issue.assigneeId ? (issue.assignee?.name ?? person(issue.assigneeId)).split(" ")[0] : "Unassigned"}
@@ -573,7 +584,7 @@ export function IssuePanel({
             try { localStorage.removeItem(detailsWidthKey); } catch { /* Storage may be disabled. */ }
           }}
         />}
-        <aside className="flex min-w-0 flex-1 flex-col overflow-y-auto border-l border-line bg-surface max-[700px]:border-l-0" aria-label="Issue details">
+        <aside ref={detailsPage} tabIndex={phone ? -1 : undefined} className="flex min-w-0 flex-1 flex-col overflow-y-auto border-l border-line bg-surface outline-none max-[700px]:border-l-0" aria-label="Issue details">
           <div className="sticky top-0 z-10 flex min-h-14 items-center justify-between py-2.5 pr-2.5 pl-4 glass max-[700px]:pl-3">
             {phone && <IconButton icon="back" label="Back to the conversation" className="-ml-2 mr-1" onClick={() => showDetails(false)} />}
             <h3 className="mr-auto text-base font-semibold">Issue</h3>

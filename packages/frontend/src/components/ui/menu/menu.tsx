@@ -19,8 +19,10 @@ export type MenuItem = {
   hint?: string | undefined;
   /** Draws a divider above the item. */
   separator?: boolean | undefined;
-  /** The current choice, or an option that is on: marked with a check. */
+  /** An option that is on or off: marked with a check when on. Leave out for a plain action. */
   checked?: boolean | undefined;
+  /** With `checked`: one of several choices of which exactly one is current, not a switch. */
+  radio?: boolean | undefined;
 };
 
 /**
@@ -167,7 +169,8 @@ export function Menu({
           {item.separator && <div role="separator" className="mx-2.5 my-1 h-px bg-line-soft" />}
           <button
             type="button"
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
+            aria-checked={item.checked}
             className={cn(
               "flex w-full items-center rounded-lg text-left hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
               phone ? "min-h-12 gap-3 px-3 text-md" : cn("gap-2.5 px-2.5 py-1.5", compact ? "text-compact" : "text-base"),

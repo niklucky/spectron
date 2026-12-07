@@ -199,6 +199,7 @@ export function PageTabsMenu<T extends string>({
         icon: tab.icon,
         hint: tab.soon ? "Soon" : undefined,
         checked: tab.value === value,
+        radio: true,
         onSelect: () => onChange(tab.value),
       }))}
     />

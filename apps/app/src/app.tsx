@@ -383,7 +383,7 @@ function Workspace({
       },
     ];
   }, [projects, project, workspace, integrationBusy, sidebarToggle, releases.showAll]);
-  // On a phone the bottom bar has Search and New issue, so the headers keep to the title.
+  // On a phone the bottom bar opens the palette and starts an issue; headers keep only the search of their own list.
   const commandTrigger = <CommandTrigger className="max-[700px]:hidden" onClick={() => setCommandOpen(true)} />;
   // The board column in view on a phone: where the bar's New issue puts the issue.
   const boardColumn = useRef<string | null>(null);
@@ -832,7 +832,6 @@ function Workspace({
                   aria-expanded={workspace.searchOpen}
                   active={workspace.searchOpen}
                   onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
-                  className="max-[700px]:hidden"
                 />
               )}
               {/* The board and the Gantt chart have their own search next to the filters. */}

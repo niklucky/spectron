@@ -3,11 +3,10 @@ import { useSyncExternalStore } from "react";
 /**
  * The width under which the app is laid out for a phone: one column at a
  * time, the bottom bar instead of the sidebar, issues on the whole screen.
- * Stylesheets use the same number as `max-[700px]:`.
+ * The same query as Tailwind's `max-[700px]:`, which leaves 700px itself to
+ * the wider layout; a stylesheet's own rule for phones must use it too.
  */
-export const phoneMaxWidth = 700;
-
-const query = `(max-width: ${phoneMaxWidth}px)`;
+const query = "(width < 700px)";
 const subscribe = (listener: () => void) => {
   const media = window.matchMedia(query);
   media.addEventListener("change", listener);
