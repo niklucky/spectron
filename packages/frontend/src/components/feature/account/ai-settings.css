@@ -149,6 +149,9 @@
 }
 @media (max-width: 700px) {
   .ai-settings-page {
+    grid-column: 1 / -1;
+  }
+  .ai-settings-page {
     padding: 20px 16px;
   }
   .ai-form-row {

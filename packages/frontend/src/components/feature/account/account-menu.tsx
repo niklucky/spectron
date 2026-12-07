@@ -12,6 +12,7 @@ export function AccountMenu({
   theme,
   palette,
   collapsed = false,
+  tab = false,
   onThemeChange: setTheme,
   onPaletteChange: setPalette,
   onAction,
@@ -22,6 +23,8 @@ export function AccountMenu({
   theme: Theme;
   palette?: Palette | undefined;
   collapsed?: boolean | undefined;
+  /** In the phone's bottom bar: the avatar over a short label, the menu above it. */
+  tab?: boolean | undefined;
   onThemeChange: (theme: Theme) => void;
   onPaletteChange?: ((palette: Palette) => void) | undefined;
   onAction: (action: AccountAction) => void;
@@ -60,9 +63,9 @@ export function AccountMenu({
     };
   }, []);
   const item =
-    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-base text-ink hover:bg-surface-2";
+    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-base text-ink hover:bg-surface-2 max-[700px]:min-h-11";
   return (
-    <div className="relative mt-1" ref={ref}>
+    <div className={cn("relative", tab ? "flex flex-1" : "mt-1")} ref={ref}>
       {open && (
         <div
           className="fixed z-30 w-64 rounded-xl bg-surface p-1.5 shadow-pop hairline"
@@ -148,8 +151,10 @@ export function AccountMenu({
         type="button"
         ref={triggerRef}
         className={cn(
-          "flex h-12 w-full items-center gap-2.5 rounded-lg px-1.5 text-left hover:bg-surface-3",
-          open && "bg-surface-3",
+          tab
+            ? "flex flex-1 flex-col items-center justify-center gap-[3px] text-2xs font-medium"
+            : "flex h-12 w-full items-center gap-2.5 rounded-lg px-1.5 text-left hover:bg-surface-3",
+          tab ? (open ? "text-ink" : "text-ink-3") : open && "bg-surface-3",
         )}
         onClick={toggle}
         aria-expanded={open}
@@ -157,14 +162,15 @@ export function AccountMenu({
         aria-label="Open account menu"
         title={name}
       >
-        <Avatar name={name} image={image} size="md" />
-        {!collapsed && (
+        <Avatar name={name} image={image} size={tab ? "sm" : "md"} />
+        {tab && "You"}
+        {!collapsed && !tab && (
           <span className="min-w-0 flex-1 leading-tight">
             <span className="block truncate text-base font-semibold">{name}</span>
             {email && <span className="block truncate text-xs text-ink-3">{email}</span>}
           </span>
         )}
-        {!collapsed && <Icon name="chevron" size={14} className="text-ink-3" />}
+        {!collapsed && !tab && <Icon name="chevron" size={14} className="text-ink-3" />}
       </button>
     </div>
   );

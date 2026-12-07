@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 import { IconButton } from "../button";
 import { cn } from "../cn";
+import { usePhone } from "../../../hooks/use-phone";
 import {
   defaultModalRect,
   defaultPeekLayout,
@@ -70,6 +71,8 @@ export const usePeekLayout = () => useSyncExternalStore(subscribe, readLayout, (
 type PeekWindow = {
   mode: PeekMode;
   maximized: boolean;
+  /** On a phone the window is the whole screen: nothing to arrange, only a way back. */
+  phone: boolean;
   setMode: (mode: PeekMode) => void;
   setMaximized: (maximized: boolean) => void;
 };
@@ -77,10 +80,12 @@ const PeekWindowContext = createContext<PeekWindow | null>(null);
 
 /**
  * The window's own buttons, for the start of a header inside it: close,
- * sidebar or modal, maximize. Outside a window only Close is shown.
+ * sidebar or modal, maximize. Outside a window only Close is shown, and on a
+ * phone, where the window is the whole screen, only Back.
  */
 export function PeekControls({ onClose, closeLabel = "Close" }: { onClose: () => void; closeLabel?: string | undefined }) {
   const peek = useContext(PeekWindowContext);
+  if (peek?.phone) return <IconButton icon="back" label={closeLabel} className="-ml-2" onClick={onClose} />;
   return (
     <div className="-ml-2 flex shrink-0 items-center">
       <IconButton icon="close" label={closeLabel} onClick={onClose} />
@@ -237,6 +242,9 @@ const interactive = "button, a, input, select, textarea, label, summary, [role='
  * floating one drags by its header and resizes from every side and corner.
  * The arrangement is remembered in this browser and shared by every view.
  *
+ * On a phone there is nothing to arrange: the window takes the whole screen,
+ * as if maximized, without the dimmed page around it.
+ *
  * Escape closes the window unless something layered above it takes the key.
  * Focus moves into the window when it opens and returns to the control that
  * opened it. When the window leaves nothing of the view in reach (the view is
@@ -266,7 +274,10 @@ export function PeekFrame({
   children: ReactNode;
 }) {
   const open = !!peek;
-  const layout = usePeekLayout();
+  const stored = usePeekLayout();
+  const phone = usePhone();
+  // What the person chose stays remembered; a phone only draws it maximized.
+  const layout = phone ? { ...stored, maximized: true } : stored;
   const viewport = useViewport();
   useEffect(() => {
     if (!open || !onClose) return;
@@ -401,7 +412,9 @@ export function PeekFrame({
   const container = box?.width ?? 0;
   const dockedWidth = sidebarWidthIn(draftWidth ?? layout.sidebarWidth, container);
   const modalRect = fitModalRect(draftRect ?? layout.modal ?? defaultModalRect(viewport), viewport);
-  const rect: Rect | null = layout.maximized
+  const rect: Rect | null = phone
+    ? { x: 0, y: 0, width: viewport.width, height: viewport.height }
+    : layout.maximized
     ? maximizedRect(viewport)
     : floating
       ? modalRect
@@ -418,6 +431,7 @@ export function PeekFrame({
   const peekWindow: PeekWindow = {
     mode: layout.mode,
     maximized: layout.maximized,
+    phone,
     // Choosing a side or a modal while maximized is asking for that, not for a maximized one.
     setMode: (mode) => saveLayout({ mode, maximized: false }),
     setMaximized: (maximized) => saveLayout({ maximized }),
@@ -428,7 +442,7 @@ export function PeekFrame({
   const lastPress = useRef({ time: 0, x: 0, y: 0 });
   const pressHeader = (event: ReactPointerEvent) => {
     // Maximized looks the same whichever way it was reached, so two presses restore either.
-    if ((layout.mode !== "modal" && !layout.maximized) || event.button !== 0) return;
+    if (phone || (layout.mode !== "modal" && !layout.maximized) || event.button !== 0) return;
     const target = event.target as Element;
     if (!target.closest("[data-peek-drag]") || target.closest(interactive)) return;
     const previous = lastPress.current;
@@ -468,7 +482,7 @@ export function PeekFrame({
       {peek && rect &&
         createPortal(
           <PeekWindowContext.Provider value={peekWindow}>
-            {layout.maximized && <div className="fixed inset-0 z-40 bg-black/35" onClick={onClose} />}
+            {layout.maximized && !phone && <div className="fixed inset-0 z-40 bg-black/35" onClick={onClose} />}
             <div
               ref={panel}
               data-peek-panel
@@ -477,8 +491,16 @@ export function PeekFrame({
               aria-modal={modal || undefined}
               aria-label={label}
               tabIndex={-1}
-              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
-              className={cn("fixed z-40 flex outline-none", docked ? "shadow-pop" : "rounded-2xl shadow-[0_24px_70px_-16px_rgb(0_0_0/0.35),0_4px_16px_-4px_rgb(0_0_0/0.12)]")}
+              // On a phone the edges follow the screen, the keyboard included, not a measured size.
+              style={phone ? { inset: 0 } : { left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+              className={cn(
+                "fixed z-40 flex outline-none",
+                phone
+                  ? "bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+                  : docked
+                    ? "shadow-pop"
+                    : "rounded-2xl shadow-[0_24px_70px_-16px_rgb(0_0_0/0.35),0_4px_16px_-4px_rgb(0_0_0/0.12)]",
+              )}
               onPointerDown={pressHeader}
               // Always attached: a drag must be able to end even if the window stopped floating under it.
               {...drag.handlers}
@@ -486,12 +508,12 @@ export function PeekFrame({
               <div
                 className={cn(
                   "relative flex min-w-0 flex-1 overflow-hidden bg-surface [&>*]:min-w-0 [&>*]:flex-1",
-                  docked ? "border-l border-line" : "rounded-2xl hairline",
+                  phone ? "" : docked ? "border-l border-line" : "rounded-2xl hairline",
                 )}
               >
                 {peek}
                 {/* A grip over the top of whatever header the content has, so there is always something to drag. */}
-                {layout.mode === "modal" && (
+                {layout.mode === "modal" && !phone && (
                   <div
                     data-peek-drag
                     aria-hidden="true"

@@ -126,19 +126,17 @@ export function NewIssueChat({
   }, [draft, preview, files.length, voice.listening, voice.interim, voice.error, progress, error]);
   return (
     <section className="chat-column flex min-w-0 flex-col bg-surface" aria-label="New issue chat">
-      <div data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5">
+      <div data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5 max-[700px]:pr-2 max-[700px]:pl-3">
         {onClose ? (
           <PeekControls onClose={onClose} />
         ) : (
-          <button type="button" className="hidden text-sm text-accent-ink max-[700px]:block" onClick={onBack}>
-            ← Back to tasks
-          </button>
+          <span className="hidden max-[700px]:contents"><IconButton icon="back" label="Back to tasks" className="-ml-2" onClick={onBack} /></span>
         )}
         <span className="flex-1" />
         {switcher}
       </div>
       {/* Centered while it fits (the space under it mirrors the header); a window too short for it scrolls instead of cutting it off. */}
-      <div ref={scroller} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-14">
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-14 max-[700px]:px-4 max-[700px]:pb-6">
       <div className="my-auto flex w-full flex-col items-center">
       <div ref={hero} className="mb-7 flex flex-col items-center text-center">
         <ProjectMark project={projectMark} size="lg" className="mb-4" />

@@ -442,7 +442,7 @@ export function IssueForm({
         }
       }}
     >
-      <header data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5">
+      <header data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5 max-[700px]:pr-2 max-[700px]:pl-3">
         {onClose && <PeekControls onClose={() => { if (!busy) onClose(); }} />}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-ink-2">{heading}</div>
         {headerEnd}

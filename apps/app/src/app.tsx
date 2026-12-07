@@ -13,7 +13,7 @@ import type {
   CommentCursor,
   CommentDraft,
 } from "@spectron/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountMenu, AISettingsPage } from "@spectron/frontend/components/feature/account";
 import { aiActions, apiTokenActions } from "./lib/ai-actions";
 import {
@@ -26,6 +26,7 @@ import {
 import {
   Sidebar,
   WorkspaceLayout,
+  MobileNav,
   WorkspaceDialogs,
   OverviewPage,
 } from "@spectron/frontend/components/feature/workspace";
@@ -382,7 +383,10 @@ function Workspace({
       },
     ];
   }, [projects, project, workspace, integrationBusy, sidebarToggle, releases.showAll]);
-  const commandTrigger = <CommandTrigger onClick={() => setCommandOpen(true)} />;
+  // On a phone the bottom bar has Search and New issue, so the headers keep to the title.
+  const commandTrigger = <CommandTrigger className="max-[700px]:hidden" onClick={() => setCommandOpen(true)} />;
+  // The board column in view on a phone: where the bar's New issue puts the issue.
+  const boardColumn = useRef<string | null>(null);
   const issueActions = useMemo(
     () => ({
       canCreateTag: (projectId: string) => projects.some(p => p.id === projectId && p.role === "owner"),
@@ -736,6 +740,38 @@ function Workspace({
     
     </>
   );
+  const accountMenu = (place: { collapsed: boolean } | { tab: true }) => (
+    <AccountMenu
+      {...place}
+      name={user.name}
+      image={profileImage}
+      email={user.email}
+      theme={workspace.theme}
+      palette={workspace.palette}
+      onPaletteChange={workspace.setPalette}
+      onThemeChange={workspace.setTheme}
+      onAction={(action) => {
+        if (action === "ai") {
+          openAISettings();
+        } else if (action === "signout") {
+          void authClient
+            .signOut()
+            .then(({ error }) => {
+              if (error)
+                workspace.showNotice(
+                  "Could not sign out. Please try again.",
+                );
+              else window.location.replace("/login");
+            })
+            .catch(() =>
+              workspace.showNotice(
+                "Could not sign out. Please try again.",
+              ),
+            );
+        } else workspace.openModal(action);
+      }}
+    />
+  );
   return (
     <WorkspaceLayout
       collapsed={workspace.collapsed}
@@ -762,38 +798,7 @@ function Workspace({
             onReload={() => window.location.reload()}
           />
         }
-        accountMenu={
-          <AccountMenu
-            name={user.name}
-            image={profileImage}
-            email={user.email}
-            collapsed={workspace.collapsed}
-            theme={workspace.theme}
-            palette={workspace.palette}
-            onPaletteChange={workspace.setPalette}
-            onThemeChange={workspace.setTheme}
-            onAction={(action) => {
-              if (action === "ai") {
-                openAISettings();
-              } else if (action === "signout") {
-                void authClient
-                  .signOut()
-                  .then(({ error }) => {
-                    if (error)
-                      workspace.showNotice(
-                        "Could not sign out. Please try again.",
-                      );
-                    else window.location.replace("/login");
-                  })
-                  .catch(() =>
-                    workspace.showNotice(
-                      "Could not sign out. Please try again.",
-                    ),
-                  );
-              } else workspace.openModal(action);
-            }}
-          />
-        }
+        accountMenu={accountMenu({ collapsed: workspace.collapsed })}
       />
       {aiSettings ? (
         <AISettingsPage actions={aiActions} tokenActions={apiTokenActions} projects={projects} ownerId={user.id} headerLeading={sidebarControl} onClose={() => setAISettings(false)} />
@@ -827,11 +832,12 @@ function Workspace({
                   aria-expanded={workspace.searchOpen}
                   active={workspace.searchOpen}
                   onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
+                  className="max-[700px]:hidden"
                 />
               )}
               {/* The board and the Gantt chart have their own search next to the filters. */}
               {(workspace.section === "issues" || workspace.section === "board" || workspace.section === "gantt") && (
-                <Button variant="primary" icon="plus" onClick={workspace.startNewIssue}>New issue</Button>
+                <Button variant="primary" icon="plus" className="max-[700px]:hidden" onClick={workspace.startNewIssue}>New issue</Button>
               )}
             </>
           }
@@ -865,6 +871,7 @@ function Workspace({
               onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
               onUpdate={workspace.saveIssue}
               onNewIssue={workspace.startNewIssue}
+              onVisibleStateChange={(stateId) => { boardColumn.current = stateId; }}
               onError={workspace.showNotice}
               onClosePeek={workspace.closePeek}
               peek={
@@ -930,6 +937,30 @@ function Workspace({
       ) : (
         issueColumns(false)
       )}
+      <MobileNav
+        hidden={workspace.mobileChat}
+        isFlow={workspace.isFlow && !aiSettings}
+        inProject={workspace.view === "project" && !aiSettings}
+        project={workspace.project}
+        projects={projects}
+        onSelectFlow={() => { if (!integrationBusy) { setAISettings(false); workspace.selectFlow(); } }}
+        onSelectProject={(id) => { if (!integrationBusy) { setAISettings(false); workspace.selectProject(id); } }}
+        onOpenOverview={() => { if (!integrationBusy) { setAISettings(false); workspace.selectOverview(); } }}
+        onCreateProject={projectState.openCreate}
+        onNewIssue={() => { if (!integrationBusy) { setAISettings(false); workspace.startNewIssue(boardColumn.current ?? undefined); } }}
+        onSearch={() => setCommandOpen(true)}
+        accountMenu={accountMenu({ tab: true })}
+        footer={
+          <VersionSlot
+            version={appVersion}
+            local={isLocalBuild}
+            update={update}
+            collapsed={false}
+            onOpenNotes={releases.showAll}
+            onReload={() => window.location.reload()}
+          />
+        }
+      />
       <Toast message={workspace.notice || projectState.error} />
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} groups={commandGroups} />
       {releases.dialog && (

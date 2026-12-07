@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 import { cn } from "../cn";
 import { Icon, type IconName } from "../icon";
+import { Menu } from "../menu";
 
 /**
  * Base anatomy of a full-width page (everything right of the sidebar):
  *
  *   PageHeader   a 44px row for breadcrumbs and actions, with tabs below when space is tight
+ *                (on a phone the tabs fold into a menu beside the breadcrumbs)
  *   PageToolbar  optional row for filters, display options, counts
  *   PageBody     the scrolling content, or a nested split layout
  *
@@ -25,7 +27,7 @@ export function PageShell({
     <main
       aria-label={label}
       className={cn(
-        "page-shell @container/page flex min-h-0 min-w-0 flex-col bg-surface [grid-column:2/-1]",
+        "page-shell @container/page flex min-h-0 min-w-0 flex-col bg-surface [grid-column:2/-1] max-[700px]:[grid-column:1/-1]",
         className,
       )}
     >
@@ -89,12 +91,15 @@ export function Breadcrumbs({ items }: { items: Crumb[] }) {
 export function PageHeader({
   breadcrumbs,
   tabs,
+  tabsMenu,
   actions,
   leading,
 }: {
   breadcrumbs: Crumb[];
   /** Section tabs, rendered after the breadcrumbs or in a second row. */
   tabs?: ReactNode;
+  /** The same sections as a menu (`PageTabsMenu`): on a phone it replaces the row of tabs. */
+  tabsMenu?: ReactNode;
   /** Right-aligned controls: search, view options, primary action. */
   actions?: ReactNode;
   /** Controls before the breadcrumbs. */
@@ -105,11 +110,12 @@ export function PageHeader({
       <div className="flex h-11 items-center gap-2 px-3 hairline-b">
         {leading}
         <Breadcrumbs items={breadcrumbs} />
+        {tabsMenu && <div className="hidden shrink-0 items-center max-[700px]:flex">{tabsMenu}</div>}
         {tabs && <div className="ml-2 hidden shrink-0 items-center @min-[1024px]/page:flex">{tabs}</div>}
         {actions && <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
       </div>
       {tabs && (
-        <div className="overflow-x-auto px-2 py-1.5 hairline-b @min-[1024px]/page:hidden">
+        <div className={cn("overflow-x-auto px-2 py-1.5 hairline-b @min-[1024px]/page:hidden", !!tabsMenu && "max-[700px]:hidden")}>
           {tabs}
         </div>
       )}
@@ -162,6 +168,40 @@ export function PageTabs<T extends string>({
         );
       })}
     </nav>
+  );
+}
+
+/** The sections of `PageTabs` as one button that names the current section and opens the rest. */
+export function PageTabsMenu<T extends string>({
+  value,
+  tabs,
+  onChange,
+  label,
+}: {
+  value: T;
+  tabs: PageTab<T>[];
+  onChange: (value: T) => void;
+  label: string;
+}) {
+  const current = tabs.find((tab) => tab.value === value);
+  return (
+    <Menu
+      label={`${label}: ${current?.label ?? ""}`}
+      className="rounded-md"
+      trigger={
+        <span className="flex h-8 items-center gap-1 rounded-md bg-surface-3 pr-2 pl-2.5 text-sm font-medium text-ink">
+          {current?.label}
+          <Icon name="chevron" size={13} className="text-ink-3" />
+        </span>
+      }
+      items={tabs.map((tab) => ({
+        label: tab.label,
+        icon: tab.icon,
+        hint: tab.soon ? "Soon" : undefined,
+        checked: tab.value === value,
+        onSelect: () => onChange(tab.value),
+      }))}
+    />
   );
 }
 
