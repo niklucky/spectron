@@ -168,7 +168,12 @@ export function IssueBoard({
         ) : (
           <div
             // Keep the board's scrollbar beside an issue docked to the side.
-            className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory"
+            // Columns snap on phones only: a docked issue narrows this box, and a browser re-snaps a board
+            // scrolled to its end onto the last column, so the columns would slide left as the issue opens.
+            className={cn(
+              "mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto",
+              !peek && "max-[700px]:snap-x max-[700px]:snap-mandatory",
+            )}
             onClick={(event) => {
               // A click on the board itself, not on a card or control, puts the open issue away.
               if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
