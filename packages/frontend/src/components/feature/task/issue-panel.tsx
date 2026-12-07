@@ -572,8 +572,8 @@ export function IssuePanel({
               {(bannerError || jiraFeedback) && (
                 <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
               )}
-              {/* Its own line, so an error already showing does not hide that the copy worked. */}
-              {copiedNotice && <p role="status" className="rounded-lg bg-surface px-3 py-1.5 text-sm text-ink-2 shadow-soft hairline">Copied {issue.key}.</p>}
+              {/* Its own line, so an error already showing does not hide that the copy worked. Spoken by the live region below. */}
+              {copiedNotice && <p className="rounded-lg bg-surface px-3 py-1.5 text-sm text-ink-2 shadow-soft hairline">Copied {issue.key}.</p>}
             </div>
           )}
         />
@@ -798,6 +798,8 @@ export function IssuePanel({
         </div>
       )}
       </>)}
+      {/* On the page before the copy, and filled by it: a screen reader skips a status that arrives with its text. */}
+      {phone && <p role="status" className="sr-only">{keyCopied ? `Copied ${issue.key}.` : ""}</p>}
       {snoozeSheet && actions.snooze && (
         <SnoozeSheet
           snooze={snoozed}

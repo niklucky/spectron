@@ -317,13 +317,14 @@ export function IssueBoard({
               // 580px), which never changes size. A browser re-snaps a board that does, so its columns would jump as
               // the issue opens or closes. The query is strict: WebKit rounds the width it compares, and a board a
               // fraction over 580px already has the issue beside it. A phone's board is covered at any width.
-              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory max-[700px]:snap-x max-[700px]:snap-mandatory"
+              // On a phone the board moves only sideways; each column scrolls down by itself.
+              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory max-[700px]:snap-x max-[700px]:snap-mandatory max-[700px]:overflow-y-hidden"
               onClick={(event) => {
                 // A click on the board itself, not on a card or control, puts the open issue away.
                 if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
               }}
             >
-              <div className="flex min-h-full w-max min-w-full gap-3 p-3">
+              <div className="flex min-h-full w-max min-w-full gap-3 p-3 max-[700px]:h-full">
                 {columns.map(({ state, items }) => (
                   <BoardColumn
                     key={state.id}
@@ -475,8 +476,9 @@ function BoardColumn({
       onDrop={onDrop}
       className={cn(
         "group/column relative isolate flex w-[min(288px,calc(100vw-96px))] shrink-0 snap-start flex-col rounded-xl transition-colors",
-        // On a phone a column is the screen, less a strip of the next one.
-        "max-[700px]:w-[calc(100vw-46px)]",
+        // On a phone a column is the screen, less a strip of the next one. It scrolls by itself there: with one
+        // scroll for the whole board, a short column reached from deep inside a long one would look empty.
+        "max-[700px]:w-[calc(100vw-46px)] max-[700px]:overflow-y-auto",
         "after:pointer-events-none after:absolute after:inset-0 after:z-20 after:rounded-[inherit] after:transition-shadow",
         target ? "bg-accent-soft after:shadow-[inset_0_0_0_1.5px_var(--sp-accent)]" : "bg-surface-2",
       )}
