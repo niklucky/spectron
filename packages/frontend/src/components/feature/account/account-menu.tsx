@@ -57,11 +57,15 @@ export function AccountMenu({
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
+    // Placed and capped for the window as it was: a resized window closes the menu, and reopening measures again.
+    const resized = () => setOpen(false);
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", escape);
+    window.addEventListener("resize", resized);
     return () => {
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", resized);
     };
   }, []);
   const item =

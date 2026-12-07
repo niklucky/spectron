@@ -94,6 +94,11 @@ export function IssueBoard({
   const [moving, setMoving] = useState<TaskListItem | null>(null);
   // The phone's toolbar shows the search box in place of the chips while it is in use.
   const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    // Opened by its button and only there: a wider window has its own search box, and coming back starts with the chips.
+    if (!phone) setSearching(false);
+  }, [phone]);
+  const searchShown = searching || !!query;
   // Cards move at once; the saved issue replaces the override when it arrives.
   const [moves, setMoves] = useState<Record<string, string>>({});
   const [drag, setDrag] = useState<{ id: string; from: string } | null>(null);
@@ -199,7 +204,8 @@ export function IssueBoard({
     const row = chips.current;
     const chip = inView ? row?.querySelector<HTMLElement>(`[data-state-chip="${CSS.escape(inView)}"]`) : null;
     if (row && chip) row.scrollTo({ left: chip.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2, behavior: "smooth" });
-  }, [inView]);
+    // Also when the row comes back from behind the search box: it returns scrolled to its start.
+  }, [inView, searchShown]);
   const showColumn = (stateId: string) => {
     const section = scroller.current?.querySelector<HTMLElement>(`[data-board-column="${CSS.escape(stateId)}"]`);
     if (section) scroller.current!.scrollTo({ left: scroller.current!.scrollLeft + columnOffset(section), behavior: "smooth" });
@@ -223,7 +229,7 @@ export function IssueBoard({
       {phone ? (
         <div className="flex h-11 shrink-0 items-center gap-1 pl-2 hairline-b">
           {filters(true)}
-          {searching || query ? (
+          {searchShown ? (
             <label className="mr-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-surface-2 pr-0.5 pl-2.5 text-ink-3">
               <Icon name="search" size={15} />
               <input

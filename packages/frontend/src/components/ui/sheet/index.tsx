@@ -5,7 +5,7 @@ import { Icon, type IconName } from "../icon";
 /**
  * A panel that rises from the bottom edge, for choices made on a phone: where
  * to go, where to move a card. Built on the native <dialog>, so focus stays
- * inside it and Escape or a tap outside closes it.
+ * inside it; Escape, a tap outside or its Close button puts it away.
  */
 export function Sheet({
   title,
@@ -49,14 +49,23 @@ export function Sheet({
         pressedOutside.current = false;
       }}
     >
-      <div className="flex min-h-0 flex-1 flex-col pb-[env(safe-area-inset-bottom)]">
+      <div className="relative flex min-h-0 flex-1 flex-col pb-[env(safe-area-inset-bottom)]">
         <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-line-2" />
         {title && (
-          <h2 id={titleId} className="flex min-w-0 shrink-0 items-center gap-2 px-5 pt-3 pb-1 text-base font-semibold">
+          <h2 id={titleId} className="flex min-w-0 shrink-0 items-center gap-2 pt-3 pr-14 pb-1 pl-5 text-base font-semibold">
             {title}
           </h2>
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">{children}</div>
+        {/* After the choices, so the sheet opens with focus on the first of them; drawn in the corner. */}
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="absolute top-3 right-3 grid size-9 place-items-center rounded-md text-ink-3 active:bg-surface-3"
+        >
+          <Icon name="close" size={16} />
+        </button>
       </div>
     </dialog>
   );

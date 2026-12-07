@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -64,6 +65,10 @@ export function Menu({
   const [open, setOpen] = useState(false);
   const width = 220;
   const phone = usePhone();
+  useEffect(() => {
+    // Placed for the layout it opened in: crossing to the other one puts it away.
+    if (ref.current?.matches(":popover-open")) ref.current.hidePopover();
+  }, [phone]);
   return (
     <>
       <button

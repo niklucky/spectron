@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { issueTriggers, type IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { Button } from "../../ui/button";
@@ -69,6 +69,10 @@ export function TaskFiltersSelect({
   const [open, setOpen] = useState(false),
     [position, setPosition] = useState({ top: 0, left: 0 });
   const phone = usePhone();
+  useEffect(() => {
+    // Placed for the layout it opened in: crossing to the other one puts it away.
+    if (panel.current?.matches(":popover-open")) panel.current.hidePopover();
+  }, [phone]);
   const toggle = (id: string) =>
     onChange({
       ...value,
