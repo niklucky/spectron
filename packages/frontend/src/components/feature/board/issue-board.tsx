@@ -166,75 +166,82 @@ export function IssueBoard({
             Loading issues…
           </p>
         ) : (
-          <div
-            // Keep the board's scrollbar beside an issue docked to the side.
-            className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 snap-x scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto max-[700px]:snap-mandatory"
-            onClick={(event) => {
-              // A click on the board itself, not on a card or control, puts the open issue away.
-              if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
-            }}
-          >
-            <div className="flex min-h-full w-max min-w-full gap-3 p-3">
-              {columns.map(({ state, items }) => (
-                <BoardColumn
-                  key={state.id}
-                  state={state}
-                  items={items}
-                  settings={settings}
-                  limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
-                  step={doneLimit}
-                  selectedId={selectedId}
-                  dragId={drag?.id ?? null}
-                  target={over === state.id && drag?.from !== state.id}
-                  pending={moves}
-                  onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
-                  onOpen={onOpen}
-                  onUpdate={
-                    onUpdate &&
-                    ((item, fields) =>
-                      onUpdate(item, fields).catch((cause: unknown) => {
-                        onError?.(cause instanceof Error ? cause.message : "Could not update the issue.");
-                        throw cause;
-                      }))
-                  }
-                  onNewIssue={() => onNewIssue(state.id)}
-                  onDragStart={(item, event) => {
-                    event.dataTransfer.setData(dragType, item.id);
-                    event.dataTransfer.effectAllowed = "move";
-                    setDrag({ id: item.id, from: moves[item.id] ?? item.stateId });
-                  }}
-                  onDragEnd={() => {
-                    setDrag(null);
-                    setOver(null);
-                  }}
-                  onDragOver={(event) => {
-                    if (!drag || state.deletedAt || !event.dataTransfer.types.includes(dragType)) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                    if (over !== state.id) setOver(state.id);
-                  }}
-                  onDragLeave={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver((current) => (current === state.id ? null : current));
-                  }}
-                  onDrop={(event) => {
-                    const id = event.dataTransfer.getData(dragType);
-                    setDrag(null);
-                    setOver(null);
-                    if (!id || state.deletedAt) return;
-                    event.preventDefault();
-                    move(id, state.id);
-                  }}
-                />
-              ))}
-              {!columns.length && (
-                <p className="m-auto text-base text-ink-2">
-                  {query ? `Nothing matches “${query}”.` : "No states match these filters."}{" "}
-                  <button type="button" className="underline" onClick={query ? () => onQueryChange("") : onClearFilters}>
-                    {query ? "Clear search" : "Clear filters"}
-                  </button>
-                </p>
-              )}
-            </div>
+          // Measured for snapping: the board's whole width, whatever the open issue covers.
+          <div className="@container flex min-h-0 min-w-0 flex-1">
+            <div
+              // Keep the board's scrollbar beside an issue docked to the side.
+              // Columns snap only on a board an open issue covers whole (up to peekMinWidth + peekViewRemainder,
+              // 580px), which never changes size. A browser re-snaps a board that does, so its columns would jump as
+              // the issue opens or closes. The query is strict: WebKit rounds the width it compares, and a board a
+              // fraction over 580px already has the issue beside it.
+              className="mr-[var(--peek-beside)] min-h-0 min-w-0 flex-1 scroll-px-3 scroll-pt-12 scroll-pb-2 overflow-auto @max-[580px]:snap-x @max-[580px]:snap-mandatory"
+              onClick={(event) => {
+                // A click on the board itself, not on a card or control, puts the open issue away.
+                if (peek && !(event.target as Element).closest("[data-board-card], button, a, input")) onClosePeek?.();
+              }}
+            >
+              <div className="flex min-h-full w-max min-w-full gap-3 p-3">
+                {columns.map(({ state, items }) => (
+                  <BoardColumn
+                    key={state.id}
+                    state={state}
+                    items={items}
+                    settings={settings}
+                    limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
+                    step={doneLimit}
+                    selectedId={selectedId}
+                    dragId={drag?.id ?? null}
+                    target={over === state.id && drag?.from !== state.id}
+                    pending={moves}
+                    onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
+                    onOpen={onOpen}
+                    onUpdate={
+                      onUpdate &&
+                      ((item, fields) =>
+                        onUpdate(item, fields).catch((cause: unknown) => {
+                          onError?.(cause instanceof Error ? cause.message : "Could not update the issue.");
+                          throw cause;
+                        }))
+                    }
+                    onNewIssue={() => onNewIssue(state.id)}
+                    onDragStart={(item, event) => {
+                      event.dataTransfer.setData(dragType, item.id);
+                      event.dataTransfer.effectAllowed = "move";
+                      setDrag({ id: item.id, from: moves[item.id] ?? item.stateId });
+                    }}
+                    onDragEnd={() => {
+                      setDrag(null);
+                      setOver(null);
+                    }}
+                    onDragOver={(event) => {
+                      if (!drag || state.deletedAt || !event.dataTransfer.types.includes(dragType)) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      if (over !== state.id) setOver(state.id);
+                    }}
+                    onDragLeave={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver((current) => (current === state.id ? null : current));
+                    }}
+                    onDrop={(event) => {
+                      const id = event.dataTransfer.getData(dragType);
+                      setDrag(null);
+                      setOver(null);
+                      if (!id || state.deletedAt) return;
+                      event.preventDefault();
+                      move(id, state.id);
+                    }}
+                  />
+                ))}
+                {!columns.length && (
+                  <p className="m-auto text-base text-ink-2">
+                    {query ? `Nothing matches “${query}”.` : "No states match these filters."}{" "}
+                    <button type="button" className="underline" onClick={query ? () => onQueryChange("") : onClearFilters}>
+                      {query ? "Clear search" : "Clear filters"}
+                    </button>
+                  </p>
+                )}
+              </div>
+          </div>
           </div>
         )}
         {!loading && !error && filtered && !shown && columns.length > 0 && (
