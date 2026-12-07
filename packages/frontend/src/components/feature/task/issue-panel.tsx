@@ -402,6 +402,17 @@ export function IssuePanel({
       } },
   ];
   const snoozed = issue.snooze && issueSnoozed(issue) ? issue.snooze : null;
+  /** Copies the bare key ("SPC-12"); true when it reached the clipboard. */
+  const copyKey = async () => {
+    try {
+      await navigator.clipboard.writeText(issue.key);
+      setKeyCopied(true);
+      return true;
+    } catch {
+      setError("Could not copy issue key.");
+      return false;
+    }
+  };
   // What the desktop header shows as controls of their own.
   const phoneItems = [
     { label: "Details", icon: "panel" as const, onSelect: () => showDetails(true) },
@@ -409,6 +420,8 @@ export function IssuePanel({
     ...(actions.snooze && !issue.deletedAt
       ? [{ label: snoozed ? "Snoozed…" : "Snooze…", icon: "clock" as const, onSelect: () => setSnoozeSheet(true) }]
       : []),
+    // The key in the header opens the details here, so copying it is a row of its own; the banner says it worked.
+    { label: "Copy issue key", icon: "copy" as const, onSelect: async () => { if (await copyKey()) setJiraFeedback(`Copied ${issue.key}.`); } },
   ];
   const statusSelect = (
     <select aria-label="Status" className="absolute inset-0 cursor-pointer opacity-0" value={issue.stateId} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ stateId: e.target.value }, "Could not update status.")}>
@@ -489,10 +502,7 @@ export function IssuePanel({
           ) : (
             <>
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <button type="button" className="mono shrink-0 text-xs text-ink-3 hover:text-ink" title={keyCopied ? "Copied!" : "Click to copy key"} aria-label={keyCopied ? "Issue key copied" : `Copy issue key ${issue.key}`} onClick={async () => {
-                try { await navigator.clipboard.writeText(issue.key); setKeyCopied(true); }
-                catch { setError("Could not copy issue key."); }
-              }}>{keyCopied ? "Copied" : issue.key}</button>
+              <button type="button" className="mono shrink-0 text-xs text-ink-3 hover:text-ink" title={keyCopied ? "Copied!" : "Click to copy key"} aria-label={keyCopied ? "Issue key copied" : `Copy issue key ${issue.key}`} onClick={() => void copyKey()}>{keyCopied ? "Copied" : issue.key}</button>
               <span className="text-line-2">/</span>
               <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.012em]">
                 {issue.deletedAt ? <span className="block truncate">{issue.title}</span> : <input className="w-full truncate bg-transparent text-ink outline-none placeholder:text-ink-3" aria-label="Issue title" value={titleDraft} maxLength={ISSUE_TITLE_MAX_LENGTH} disabled={titleSaving} onChange={e => setTitleDraft(e.target.value)} onKeyDown={e => {
