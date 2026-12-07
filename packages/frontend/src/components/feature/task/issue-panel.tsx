@@ -420,8 +420,8 @@ export function IssuePanel({
     ...(actions.snooze && !issue.deletedAt
       ? [{ label: snoozed ? "Snoozed…" : "Snooze…", icon: "clock" as const, onSelect: () => setSnoozeSheet(true) }]
       : []),
-    // The key in the header opens the details here, so copying it is a row of its own; the banner says it worked.
-    { label: "Copy issue key", icon: "copy" as const, onSelect: async () => { if (await copyKey()) setJiraFeedback(`Copied ${issue.key}.`); } },
+    // The key in the header opens the details here, so copying it is a row of its own; a short notice says it worked.
+    { label: "Copy issue key", icon: "copy" as const, onSelect: () => void copyKey() },
   ];
   const statusSelect = (
     <select aria-label="Status" className="absolute inset-0 cursor-pointer opacity-0" value={issue.stateId} disabled={!!issue.deletedAt || busy} onChange={(e) => void saveField({ stateId: e.target.value }, "Could not update status.")}>
@@ -474,6 +474,8 @@ export function IssuePanel({
   const kv = "grid grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-sm";
   const dt = "text-ink-3";
   const bannerError = titleError || (detailsOpen ? "" : jiraError || error);
+  // The desktop header says "Copied" on the key itself; a phone has no key button to say it on.
+  const copiedNotice = phone && keyCopied;
   return (
     <AttachmentGallery projectId={issue.projectId} issueId={issue.id} actions={actions.files}>
     <main className="chat-column @container/issue relative flex min-w-0 bg-surface" aria-label={`${issue.key} issue`}>
@@ -565,8 +567,14 @@ export function IssuePanel({
           onChange={() => { setReload((n) => n + 1); onActivityChange?.(); }}
           onSelect={onSelect}
           valueLabel={valueLabel}
-          notice={(bannerError || jiraFeedback) && (
-            <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
+          notice={(bannerError || jiraFeedback || copiedNotice) && (
+            <div className="flex flex-col items-center gap-2">
+              {(bannerError || jiraFeedback) && (
+                <p role={bannerError ? "alert" : "status"} className={cn("rounded-lg px-3 py-1.5 text-sm shadow-soft hairline", bannerError ? "bg-bad-soft text-bad" : "bg-surface text-ink-2")}>{bannerError || jiraFeedback}</p>
+              )}
+              {/* Its own line, so an error already showing does not hide that the copy worked. */}
+              {copiedNotice && <p role="status" className="rounded-lg bg-surface px-3 py-1.5 text-sm text-ink-2 shadow-soft hairline">Copied {issue.key}.</p>}
+            </div>
           )}
         />
       </div>

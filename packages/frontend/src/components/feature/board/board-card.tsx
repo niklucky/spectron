@@ -147,6 +147,11 @@ export function BoardCard({
       onClickCapture={(event) => {
         if (!held.current) return;
         held.current = false;
+        // The sheet usually takes the finger's release, and then no click comes to clear the flag. A later
+        // click from the keyboard or assistive technology (no pointer behind it) or from a mouse is not the
+        // held finger's and goes through.
+        const from = (event.nativeEvent as PointerEvent).pointerType as string | undefined;
+        if (event.detail === 0 || (!!from && from !== "touch")) return;
         event.preventDefault();
         event.stopPropagation();
       }}

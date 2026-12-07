@@ -91,7 +91,12 @@ export function IssueBoard({
   const chips = useRef<HTMLDivElement>(null);
   // The column in view on a phone, and the card being asked where to go.
   const [inView, setInView] = useState<string | null>(null);
-  const [moving, setMoving] = useState<TaskListItem | null>(null);
+  const [movingId, setMovingId] = useState<string | null>(null);
+  // Read from the list each time: the issue can change, or go, under an open sheet.
+  const moving = (movingId && tasks.find((task) => task.id === movingId && !task.deletedAt)) || null;
+  useEffect(() => {
+    if (movingId && !moving) setMovingId(null);
+  }, [movingId, moving]);
   // The phone's toolbar shows the search box in place of the chips while it is in use.
   const [searching, setSearching] = useState(false);
   useEffect(() => {
@@ -342,7 +347,7 @@ export function IssueBoard({
                         }))
                     }
                     onNewIssue={() => onNewIssue(state.id)}
-                    onLongPress={phone ? setMoving : undefined}
+                    onLongPress={phone ? (item) => setMovingId(item.id) : undefined}
                     onDragStart={(item, event) => {
                       event.dataTransfer.setData(dragType, item.id);
                       event.dataTransfer.effectAllowed = "move";
@@ -395,7 +400,7 @@ export function IssueBoard({
       {moving && (
         <Sheet
           title={<>Move <span className="mono text-sm font-normal text-ink-3">{moving.key}</span> to</>}
-          onClose={() => setMoving(null)}
+          onClose={() => setMovingId(null)}
         >
           {moveTargets.map((state) => (
             <SheetItem
@@ -405,7 +410,7 @@ export function IssueBoard({
               checked={(moves[moving.id] ?? moving.stateId) === state.id}
               onSelect={() => {
                 move(moving.id, state.id);
-                setMoving(null);
+                setMovingId(null);
               }}
             />
           ))}

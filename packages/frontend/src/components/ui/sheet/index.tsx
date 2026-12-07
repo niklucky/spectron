@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cn } from "../cn";
 import { Icon, type IconName } from "../icon";
+import { usePhone } from "../../../hooks/use-phone";
 
 /**
  * A panel that rises from the bottom edge, for choices made on a phone: where
  * to go, where to move a card. Built on the native <dialog>, so focus stays
- * inside it; Escape, a tap outside or its Close button puts it away.
+ * inside it; Escape, a tap outside or its Close button puts it away. It belongs
+ * to the phone layout: when the window grows out of it, the sheet reports itself
+ * closed, since whatever opened it is no longer on screen.
  */
 export function Sheet({
   title,
@@ -30,6 +33,14 @@ export function Sheet({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
+  const phone = usePhone();
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+  useEffect(() => {
+    if (!phone) close.current();
+  }, [phone]);
   return (
     <dialog
       ref={ref}
