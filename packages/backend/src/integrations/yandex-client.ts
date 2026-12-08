@@ -370,10 +370,25 @@ export class YandexTrackerClient {
   // ── Worklogs ─────────────────────────────────────────────────────────────────
 
   async getWorklogs(key: string): Promise<YTWorklog[]> {
-    return this.request<YTWorklog[]>(
-      "GET",
-      `/issues/${encodeURIComponent(key)}/worklog`,
-    );
+    const path = `/issues/${encodeURIComponent(key)}/worklog`;
+    const perPage = 100;
+    const worklogs: YTWorklog[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.request<YTWorklog[]>("GET", path, undefined, {
+        perPage: String(perPage), ...(after && { id: after }),
+      });
+      if (!Array.isArray(page)) throw new YTApiError(502, "Tracker returned an invalid worklog list.", path);
+      for (const log of page) {
+        const id = String(log?.id);
+        if (!/^\d+$/.test(id) || (typeof log.id === "number" && !Number.isSafeInteger(log.id)) ||
+            (after !== undefined && BigInt(id) <= BigInt(after)))
+          throw new YTApiError(502, "Tracker worklog pagination did not advance.", path);
+        after = id;
+      }
+      worklogs.push(...page);
+      if (page.length < perPage) return worklogs;
+    }
   }
 
   async addWorklog(

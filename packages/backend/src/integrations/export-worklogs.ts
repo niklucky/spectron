@@ -27,7 +27,14 @@ export async function exportWorklog<R extends { id: string | number }>(db: Datab
     if (!link.pendingCreate) throw new IssueInputError("No uncertain worklog create to reconcile.");
     const remote = (await input.list()).find(r => String(r.id) === input.reconcileId);
     if (!remote) throw new IssueInputError("Worklog not found on the linked issue.");
-    await db.update(s.exportWorklog).set({ externalId: storedId(String(remote.id)), remoteVersion: input.fingerprint(remote), pendingCreate: false }).where(scope);
+    const externalId = storedId(String(remote.id));
+    const [existing] = await db.select({ localId: s.exportWorklog.localId }).from(s.exportWorklog).where(and(
+      eq(s.exportWorklog.projectId, input.projectId), eq(s.exportWorklog.provider, input.provider),
+      eq(s.exportWorklog.externalId, externalId),
+    ));
+    if (existing && existing.localId !== row.id)
+      throw new IssueConflictError("That remote worklog is already linked to another Spectron worklog.");
+    await db.update(s.exportWorklog).set({ externalId, remoteVersion: input.fingerprint(remote), pendingCreate: false }).where(scope);
     await input.linked?.(remote);
     return;
   }

@@ -958,15 +958,19 @@ export function createTrackerService(
     let processed = 0;
     let scanned = false;
     let yielded = false;
+    let stopped = false;
     const errors: string[] = [];
     const checkedWorklogIssues = new Set<string>();
     const retries = eq(trackerImportRetry.integrationId, c.id);
     const clearRetry = (id: string) => db.delete(trackerImportRetry)
       .where(and(retries, eq(trackerImportRetry.externalId, id)));
     const halted = async () => {
-      if (schedule?.shouldStop()) return true;
-      if (!await switchedOff(c)) return false;
-      errors.push(stoppedResult(processed));
+      if (stopped) return true;
+      if (!schedule?.shouldStop()) {
+        if (!await switchedOff(c)) return false;
+        errors.push(stoppedResult(processed));
+      }
+      stopped = true;
       return true;
     };
     async function yieldToExport() {
@@ -982,10 +986,11 @@ export function createTrackerService(
         scheduledFullScanCursor: cursor, scheduledFullScanStartedAt: cursor ? schedule.scanStartedAt : null,
       }).where(and(eq(integration.id, c.id), eq(integration.lastScheduledAt, schedule.runStartedAt)));
     }
-    async function recordFailure(externalId: string, externalKey: string, error: unknown, previousAttempts = 0) {
-      errors.push(error instanceof IssueInputError || error instanceof IssueConflictError
-        ? `${externalKey}: ${error.message}`
-        : `${externalKey}: import failed. Retry after checking Tracker access.`);
+    async function recordFailure(externalId: string, externalKey: string, failures: unknown[], previousAttempts = 0) {
+      const messages = new Set(failures.map(error => error instanceof IssueInputError || error instanceof IssueConflictError
+        ? error.message
+        : "import failed. Retry after checking Tracker access."));
+      errors.push(`${externalKey}: ${[...messages].join(" ")}`);
       if (schedule) {
         const attempts = previousAttempts + 1;
         const delay = Math.min(importRetryMaxDelayMs, importRetryDelayMs * 2 ** previousAttempts);
@@ -995,11 +1000,12 @@ export function createTrackerService(
       }
     }
     async function importOne(remote: YTIssue, retry?: typeof trackerImportRetry.$inferSelect) {
+      const failures: unknown[] = [];
       try {
         const { issueId, conflict } = await importIssue(actor, c, remote, overwriteConflicts);
         if (schedule) checkedWorklogIssues.add(issueId);
-        const worklogResult = await importWorklogs(actor, c, client, remote, issueId, overwriteConflicts)
-          .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+        await importWorklogs(actor, c, client, remote, issueId, overwriteConflicts)
+          .catch((error: unknown) => { failures.push(error); });
         if (conflict) throw conflict;
         await importComments(actor, c, client, remote, issueId, overwriteConflicts);
         if (files) for (const attachment of await client.getAttachments(remote.key)) {
@@ -1018,9 +1024,11 @@ export function createTrackerService(
               attachment.size, { attachToIssueId: issueId, imported });
           }
         }
-        if (!worklogResult.ok) throw worklogResult.error;
       } catch (error) {
-        await recordFailure(String(remote.id), remote.key, error, retry?.attempts);
+        failures.unshift(error);
+      }
+      if (failures.length) {
+        await recordFailure(String(remote.id), remote.key, failures, retry?.attempts);
         return;
       }
       if (retry) await clearRetry(String(remote.id));
@@ -1050,13 +1058,13 @@ export function createTrackerService(
               await importWorklogs(actor, c, client, remote, link.issueId, false);
           } catch (error) {
             if (!(error instanceof YTApiError && error.status === 404))
-              await recordFailure(link.externalId, link.externalKey ?? link.externalId, error);
+              await recordFailure(link.externalId, link.externalKey ?? link.externalId, [error]);
           }
         }
         cursor = link.issueId;
         visited++;
       }
-      if (visited === links.length) cursor = null;
+      if (visited === links.length && !await halted()) cursor = null;
       if (cursor !== c.worklogImportCursor) await db.update(integration).set({ worklogImportCursor: cursor })
         .where(and(eq(integration.id, c.id), eq(integration.stops, c.stops), eq(integration.lastScheduledAt, run.runStartedAt)));
     }
@@ -1071,7 +1079,7 @@ export function createTrackerService(
         if (error instanceof YTApiError && error.status === 404) {
           if (retry) await clearRetry(externalId);
         } else {
-          await recordFailure(externalId, externalKey, error, retry?.attempts);
+          await recordFailure(externalId, externalKey, [error], retry?.attempts);
         }
         return true;
       }
@@ -1172,7 +1180,7 @@ export function createTrackerService(
         if (await halted() || await yieldToExport()) break;
         if (!await importByReference(pending, pending)) break;
       }
-      if (schedule.updatedAfter && !yielded) await sweepWorklogs(schedule);
+      if (schedule.updatedAfter && !yielded && !await halted()) await sweepWorklogs(schedule);
       const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(trackerImportRetry).where(retries);
       waiting = count?.value ?? 0;
     }

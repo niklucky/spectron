@@ -145,6 +145,23 @@ test("Tracker validation errors list field identifiers without echoing response 
     });
   }
 });
+test("Tracker walks all worklog pages and rejects a repeated continuation", async (t) => {
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({ id: index + 1 }));
+  const cursors: (string | null)[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input);
+    const cursor = url.searchParams.get("id");
+    cursors.push(cursor);
+    assert.equal(url.searchParams.get("perPage"), "100");
+    return Response.json(cursor && url.pathname === "/v3/issues/TEAM-1/worklog"
+      ? [{ id: "101" }, { id: "102" }] : firstPage);
+  });
+  const client = new YandexTrackerClient("private-token");
+  assert.deepEqual(await client.getWorklogs("TEAM-1"), [...firstPage, { id: "101" }, { id: "102" }]);
+  assert.deepEqual(cursors, [null, "100"]);
+  await assert.rejects(client.getWorklogs("STUCK-1"), /worklog pagination did not advance/);
+  assert.deepEqual(cursors.slice(2), [null, "100"]);
+});
 test("queue priorities come from Tracker validation without creating issues", async (t) => {
   const priorityErrors = { type: "No such type", assignee: "No such user" };
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
@@ -1287,6 +1304,9 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     remoteWorklogs.set(first.key, [original, remoteCopy]);
     assert.ok((await runImport()).errors.some(error => error.includes("unconfirmed Tracker worklog export")));
     assert.equal((await list(first.key)).length, 2);
+    await assert.rejects(tracker.run("owner", p.id, "push", false, {
+      issueId: scope(first.key).issueId, worklogId: outbound.id, reconcileId: "1",
+    }), /already linked to another Spectron worklog/);
     await tracker.run("owner", p.id, "push", false, { issueId: scope(first.key).issueId, worklogId: outbound.id, reconcileId: "2" });
     await runImport();
     const logs = await list(first.key);
@@ -1312,8 +1332,13 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
       workerUserId: updated.workerUserId, startedAt: updated.startedAt,
       durationSeconds: 300, description: "Edited in Spectron",
     });
+    await issues.update("owner", { projectId: p.id, id: scope(first.key).issueId, title: "Issue edited in Spectron" });
+    first.summary = "Issue edited in Tracker";
+    first.updatedAt = "issue-and-worklog-edited";
     remoteWorklogs.set(first.key, [{ ...edited, duration: "PT400S" }, remoteCopy]);
-    assert.ok((await runImport()).errors.some(error => error.includes("Worklog 1 changed in Spectron and Tracker")));
+    const failed = (await runImport()).errors.find(error => error.startsWith(`${first.key}: `));
+    assert.match(failed!, /has local edits/);
+    assert.match(failed!, /Worklog 1 changed in Spectron and Tracker/);
     assert.equal((await list(first.key)).find(row => row.id === initial.id)?.durationSeconds, 300);
     await runImport(true);
     assert.equal((await list(first.key)).find(row => row.id === initial.id)?.durationSeconds, 400);
@@ -1323,6 +1348,38 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     assert.ok((await list(first.key)).find(row => row.id === initial.id)?.deletedAt);
     assert.equal((await list(second.key))[0]?.deletedAt, null);
     assert.equal((await list(first.key)).find(row => row.id === outbound.id)?.deletedAt, null);
+
+    // Once a due retry stops the import, the worklog sweep must not begin.
+    const [connection] = await db.select().from(schema.projectIntegration);
+    await db.insert(schema.trackerImportRetry).values({
+      integrationId: connection!.id, externalId: first.id, externalKey: first.key, availableAt: new Date(0),
+    });
+    let interrupted = false;
+    class InterruptedRetry extends WorklogSweep {
+      override async getIssue(externalId: string) {
+        if (externalId === first.id) interrupted = true;
+        return super.getIssue(externalId);
+      }
+    }
+    const [{ cursor }] = (await pool.query(
+      "select max(local_id) as cursor from integration_entities where entity_type='issue' and integration_id=$1", [connection!.id],
+    )).rows;
+    await db.update(schema.projectIntegration).set({ worklogImportCursor: cursor });
+    await makeDue();
+    await scheduler(new InterruptedRetry("unused")).runScheduledImports(() => interrupted);
+    assert.equal((await db.select().from(schema.projectIntegration))[0]!.worklogImportCursor, cursor);
+
+    class DisabledRetry extends WorklogSweep {
+      override async getIssue(externalId: string) {
+        if (externalId === first.id) await tracker.setEnabled("owner", p.id, false);
+        return super.getIssue(externalId);
+      }
+    }
+    await db.update(schema.projectIntegration).set({ worklogImportCursor: null });
+    await makeDue();
+    await scheduler(new DisabledRetry("unused")).runScheduledImports(() => false);
+    const status = (await tracker.get("owner", p.id))!.lastScheduleResult!;
+    assert.equal(status.match(/Stopped: Yandex Tracker was turned off/g)?.length, 1, status);
   });
 });
 
