@@ -30,7 +30,7 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   let worker = createExportService(db, jira, tracker);
   const remotes: any[] = [], remoteComments = new Map<string, any[]>(), logs = new Map<string, any[]>();
   const logSequences = new Map<string, number>();
-  let sequence = 0, version = 0, worklogCreates = 0, issueCreates = 0, failWorklog = "", failUpdate = false;
+  let sequence = 0, version = 0, worklogCreates = 0, issueCreates = 0, failWorklog = "", rejectTrackerUpdate = false;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input)), path = url.pathname.replace(/^\/rest\/api\/3|^\/v3|^\/v2/, "").replace(/\/$/, ""), method = init?.method ?? "GET";
@@ -50,7 +50,10 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     const kind = match[2], id = match[3];
     if (!kind) {
       if (method !== "GET") {
-        if (failUpdate) { failUpdate = false; return json({}, 503); }
+        if (rejectTrackerUpdate) {
+          rejectTrackerUpdate = false;
+          return json({ errors: { priority: "Important is not allowed", busyReviewer: "Unknown reviewer" } }, 422);
+        }
         if (provider === "jira") Object.assign(remote.fields, data.fields);
         else Object.assign(remote, data, { updatedAt: `v${++version}`, version });
       }
@@ -87,7 +90,7 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   let issue = provider === "tracker"
     ? await issues.create("member", {
       projectId: p.id, title: "First", stateId: state.id,
-      estimateTime: 5400, startAt: "2026-09-09T14:30:00Z", finishAt: "2026-09-10T16:30:00Z",
+      estimateTime: 1800, startAt: "2026-09-09T14:30:00Z", finishAt: "2026-09-10T16:30:00Z",
     })
     : await newIssue("First");
   assert.equal((await status()).counts.pending, 1);
@@ -118,7 +121,7 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   assert.equal(issueCreates, 1, JSON.stringify(await status()));
   assert.equal((await status()).counts.succeeded, 1);
   if (provider === "tracker") {
-    assert.equal(remotes[0].estimation, "90m");
+    assert.equal(remotes[0].estimation, "PT30M");
     assert.equal(remotes[0].start, "2026-09-09");
     assert.equal(remotes[0].deadline, "2026-09-10");
   }
@@ -126,6 +129,15 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     projectId: p.id, id: issue.id, expectedUpdatedAt: issue.updatedAt, title: "Changed",
     ...(provider === "tracker" && { estimateTime: 91, startAt: null, finishAt: "2026-09-11T00:00:00Z" }),
   });
+  if (provider === "tracker") {
+    rejectTrackerUpdate = true;
+    await worker.tick();
+    const failed = (await status()).entries.find(e => e.entityId === issue.id && e.action === "issue.update")!;
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.attempts, 1);
+    assert.match(failed.error!, /Tracker rejected priority, busyReviewer\./);
+    await worker.retry("owner", p.id, provider, failed.id);
+  }
   await worker.tick(); assert.equal(provider === "jira" ? remotes[0].fields.summary : remotes[0].summary, "Changed");
   if (provider === "tracker") {
     assert.equal(remotes[0].estimation, "PT91S");

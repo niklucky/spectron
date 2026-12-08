@@ -74,7 +74,9 @@ async function find(tx: Tx, scope: WorklogScope, id: string, version: string) {
     );
   return row;
 }
-const fields = (row: typeof worklog.$inferSelect): WorklogFields => ({
+export const worklogFields = (row: Pick<typeof worklog.$inferSelect,
+  "workerUserId" | "externalWorkerId" | "startedAt" | "durationSeconds" | "description"
+>): WorklogFields => ({
   workerUserId: row.workerUserId ?? row.externalWorkerId!,
   startedAt: row.startedAt.toISOString(),
   durationSeconds: row.durationSeconds,
@@ -132,7 +134,7 @@ export function createWorklogService(db: Database) {
         return {
           entries: page.map(({ row, workerName, recorderName }) => ({
             ...row,
-            ...fields(row),
+            ...worklogFields(row),
             workerName,
             recorderName,
             createdAt: row.createdAt.toISOString(),
@@ -199,7 +201,7 @@ export function createWorklogService(db: Database) {
             durationSeconds: input.durationSeconds,
             description: input.description.trim(),
           },
-          before = old ? fields(old) : null,
+          before = old ? worklogFields(old) : null,
           changes: HistoryChanges = {};
         for (const key of Object.keys(next) as (keyof WorklogFields)[])
           if (!before || before[key] !== next[key])

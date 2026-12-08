@@ -4,7 +4,9 @@ import type { ExportProvider } from "@spectron/shared";
 import { IssueConflictError, IssueInputError } from "../issues";
 import { NotSent } from "./not-sent";
 type Log = typeof s.issueWorklog.$inferSelect;
-export async function exportWorklog<R extends { id: string }>(db: Database, input: {
+// Tracker worklog IDs can repeat across issues.
+export const trackerWorklogExternalId = (issueId: string, id: string | number) => `${issueId}/${id}`;
+export async function exportWorklog<R extends { id: string | number }>(db: Database, input: {
   provider: ExportProvider; projectId: string; row: Log; remove: boolean;
   list: () => Promise<R[]>; create: () => Promise<R>; delete: (id: string) => Promise<void>;
   fingerprint: (remote: R) => string;
@@ -13,8 +15,7 @@ export async function exportWorklog<R extends { id: string }>(db: Database, inpu
   reconcileId?: string | undefined;
 }) {
   const { row } = input;
-  // Tracker worklog IDs are scoped to their issue; qualify them in the checkpoint.
-  const storedId = (id: string) => input.provider === "tracker" ? `${row.issueId}/${id}` : id;
+  const storedId = (id: string) => input.provider === "tracker" ? trackerWorklogExternalId(row.issueId, id) : id;
   const remoteId = (id: string) => input.provider === "tracker" ? id.slice(row.issueId.length + 1) : id;
   const scope = and(eq(s.exportWorklog.projectId, input.projectId), eq(s.exportWorklog.provider, input.provider), eq(s.exportWorklog.localId, row.id));
   let [link] = await db.select().from(s.exportWorklog).where(scope);
@@ -26,7 +27,14 @@ export async function exportWorklog<R extends { id: string }>(db: Database, inpu
     if (!link.pendingCreate) throw new IssueInputError("No uncertain worklog create to reconcile.");
     const remote = (await input.list()).find(r => String(r.id) === input.reconcileId);
     if (!remote) throw new IssueInputError("Worklog not found on the linked issue.");
-    await db.update(s.exportWorklog).set({ externalId: storedId(String(remote.id)), remoteVersion: input.fingerprint(remote), pendingCreate: false }).where(scope);
+    const externalId = storedId(String(remote.id));
+    const [existing] = await db.select({ localId: s.exportWorklog.localId }).from(s.exportWorklog).where(and(
+      eq(s.exportWorklog.projectId, input.projectId), eq(s.exportWorklog.provider, input.provider),
+      eq(s.exportWorklog.externalId, externalId),
+    ));
+    if (existing && existing.localId !== row.id)
+      throw new IssueConflictError("That remote worklog is already linked to another Spectron worklog.");
+    await db.update(s.exportWorklog).set({ externalId, remoteVersion: input.fingerprint(remote), pendingCreate: false }).where(scope);
     await input.linked?.(remote);
     return;
   }

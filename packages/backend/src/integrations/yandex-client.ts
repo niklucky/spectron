@@ -12,6 +12,7 @@ export function trackerUserId(user?: {
 
 const BASE_URL = "https://api.tracker.yandex.net/v3";
 const nextPageLink = (headers: Headers) => headers.get("Link")?.match(/<([^>]+)>\s*;\s*rel="?next"?(?=[\s;,]|$)/i)?.[1];
+const trackerFieldId = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$/;
 
 export interface YTIssue {
   id: string;
@@ -116,11 +117,12 @@ export interface YTQueue {
 }
 
 export interface YTWorklog {
-  id: string;
+  id: string | number;
+  issue?: { id: string; key: string };
   start: string;
   duration: string;
   comment?: string;
-  createdBy: {
+  createdBy?: {
     id: string;
     uid?: number;
     login?: string;
@@ -128,6 +130,7 @@ export interface YTWorklog {
     display: string;
   };
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface YTComment {
@@ -205,16 +208,26 @@ export class YandexTrackerClient {
     params?: Record<string, string>,
   ) {
     const res = await this.fetchResponse(method, path, body, params);
-    if (!res.ok) {
-      await res.body?.cancel();
+    if (res.ok) return res;
+
+    if (res.status === 400 || res.status === 422) {
+      const payload = await res.json().catch(() => undefined) as { errors?: unknown } | undefined;
+      const errors = payload?.errors;
+      // Tracker's error text can echo submitted values. Expose field identifiers only.
+      const fields = errors && typeof errors === "object" && !Array.isArray(errors)
+        ? Object.keys(errors).filter((field) => trackerFieldId.test(field) && !field.includes(this.token))
+        : [];
       throw new YTApiError(
         res.status,
-        "Tracker request failed. Check credentials, permissions and mappings.",
+        fields.length
+          ? `Tracker rejected ${fields.join(", ")}. Check the field values and mappings.`
+          : "Tracker rejected the request data without identifying a field.",
         path,
       );
     }
 
-    return res;
+    await res.body?.cancel();
+    throw new YTApiError(res.status, "Tracker request failed. Check credentials, permissions and mappings.", path);
   }
 
   private async request<T>(method: string, path: string, body?: unknown, params?: Record<string, string>): Promise<T> {
@@ -357,10 +370,25 @@ export class YandexTrackerClient {
   // ── Worklogs ─────────────────────────────────────────────────────────────────
 
   async getWorklogs(key: string): Promise<YTWorklog[]> {
-    return this.request<YTWorklog[]>(
-      "GET",
-      `/issues/${encodeURIComponent(key)}/worklog`,
-    );
+    const path = `/issues/${encodeURIComponent(key)}/worklog`;
+    const perPage = 100;
+    const worklogs: YTWorklog[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.request<YTWorklog[]>("GET", path, undefined, {
+        perPage: String(perPage), ...(after && { id: after }),
+      });
+      if (!Array.isArray(page)) throw new YTApiError(502, "Tracker returned an invalid worklog list.", path);
+      for (const log of page) {
+        const id = String(log?.id);
+        if (!/^\d+$/.test(id) || (typeof log.id === "number" && !Number.isSafeInteger(log.id)) ||
+            (after !== undefined && BigInt(id) <= BigInt(after)))
+          throw new YTApiError(502, "Tracker worklog pagination did not advance.", path);
+        after = id;
+      }
+      worklogs.push(...page);
+      if (page.length < perPage) return worklogs;
+    }
   }
 
   async addWorklog(
