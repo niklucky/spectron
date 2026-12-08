@@ -4,7 +4,9 @@ import type { ExportProvider } from "@spectron/shared";
 import { IssueConflictError, IssueInputError } from "../issues";
 import { NotSent } from "./not-sent";
 type Log = typeof s.issueWorklog.$inferSelect;
-export async function exportWorklog<R extends { id: string }>(db: Database, input: {
+// Tracker worklog IDs can repeat across issues.
+export const trackerWorklogExternalId = (issueId: string, id: string | number) => `${issueId}/${id}`;
+export async function exportWorklog<R extends { id: string | number }>(db: Database, input: {
   provider: ExportProvider; projectId: string; row: Log; remove: boolean;
   list: () => Promise<R[]>; create: () => Promise<R>; delete: (id: string) => Promise<void>;
   fingerprint: (remote: R) => string;
@@ -13,8 +15,7 @@ export async function exportWorklog<R extends { id: string }>(db: Database, inpu
   reconcileId?: string | undefined;
 }) {
   const { row } = input;
-  // Tracker worklog IDs are scoped to their issue; qualify them in the checkpoint.
-  const storedId = (id: string) => input.provider === "tracker" ? `${row.issueId}/${id}` : id;
+  const storedId = (id: string) => input.provider === "tracker" ? trackerWorklogExternalId(row.issueId, id) : id;
   const remoteId = (id: string) => input.provider === "tracker" ? id.slice(row.issueId.length + 1) : id;
   const scope = and(eq(s.exportWorklog.projectId, input.projectId), eq(s.exportWorklog.provider, input.provider), eq(s.exportWorklog.localId, row.id));
   let [link] = await db.select().from(s.exportWorklog).where(scope);

@@ -212,7 +212,7 @@ export function createExportService(db: Database, jira: JiraService, tracker: Tr
                 break;
               }
               const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
-              const transient = error instanceof ExportWait || status === 429 || status >= 500 || /busy|current Jira request/.test(message);
+              const transient = error instanceof ExportWait || status === 429 || status >= 500 || (status === 0 && /busy|current Jira request/.test(message));
               const retry = transient && job.attempts < 4;
               await db.update(s.exportJob).set({ status: retry ? "pending" : "failed", error: message.slice(0, 2000), availableAt: new Date(Date.now() + Math.min(15 * 60_000, 10_000 * 2 ** job.attempts)), updatedAt: new Date() }).where(claim);
             }

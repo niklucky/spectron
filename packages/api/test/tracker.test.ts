@@ -12,6 +12,7 @@ import {
   createProjectService,
   createIssueService,
   createCommentService,
+  createWorklogService,
   createFieldService,
   createFileService,
 } from "@spectron/backend";
@@ -26,6 +27,7 @@ import {
   YTApiError,
   type YTIssue,
   type YTComment,
+  type YTWorklog,
 } from "../../backend/src/integrations/yandex-client";
 test("authenticated credential encryption and unambiguous reverse mappings", () => {
   const key = Buffer.alloc(32, 7).toString("base64"),
@@ -115,6 +117,33 @@ test("HTTP headers, pagination, comment cursors and redacted errors", async (t) 
   assert.match(calls.at(-1)!.url, /\/system\/search\/scroll\/_clear$/);
   assert.deepEqual(JSON.parse(calls.at(-1)!.init.body as string), { "snapshot+two": "token-for-clear" });
   assert.deepEqual(await client.getIssueTypes(), [{ id: "1", key: "task", name: "Задача" }]);
+});
+test("Tracker validation errors list field identifiers without echoing response text", async (t) => {
+  const responses = [
+    Response.json({
+      errors: {
+        priority: "Private issue value",
+        "603fb94c38bbe65801234567--reviewer": "Unknown reviewer",
+        "private-token": "Unexpected field",
+        "raw Tracker text": "Unexpected error",
+      },
+      errorMessages: ["Private issue content"],
+    }, { status: 400 }),
+    Response.json({ errors: {}, errorMessages: ["Incorrect data format. Private issue content"] }, { status: 400 }),
+    new Response("Private issue content", { status: 422 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift()!);
+  const client = new YandexTrackerClient("private-token");
+  await assert.rejects(client.updateIssue("TEAM-1", { priority: { id: "7" } }), {
+    status: 400,
+    message: "YT API 400 /issues/TEAM-1: Tracker rejected priority, 603fb94c38bbe65801234567--reviewer. Check the field values and mappings.",
+  });
+  for (const status of [400, 422]) {
+    await assert.rejects(client.createIssue({ queue: "TEAM", summary: "Private issue content" }), {
+      status,
+      message: `YT API ${status} /issues/: Tracker rejected the request data without identifying a field.`,
+    });
+  }
 });
 test("queue priorities come from Tracker validation without creating issues", async (t) => {
   const priorityErrors = { type: "No such type", assignee: "No such user" };
@@ -246,6 +275,7 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     type: { id: "1", key: "task", display: "Задача" },
   };
   const remoteIssues = [remote];
+  const remoteWorklogs = new Map<string, YTWorklog[]>();
   const comments: YTComment[] = [
     {
       id: "1",
@@ -348,6 +378,9 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     }
     override async findByUnique(unique: string) {
       return remoteIssues.find((r) => r.unique === unique);
+    }
+    override async getWorklogs(key: string) {
+      return remoteWorklogs.get(key) ?? [];
     }
     override async createIssue(
       input: Parameters<YandexTrackerClient["createIssue"]>[0],
@@ -818,6 +851,9 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     title: "Local edited",
     fieldValues: { ...local.fieldValues, [number.id]: 8 },
   });
+  const rejection = new YTApiError(422, "Tracker rejected estimate. Check the field values and mappings.", "/issues/TEAM-1");
+  t.mock.method(Fake.prototype, "updateIssue", async () => { throw rejection; }, { times: 1 });
+  assert.deepEqual((await tracker.run("owner", p.id, "push")).errors, [`Local edited: ${rejection.message}`]);
   assert.deepEqual(await tracker.run("owner", p.id, "push", false, { issueId: local.id }), {
     processed: 1,
     errors: [],
@@ -1208,6 +1244,85 @@ test("database import/push, mappings, typed fields, permissions, repeat sync and
     assert.equal(completed.resolvedAt, null);
     const moved = await issues.update("owner", { projectId: p.id, id: completed.id, stateId: shipped.id });
     assert.equal(moved.resolvedAt, null);
+  });
+
+  await t.test("imports Tracker worklogs, reconciles changes and sweeps issues outside the incremental results", async () => {
+    const first = { ...remote, id: "timelog-one", key: "TEAM-25", summary: "First worklog issue" };
+    const second = { ...remote, id: "timelog-two", key: "TEAM-26", summary: "Second worklog issue" };
+    const original: YTWorklog = {
+      id: 1, duration: "P1DT2M13S", comment: "Tracker work",
+      start: "2026-09-10T12:30:00+0300",
+      createdAt: "2026-09-10T13:30:00+0300",
+      createdBy: { id: "101", display: "Tracker owner" },
+    };
+    remoteIssues.push(first, second);
+    remoteWorklogs.set(first.key, [original]);
+    remoteWorklogs.set(second.key, [{ ...original, createdBy: { id: "707", display: "Unlinked Tracker user" } }]);
+    const runImport = (overwrite = false) => tracker.run("owner", p.id, "import", overwrite);
+    await runImport();
+    const allIssues = await issues.list("owner", p.id);
+    const scope = (key: string) => ({ projectId: p.id, issueId: allIssues.find(issue => issue.trackerKey === key)!.id });
+    const worklogs = createWorklogService(db);
+    const list = async (key: string) => (await worklogs.list("owner", { ...scope(key), includeDeleted: true })).entries;
+    const [initial] = await list(first.key);
+    assert.ok(initial);
+    assert.equal(initial.durationSeconds, 8 * 3600 + 133);
+    assert.equal(initial.workerName, "Owner");
+    assert.equal(initial.startedAt, "2026-09-10T09:30:00.000Z");
+    assert.equal(initial.createdAt, "2026-09-10T10:30:00.000Z");
+    assert.equal((await list(second.key))[0]?.workerName, "Unlinked Tracker user");
+    await runImport();
+    assert.deepEqual(await list(first.key), [initial]);
+
+    // An already linked export must not be copied back or lose its worker.
+    const outbound = await worklogs.save("owner", {
+      ...scope(first.key), workerUserId: "owner", startedAt: initial.startedAt,
+      durationSeconds: 30, description: "Spectron work",
+    });
+    await db.insert(schema.exportWorklog).values({
+      projectId: p.id, provider: "tracker", localId: outbound.id, pendingCreate: true,
+    });
+    const remoteCopy = { ...original, id: 2, duration: "PT30S", comment: "Spectron work",
+      createdBy: { id: "707", display: "Integration account" } };
+    remoteWorklogs.set(first.key, [original, remoteCopy]);
+    assert.ok((await runImport()).errors.some(error => error.includes("unconfirmed Tracker worklog export")));
+    assert.equal((await list(first.key)).length, 2);
+    await tracker.run("owner", p.id, "push", false, { issueId: scope(first.key).issueId, worklogId: outbound.id, reconcileId: "2" });
+    await runImport();
+    const logs = await list(first.key);
+    assert.equal(logs.length, 2);
+    assert.equal(logs.find(row => row.id === outbound.id)?.workerName, "Owner");
+
+    // Find a worklog-only edit even when the issue search returns nothing.
+    class WorklogSweep extends Fake {
+      override async getUpdatedIssueRefs() { return []; }
+    }
+    await tracker.schedule("owner", p.id, 1);
+    await pool.query("update project_integrations set scheduled_import_watermark=now() where project_id=$1", [p.id]);
+    const edited = { ...original, duration: "PT123S", comment: "Edited in Tracker" };
+    remoteWorklogs.set(first.key, [edited, remoteCopy]);
+    await makeDue();
+    await scheduler(new WorklogSweep("unused")).runScheduledImports(() => false);
+    const updated = (await list(first.key)).find(row => row.id === initial.id)!;
+    assert.equal(updated.durationSeconds, 123);
+    assert.equal(updated.description, "Edited in Tracker");
+
+    await worklogs.save("owner", {
+      ...scope(first.key), id: updated.id, expectedUpdatedAt: updated.updatedAt,
+      workerUserId: updated.workerUserId, startedAt: updated.startedAt,
+      durationSeconds: 300, description: "Edited in Spectron",
+    });
+    remoteWorklogs.set(first.key, [{ ...edited, duration: "PT400S" }, remoteCopy]);
+    assert.ok((await runImport()).errors.some(error => error.includes("Worklog 1 changed in Spectron and Tracker")));
+    assert.equal((await list(first.key)).find(row => row.id === initial.id)?.durationSeconds, 300);
+    await runImport(true);
+    assert.equal((await list(first.key)).find(row => row.id === initial.id)?.durationSeconds, 400);
+
+    remoteWorklogs.set(first.key, [remoteCopy]);
+    await runImport();
+    assert.ok((await list(first.key)).find(row => row.id === initial.id)?.deletedAt);
+    assert.equal((await list(second.key))[0]?.deletedAt, null);
+    assert.equal((await list(first.key)).find(row => row.id === outbound.id)?.deletedAt, null);
   });
 });
 

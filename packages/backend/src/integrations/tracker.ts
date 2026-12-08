@@ -1,7 +1,7 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval } from "@spectron/shared";
-import { exportWorklog } from "./export-worklogs";
+import { exportWorklog, trackerWorklogExternalId } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
@@ -10,8 +10,9 @@ import { type CommentBody } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import { ProjectAccessError } from "../projects";
 import { validateFieldValues } from "../fields";
-import { saveHistorySourceDate } from "../history-changes";
-import { exportTrackerTiming, importTrackerTiming, trackerTimingKeys, trackerTimingValue } from "./tracker-timing";
+import { historyChanges, saveHistorySourceDate } from "../history-changes";
+import { worklogFields } from "../worklogs";
+import { exportTrackerTiming, importTrackerTiming, parseTrackerDuration, trackerTimingKeys, trackerTimingValue } from "./tracker-timing";
 import {
   YandexTrackerClient,
   YTApiError,
@@ -19,6 +20,7 @@ import {
   type YTIssue,
   type YTComment,
   type YTIssueUpdate,
+  type YTWorklog,
 } from "./yandex-client";
 const {
   projectIntegration: integration,
@@ -38,6 +40,8 @@ const {
   trackerIncrementalIssue,
   exportSetting,
   exportJob,
+  exportWorklog: worklogLink,
+  issueWorklog,
 } = schema;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Config = typeof integration.$inferSelect;
@@ -201,6 +205,7 @@ const scheduledImportGapMs = 20_000;
 const importRetryDelayMs = 5 * 60_000;
 const importRetryMaxDelayMs = 24 * 60 * 60_000;
 const scheduledPageSize = 10;
+const scheduledWorklogPageSize = 20;
 export const trackerBusyRetryDelayMs = 5_000;
 export class TrackerSyncBusyError extends IssueConflictError {}
 const stoppedResult = (processed: number) =>
@@ -488,9 +493,9 @@ export function createTrackerService(
             });
             if (changes.estimateTime || changes.startAt || changes.finishAt)
               await webhooks?.issueChanged(tx, { type: "system" }, row!, current);
-          } else if (conflict) throw conflict;
-          // Report the content conflict after committing the type repair.
-          return conflict ?? current.id;
+          }
+          // Worklogs can import independently of a conflict on the issue fields.
+          return { issueId: current.id, conflict };
         }
       }
       const stateId =
@@ -628,8 +633,7 @@ export function createTrackerService(
       await webhooks?.issueChanged(tx, { type: "system" }, row, current);
       return row.id;
     });
-    if (result instanceof IssueConflictError) throw result;
-    return result;
+    return typeof result === "string" ? { issueId: result, conflict: null } : result;
   }
   async function importComments(
     actor: string,
@@ -844,6 +848,108 @@ export function createTrackerService(
       .from(integration).where(eq(integration.id, c.id));
     return !now?.enabled || now.stops !== c.stops;
   }
+  async function importWorklogs(
+    actor: string, c: Config, client: YandexTrackerClient, remote: YTIssue, issueId: string, overwrite: boolean,
+  ) {
+    const logs = await client.getWorklogs(remote.key);
+    if (!Array.isArray(logs))
+      throw new IssueInputError("Tracker returned an invalid worklog list.");
+    const byId = new Map<string, YTWorklog>();
+    for (const log of logs) {
+      if (!log || !/^\d+$/.test(String(log.id)) || (log.issue && log.issue.key !== remote.key))
+        throw new IssueInputError("Tracker returned a worklog with an invalid issue or ID.");
+      const id = trackerWorklogExternalId(issueId, log.id);
+      if (byId.has(id)) throw new IssueInputError("Tracker returned a duplicate worklog ID.");
+      byId.set(id, log);
+    }
+
+    const conflicts = await db.transaction(async (tx) => {
+      await issueAccess(tx, actor, c.projectId, true, true);
+      const [parent] = await tx.select({ id: issue.id }).from(issue).where(and(
+        eq(issue.id, issueId), eq(issue.projectId, c.projectId), isNull(issue.deletedAt),
+      ));
+      if (!parent) return [];
+      const links = await tx.select({ link: worklogLink, row: issueWorklog }).from(worklogLink)
+        .innerJoin(issueWorklog, eq(issueWorklog.id, worklogLink.localId))
+        .where(and(eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId), eq(issueWorklog.issueId, issueId)));
+      const linked = new Map(links.map(entry => [entry.link.externalId, entry]));
+      const pendingCreate = links.some(({ link }) => link.pendingCreate);
+      const problems: string[] = [];
+      let blockedByPending = false;
+      for (const [externalId, log] of byId) {
+        const entry = linked.get(externalId);
+        const existing = entry?.row;
+        const importedAt = entry?.link.importedLocalUpdatedAt;
+        // An outbound checkpoint already represents this record, including its local worker.
+        if ((entry && !importedAt) || existing?.deletedAt) continue;
+        if (!entry && pendingCreate) {
+          blockedByPending = true;
+          continue;
+        }
+        const remoteVersion = stable(log);
+        if (entry && importedAt && !overwrite) {
+          if (entry.link.remoteVersion === remoteVersion) continue;
+          if (entry.row.updatedAt.getTime() !== importedAt.getTime()) {
+            problems.push(`Worklog ${log.id} changed in Spectron and Tracker.`);
+            continue;
+          }
+        }
+        const startedAt = trackerDate(log.start);
+        const createdAt = trackerDate(log.createdAt);
+        const durationSeconds = typeof log.duration === "string" ? parseTrackerDuration(log.duration) : undefined;
+        if (!startedAt || !createdAt || !durationSeconds || (log.comment != null && typeof log.comment !== "string"))
+          throw new IssueInputError(`Tracker returned an invalid worklog ${log.id}.`);
+        const { externalAuthorId } = await trackerAuthor(tx, c, log.createdBy);
+        const values = { workerUserId: null, externalWorkerId: externalAuthorId, startedAt, durationSeconds, description: log.comment ?? "" };
+        const changes = historyChanges(
+          existing ? worklogFields(existing) : {},
+          { ...worklogFields(values), ...(!existing && { recordedBy: actor }) },
+        );
+        let row = existing;
+        if (!existing) {
+          [row] = await tx.insert(issueWorklog).values({
+            ...values, projectId: c.projectId, issueId, externalId: String(log.id),
+            recordedBy: actor, createdAt, updatedAt: trackerDate(log.updatedAt) ?? createdAt,
+          }).returning();
+        } else if (Object.keys(changes).length) {
+          const updatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
+          [row] = await tx.update(issueWorklog).set({ ...values, updatedAt }).where(eq(issueWorklog.id, existing.id)).returning();
+        }
+        if (Object.keys(changes).length) {
+          const [event] = await tx.insert(issueHistory).values({
+            issueId, entityType: "worklog", entityId: row!.id, actorUserId: actor,
+            action: existing ? "updated" : "created", changes,
+          }).returning({ id: issueHistory.id });
+          if (!existing) await saveHistorySourceDate(tx, event!.id, createdAt);
+        }
+        const checkpoint = { remoteVersion, importedLocalUpdatedAt: row!.updatedAt };
+        if (entry) {
+          await tx.update(worklogLink).set(checkpoint).where(eq(worklogLink.id, entry.link.id));
+        } else {
+          await tx.insert(worklogLink).values({ provider: "tracker", projectId: c.projectId, localId: row!.id, externalId, ...checkpoint });
+        }
+      }
+
+      for (const { link, row } of links) {
+        if (!link.externalId || !link.importedLocalUpdatedAt || byId.has(link.externalId) || row.deletedAt) continue;
+        if (!overwrite && row.updatedAt.getTime() !== link.importedLocalUpdatedAt.getTime()) {
+          problems.push(`Worklog ${row.externalId} was deleted in Tracker and changed in Spectron.`);
+          continue;
+        }
+        const deletedAt = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
+        await tx.update(issueWorklog).set({ deletedAt, updatedAt: deletedAt }).where(eq(issueWorklog.id, row.id));
+        await tx.update(worklogLink).set({ remoteVersion: "deleted", importedLocalUpdatedAt: deletedAt }).where(eq(worklogLink.id, link.id));
+        await tx.insert(issueHistory).values({
+          issueId, entityType: "worklog", entityId: row.id, actorUserId: actor, action: "deleted",
+          changes: { deletedAt: { before: null, after: deletedAt.toISOString() } },
+        });
+      }
+      if (blockedByPending) problems.push("Resolve the unconfirmed Tracker worklog export before importing new worklogs for this issue.");
+      return problems;
+    });
+    if (conflicts.length) throw new IssueConflictError(conflicts.join(" "));
+  }
+
   async function importQueue(
     actor: string, c: Config, overwriteConflicts: boolean,
     schedule?: { updatedAfter: Date | undefined; shouldStop: () => boolean; runStartedAt: Date; scanStartedAt: Date },
@@ -853,6 +959,7 @@ export function createTrackerService(
     let scanned = false;
     let yielded = false;
     const errors: string[] = [];
+    const checkedWorklogIssues = new Set<string>();
     const retries = eq(trackerImportRetry.integrationId, c.id);
     const clearRetry = (id: string) => db.delete(trackerImportRetry)
       .where(and(retries, eq(trackerImportRetry.externalId, id)));
@@ -889,7 +996,11 @@ export function createTrackerService(
     }
     async function importOne(remote: YTIssue, retry?: typeof trackerImportRetry.$inferSelect) {
       try {
-        const issueId = await importIssue(actor, c, remote, overwriteConflicts);
+        const { issueId, conflict } = await importIssue(actor, c, remote, overwriteConflicts);
+        if (schedule) checkedWorklogIssues.add(issueId);
+        const worklogResult = await importWorklogs(actor, c, client, remote, issueId, overwriteConflicts)
+          .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+        if (conflict) throw conflict;
         await importComments(actor, c, client, remote, issueId, overwriteConflicts);
         if (files) for (const attachment of await client.getAttachments(remote.key)) {
           const externalId = `yandex:${c.id}:${attachment.id}`;
@@ -907,12 +1018,47 @@ export function createTrackerService(
               attachment.size, { attachToIssueId: issueId, imported });
           }
         }
+        if (!worklogResult.ok) throw worklogResult.error;
       } catch (error) {
         await recordFailure(String(remote.id), remote.key, error, retry?.attempts);
         return;
       }
       if (retry) await clearRetry(String(remote.id));
       processed++;
+    }
+    // Worklog-only edits don't always advance the issue's updatedAt in Tracker.
+    // Sweep a bounded slice of linked issues alongside the incremental issue scan.
+    async function sweepWorklogs(run: NonNullable<typeof schedule>) {
+      const links = await db.select({
+        issueId: entity.localId, externalId: entity.externalId, externalKey: entity.externalKey,
+      }).from(entity)
+        .innerJoin(issue, eq(issue.id, entity.localId))
+        .leftJoin(trackerImportRetry, and(retries, eq(trackerImportRetry.externalId, entity.externalId)))
+        .where(and(
+          eq(entity.integrationId, c.id), eq(entity.entityType, "issue"), isNull(issue.deletedAt),
+          isNull(trackerImportRetry.externalId),
+          c.worklogImportCursor ? gt(entity.localId, c.worklogImportCursor) : undefined,
+        )).orderBy(asc(entity.localId)).limit(scheduledWorklogPageSize + 1);
+      let cursor = c.worklogImportCursor;
+      let visited = 0;
+      for (const link of links.slice(0, scheduledWorklogPageSize)) {
+        if (await halted() || await yieldToExport()) break;
+        if (!checkedWorklogIssues.has(link.issueId)) {
+          try {
+            const remote = await client.getIssue(link.externalId);
+            if (remote.queue ? remote.queue.key === c.queue : remote.key.startsWith(`${c.queue}-`))
+              await importWorklogs(actor, c, client, remote, link.issueId, false);
+          } catch (error) {
+            if (!(error instanceof YTApiError && error.status === 404))
+              await recordFailure(link.externalId, link.externalKey ?? link.externalId, error);
+          }
+        }
+        cursor = link.issueId;
+        visited++;
+      }
+      if (visited === links.length) cursor = null;
+      if (cursor !== c.worklogImportCursor) await db.update(integration).set({ worklogImportCursor: cursor })
+        .where(and(eq(integration.id, c.id), eq(integration.stops, c.stops), eq(integration.lastScheduledAt, run.runStartedAt)));
     }
     async function importByReference(
       { externalId, externalKey }: { externalId: string; externalKey: string },
@@ -1026,6 +1172,7 @@ export function createTrackerService(
         if (await halted() || await yieldToExport()) break;
         if (!await importByReference(pending, pending)) break;
       }
+      if (schedule.updatedAfter && !yielded) await sweepWorklogs(schedule);
       const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(trackerImportRetry).where(retries);
       waiting = count?.value ?? 0;
     }
@@ -1630,7 +1777,9 @@ export function createTrackerService(
                 error instanceof IssueInputError ||
                   error instanceof IssueConflictError
                   ? error.message
-                  : `${row.title}: push failed. Retry after checking Tracker access.`,
+                  : error instanceof YTApiError && (error.status === 400 || error.status === 422)
+                    ? `${row.title}: ${error.message}`
+                    : `${row.title}: push failed. Retry after checking Tracker access.`,
               );
             }
           }

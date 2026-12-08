@@ -1,6 +1,6 @@
 import { issueTimestamp, trackerTimingFields, validateIssueTiming } from "@spectron/shared";
 import { IssueInputError } from "../issues";
-import type { YTIssue } from "./yandex-client";
+import { minutesToIsoDuration, type YTIssue } from "./yandex-client";
 
 type TrackerTimingField = keyof typeof trackerTimingFields;
 type IssueTiming = { estimateTime: number | null; startAt: string | null; finishAt: string | null };
@@ -12,17 +12,19 @@ const workday = 8 * hour;
 const workweek = 5 * workday;
 const estimateUnits = { d: workday, h: hour, m: 60 } as const;
 
+export function parseTrackerDuration(value: string) {
+  const iso = /^P(?=\d|T\d)(?:0+Y)?(?:0+M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(value);
+  if (!iso) return undefined;
+  const [, weeks = "0", days = "0", hours = "0", minutes = "0", seconds = "0"] = iso;
+  const total = Number(weeks) * workweek + Number(days) * workday + Number(hours) * hour + Number(minutes) * 60 + Number(seconds);
+  return Number.isInteger(total) && total <= 2147483647 ? total : undefined;
+}
+
 function parseEstimate(value: YTIssue["estimation"]) {
   if (value == null) return null;
   const short = /^(\d+)([dhm])$/i.exec(value);
-  const iso = /^P(?=\d|T\d)(?:(\d+)W)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(value);
-  let seconds = NaN;
-  if (short) {
-    seconds = Number(short[1]) * estimateUnits[short[2]!.toLowerCase() as keyof typeof estimateUnits];
-  } else if (iso) {
-    const [, weeks = "0", days = "0", hours = "0", minutes = "0", secondsPart = "0"] = iso;
-    seconds = Number(weeks) * workweek + Number(days) * workday + Number(hours) * hour + Number(minutes) * 60 + Number(secondsPart);
-  }
+  if (!short) return parseTrackerDuration(value);
+  const seconds = Number(short[1]) * estimateUnits[short[2]!.toLowerCase() as keyof typeof estimateUnits];
   return Number.isInteger(seconds) && seconds <= 2147483647 ? seconds : undefined;
 }
 
@@ -80,7 +82,7 @@ export function importTrackerTiming(
 export function exportTrackerTiming(issue: IssueTiming): Record<TrackerTimingField, string | null> {
   const { estimateTime } = issue;
   return {
-    estimation: estimateTime === null ? null : estimateTime % 60 === 0 ? `${estimateTime / 60}m` : `PT${estimateTime}S`,
+    estimation: estimateTime === null ? null : estimateTime % 60 === 0 ? minutesToIsoDuration(estimateTime / 60) : `PT${estimateTime}S`,
     start: issueTimestamp(issue.startAt)?.slice(0, 10) ?? null,
     deadline: issueTimestamp(issue.finishAt)?.slice(0, 10) ?? null,
   };

@@ -1090,6 +1090,7 @@ export const projectIntegration = pgTable("project_integrations", {
   scheduledFullScanCursor: text("scheduled_full_scan_cursor"),
   scheduledFullScanStartedAt: timestamp("scheduled_full_scan_started_at", { withTimezone: true }),
   scheduledIncrementalStartedAt: timestamp("scheduled_incremental_started_at", { withTimezone: true }),
+  worklogImportCursor: text("worklog_import_cursor"),
   lastScheduledAt: timestamp("last_scheduled_at", { withTimezone: true }),
   lastScheduleResult: text("last_schedule_result"),
   // Off: nothing is imported, pushed or exported; the connection, mapping and links stay.
@@ -1173,6 +1174,7 @@ export const exportWorklog = pgTable("export_worklogs", {
   localId: text("local_id").notNull().references(() => issueWorklog.id),
   externalId: text("external_id"),
   remoteVersion: text("remote_version"),
+  importedLocalUpdatedAt: timestamp("imported_local_updated_at", { withTimezone: true }),
   pendingCreate: boolean("pending_create").default(false).notNull(),
   ...dates(),
 }, t => [uniqueIndex("export_worklogs_local").on(t.projectId, t.provider, t.localId), uniqueIndex("export_worklogs_remote").on(t.projectId, t.provider, t.externalId)]);
