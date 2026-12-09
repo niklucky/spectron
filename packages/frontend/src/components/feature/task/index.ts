@@ -8,6 +8,7 @@ export type { IssuePanelActions } from "./issue-panel";
 export { defaultTaskFilters, defaultGanttFilters, defaultTaskFiltersForView } from "./task-filters";
 export type { TaskFilters } from "./task-filters";
 export { NewIssue } from "./new-issue";
+export { backgroundFilePaste } from "./attachment-input";
 export { IssueForm } from "./issue-form";
 export type { NewIssueFields } from "./issue-form";
 

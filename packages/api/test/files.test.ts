@@ -8,6 +8,7 @@ import { createDatabase, migrateDatabase } from "@spectron/db";
 import { createAuth, createFileService } from "@spectron/backend";
 import {
   applicationIdPattern,
+  projectFileURL,
   type FilePage,
   type IssueAttachmentSummary,
   type IssueSummary,
@@ -312,6 +313,27 @@ test("File uploads, reusable attachments and authorized delivery", async (t) => 
       assert.equal(history.rows.length, 1);
     },
   );
+  await t.test("saving a description attaches its referenced files in the same transaction", async () => {
+    const row = await data<IssueSummary>(
+      await call("issues.create", owner, { projectId: p.id, title: "Inline screenshot" }, true),
+    );
+    const description = `See [Screenshot](${projectFileURL(p.id, uploaded.projectFileId)}).`;
+    const fields = { projectId: p.id, id: row.id, expectedUpdatedAt: row.updatedAt, description };
+    const invalid = await call("issues.update", owner, {
+      ...fields, projectFileIds: [uploaded.projectFileId, randomUUID()],
+    }, true);
+    assert.equal(invalid.ok, false);
+    assert.deepEqual(await attachments(row), []);
+
+    const saved = await data<IssueSummary>(await call("issues.update", owner, {
+      ...fields, projectFileIds: [uploaded.projectFileId],
+    }, true));
+    assert.equal(saved.description, description);
+    const linked = await attachments(saved);
+    assert.equal(linked.length, 1);
+    assert.equal(linked[0]!.projectFileId, uploaded.projectFileId);
+    assert.equal(linked[0]!.inDescription, true);
+  });
   await t.test(
     "downloads, ranges and private cache revalidation require membership",
     async () => {

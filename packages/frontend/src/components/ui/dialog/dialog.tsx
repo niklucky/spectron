@@ -10,12 +10,15 @@ export function Dialog({
   onClose,
   className = "",
   size = "md",
+  bare = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   className?: string | undefined;
   size?: "sm" | "md" | "lg" | undefined;
+  /** Content supplies its own header and close control. */
+  bare?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -23,7 +26,7 @@ export function Dialog({
     const dialog = ref.current;
     dialog?.showModal();
     dialog
-      ?.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])")
+      ?.querySelector<HTMLElement>("input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled])")
       ?.focus();
     return () => dialog?.close();
   }, []);
@@ -47,13 +50,13 @@ export function Dialog({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="flex min-h-14 shrink-0 items-center justify-between gap-3 py-3 pr-3 pl-5 hairline-b">
+      {bare ? <h2 id={titleId} className="sr-only">{title}</h2> : <div className="flex min-h-14 shrink-0 items-center justify-between gap-3 py-3 pr-3 pl-5 hairline-b">
         <h2 id={titleId} className="truncate text-base font-semibold">
           {title}
         </h2>
         <IconButton icon="close" label="Close dialog" onClick={onClose} />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 text-base">{children}</div>
+      </div>}
+      <div className={bare ? "relative flex min-h-0 flex-1 [&>*]:flex-1" : "min-h-0 flex-1 overflow-y-auto px-5 py-4 text-base"}>{children}</div>
     </dialog>
   );
 }

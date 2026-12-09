@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageMarkdown } from "../../../packages/frontend/src/components/ui/message-markdown";
+import { AttachmentMarkdown } from "../../../packages/frontend/src/components/feature/task/attachment-markdown";
+import { fileLink, insertAttachmentLinks } from "../../../packages/frontend/src/components/feature/task/attachment-input";
+import type { ProjectFileSummary } from "@spectron/shared";
+
+// The test runner uses classic JSX for components outside the app package.
+Object.assign(globalThis, { React });
 
 const render = (text: string) => renderToStaticMarkup(<MessageMarkdown text={text} />);
 
@@ -40,4 +46,25 @@ test("renders Markdown around structured mentions", () => {
   assert.match(html, /<strong>Hello<\/strong>/);
   assert.match(html, /<span[^>]* title="Member">@Nik<\/span>/);
   assert.match(html, /<blockquote>/);
+});
+
+test("attachment links preserve odd filenames and resolve only attached files", () => {
+  const file: ProjectFileSummary = {
+    id: "stored", projectId: "project", projectFileId: "attachment", projectName: "Project",
+    filename: "Screenshot [1] & notes.png", contentType: "image/png", sizeBytes: 10,
+    uploadedBy: "user", createdAt: "2026-12-01T00:00:00Z",
+  };
+  const link = fileLink(file);
+  const { text, caret } = insertAttachmentLinks("See this, please.", 4, 8, [link]);
+  assert.equal(text, `See ${link}, please.`);
+  assert.equal(caret, 4 + link.length);
+  const html = renderToStaticMarkup(<AttachmentMarkdown text={`- ${text}\n- [Site](https://example.com)`} files={[file]} />);
+  assert.match(html, /<li>See /);
+  assert.match(html, /href="\/api\/files\/project\/attachment"/);
+  assert.match(html, /Screenshot \[1\] &amp; notes\.png/);
+  assert.match(html, /data-attachment-preview/);
+  assert.match(html, /href="https:\/\/example\.com"/);
+  const removed = renderToStaticMarkup(<AttachmentMarkdown text={text} files={[]} />);
+  assert.match(removed, /File unavailable/);
+  assert.doesNotMatch(removed, /href=|<img/);
 });

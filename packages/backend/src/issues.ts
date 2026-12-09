@@ -30,6 +30,7 @@ import type {
 import { findExternalIdentity } from "./external-identities";
 import { validateFieldValues } from "./fields";
 import { ProjectAccessError } from "./projects";
+import { attachInTx } from "./files";
 
 const {
   project,
@@ -936,6 +937,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         id: string;
         /** Omit to apply only the given fields to whatever is current. */
         expectedUpdatedAt?: string | undefined;
+        projectFileIds?: string[] | undefined;
       } & OptionalFields,
       actorType: WebhookActorType = "user",
     ) {
@@ -959,6 +961,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           projectId: _,
           id: __,
           expectedUpdatedAt: ___,
+          projectFileIds,
           ...values
         } = input;
         const oldTagIds = await issueTagIds(tx, row.id);
@@ -985,6 +988,11 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         const identity = values.assigneeId
           ? await findExternalIdentity(tx, p.id, values.assigneeId)
           : undefined;
+        const attachments = new Set(projectFileIds);
+        if (attachments.size > 20) throw new IssueInputError("Attach up to 20 files per issue.");
+        for (const projectFileId of attachments) {
+          await attachInTx(tx, userId, { projectId: p.id, issueId: row.id, sourceProjectId: p.id, projectFileId });
+        }
         if (!Object.keys(diff).length) return { ...summary(row, p.key), tagIds: oldTagIds };
         const [updated] = await tx
           .update(issue)

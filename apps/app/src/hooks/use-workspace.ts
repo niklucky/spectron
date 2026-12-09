@@ -405,9 +405,9 @@ export function useWorkspace(projects: Project[], userId: string) {
   // Saves run in order per issue; see createIssueSaveQueue.
   const [saveInOrder] = useState(createIssueSaveQueue);
   const saveIssue = useCallback(
-    async (row: IssueSummary, fields: Partial<IssueFields>) => {
+    async (row: IssueSummary, fields: Partial<IssueFields>, projectFileIds?: string[]) => {
       await saveInOrder(row, async (expectedUpdatedAt) => {
-        const updated = await trpc.issues.update.mutate({ ...fields, id: row.id, projectId: row.projectId, expectedUpdatedAt });
+        const updated = await trpc.issues.update.mutate({ ...fields, id: row.id, projectId: row.projectId, expectedUpdatedAt, projectFileIds });
         apply(updated);
         return updated;
       });

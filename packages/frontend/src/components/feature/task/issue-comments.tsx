@@ -1,8 +1,6 @@
 import { formatDateTime } from "../../../lib/date-format";
-import {
-  MessageMarkdown,
-  type MarkdownMention,
-} from "../../ui/message-markdown";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { clipboardFiles, fileLink, uploadedLinkInsertion } from "./attachment-input";
 import { Icon } from "../../ui/icon";
 import { ChatComposer } from "./chat-composer";
 import { useDictation } from "./use-dictation";
@@ -14,7 +12,6 @@ import {
   commentBodyFromText,
   moveMentionRanges,
   filePreviewKind,
-  projectFileURL,
   type CommentCursor,
   type CommentDraft,
   type CommentPage,
@@ -27,7 +24,6 @@ import { Button, IconButton } from "../../ui/button";
 import { Avatar } from "../../ui/avatar";
 import { Pill } from "../../ui/pill";
 import { cn } from "../../ui/cn";
-import { useAttachmentGallery } from "./attachment-gallery";
 import { FilePicker, FileTile, type IssueFileActions } from "./issue-files";
 
 export type CommentActions = {
@@ -178,40 +174,6 @@ export function CommentItem({
   );
 }
 
-export function AttachmentMarkdown({
-  text,
-  files,
-  mentions,
-}: {
-  text: string;
-  files: ProjectFileSummary[];
-  mentions?: MarkdownMention[];
-}) {
-  const openGallery = useAttachmentGallery();
-  return (
-    <MessageMarkdown
-      text={text}
-      mentions={mentions ?? []}
-      renderImage={(image) => {
-        const file = files.find((file) => file.inlineExternalId === image.id && filePreviewKind(file.contentType) === "image");
-        if (!file)
-          return (
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-surface-3 px-2 py-1 text-sm text-ink-3" title={`${image.filename || "Image"} is not available in this workspace`}>
-              <Icon name="image" size={13} />
-              {image.filename || "Image"} unavailable
-            </span>
-          );
-        const url = projectFileURL(file.projectId, file.projectFileId);
-        return (
-          <a href={url} title={file.filename} target="_blank" rel="noreferrer"
-            onClick={(event) => { if (openGallery && !event.metaKey && !event.ctrlKey) { event.preventDefault(); openGallery(file); } }}>
-            <img src={url} alt={image.filename || file.filename} loading="lazy" style={{ maxWidth: "100%", height: "auto", width: image.width || undefined, verticalAlign: "middle" }} />
-          </a>
-        );
-      }}
-    />
-  );
-}
 export function nonInlineFiles(text: string, files: ProjectFileSummary[]) {
   const ids = new Set(trackerImages(text).map((image) => image.id));
   return files.filter((file) => !file.inlineExternalId || !ids.has(file.inlineExternalId) || filePreviewKind(file.contentType) !== "image");
@@ -246,7 +208,7 @@ export function CommentEditor({
     [picker, setPicker] = useState(false),
     [caret, setCaret] = useState(0),
     [dismissed, setDismissed] = useState(false);
-  useUnsavedChanges(draft.text !== initialDraft.text);
+  useUnsavedChanges(draft.text !== initialDraft.text || files !== baseline.current.attachments);
   const [language] = useState(() => (navigator.language.startsWith("ru") ? "ru-RU" : "en-US"));
   const voice = useDictation((text) =>
     setDraft((previous) => {
@@ -267,6 +229,11 @@ export function CommentEditor({
   const people = match
     ? context.members.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(match[1]!.toLowerCase())).slice(0, 8)
     : [];
+  function setText(text: string, caret: number) {
+    setDraft((previous) => ({ text, mentions: moveMentionRanges(previous.text, text, previous.mentions) }));
+    setCaret(Math.min(caret, text.length));
+    setDismissed(false);
+  }
   function selectMention(person: ProjectMemberSummary) {
     if (!match) return;
     const start = caret - match[1]!.length - 1,
@@ -282,10 +249,11 @@ export function CommentEditor({
       area.current?.setSelectionRange(end, end);
     });
   }
-  async function uploadFiles(selected: File[]) {
+  async function uploadFiles(selected: File[], onUploaded?: (files: ProjectFileSummary[]) => void) {
     if (!selected.length || busy) return;
     setBusy(true);
     setError("");
+    const uploaded: ProjectFileSummary[] = [];
     try {
       if (files.length + selected.length > 20) throw new Error("Attach up to 20 files per message.");
       const limits = await context.files.limits();
@@ -294,7 +262,10 @@ export function CommentEditor({
         if (!f.size || f.size > limits.maxBytes) throw new Error(`${f.name}: choose a non-empty file up to ${Math.round(limits.maxBytes / 1024 / 1024)} MB.`);
         setStatus(`Uploading ${f.name}…`);
         const result = await context.files.upload(context.scope.projectId, f);
-        if (active.current) setFiles((previous) => [...previous, result]);
+        if (active.current) {
+          uploaded.push(result);
+          setFiles((previous) => [...previous, result]);
+        }
       }
     } catch (cause) {
       if (active.current) setError(cause instanceof Error ? cause.message : "Upload failed.");
@@ -302,8 +273,14 @@ export function CommentEditor({
       if (active.current) {
         setBusy(false);
         setStatus("");
+        try { onUploaded?.(uploaded); }
+        catch (cause) { setError((cause as Error).message); }
       }
     }
+  }
+  function uploadInline(selected: File[], editor: HTMLTextAreaElement) {
+    if (voice.listening) return;
+    void uploadFiles(selected, uploadedLinkInsertion(editor, setText));
   }
   return (
     <form
@@ -351,11 +328,20 @@ export function CommentEditor({
         disabled={busy || voice.listening}
         value={draft.text}
         className="block w-full resize-y bg-transparent px-1 text-base text-ink outline-none placeholder:text-ink-3"
-        onChange={(event) => {
-          const text = event.target.value;
-          setDraft((previous) => ({ text, mentions: moveMentionRanges(previous.text, text, previous.mentions) }));
-          setCaret(event.target.selectionStart);
-          setDismissed(false);
+        onChange={(event) => setText(event.currentTarget.value, event.currentTarget.selectionStart)}
+        onPaste={(event) => {
+          const files = clipboardFiles(event.clipboardData);
+          if (!files.length) return;
+          event.preventDefault();
+          uploadInline(files, event.currentTarget);
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          uploadInline(Array.from(event.dataTransfer.files), event.currentTarget);
         }}
         onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
         onKeyDown={(event) => {
@@ -375,7 +361,10 @@ export function CommentEditor({
       />
       {!!files.length && (
         <div className="flex flex-wrap gap-2.5 px-1">
-          {files.map((f) => <FileTile key={f.id} file={f} size="sm" busy={busy} onRemove={() => setFiles((previous) => previous.filter((item) => item.id !== f.id))} />)}
+          {files.map((f) => <FileTile key={f.id} file={f} size="sm" busy={busy} onRemove={() => {
+            setText(draft.text.replaceAll(fileLink(f), ""), caret);
+            setFiles((previous) => previous.filter((item) => item.id !== f.id));
+          }} />)}
         </div>
       )}
       {voice.listening && <p role="status" className="px-1 text-sm text-ink-2">{voice.interim || "Listening…"}</p>}

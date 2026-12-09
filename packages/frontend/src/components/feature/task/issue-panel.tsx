@@ -1,11 +1,13 @@
 import { formatDateTime } from "../../../lib/date-format";
 import { IssueHeaderTags } from "./issue-header-tags";
 import { AttachmentGallery } from "./attachment-gallery";
-import { ISSUE_TITLE_MAX_LENGTH } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, equalJson, type IssueAttachmentSummary } from "@spectron/shared";
 import { Menu } from "../../ui/menu";
 import { OptionMark } from "../../ui/option";
-import { MessageMarkdown } from "../../ui/message-markdown";
-import { useFlowRevision } from "./flow-updates";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { useDraftFiles } from "./draft-files";
+import { fileDropOutline, useFileDrop } from "./use-file-drop";
+import { useFlowRevision, watchFlowQuery } from "./flow-updates";
 import { IssueChat } from "./issue-chat";
 import type { IssueActivityPage } from "@spectron/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -71,7 +73,7 @@ export type IssuePanelActions = {
     id: string,
     offset: number,
   ) => Promise<IssueHistoryEntry[]>;
-  save: (issue: IssueSummary, fields: Partial<IssueFields>) => Promise<void>;
+  save: (issue: IssueSummary, fields: Partial<IssueFields>, projectFileIds?: string[]) => Promise<void>;
   setDeleted: (issue: IssueSummary, deleted: boolean) => Promise<void>;
 };
 /** The details panel's width, remembered per browser. */
@@ -169,11 +171,20 @@ export function IssuePanel({
   const [reimportVersion, setReimportVersion] = useState<string | null>(null);
   const [reimportError, setReimportError] = useState("");
   const [editing, setEditing] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const commentDrop = useRef<((files: File[]) => void) | null>(null);
+  const { dragging, dropHandlers } = useFileDrop(
+    () => !editing && !!commentDrop.current,
+    (files) => commentDrop.current?.(files),
+  );
+  const draftFiles = useDraftFiles(actions.files);
+  const [editStatus, setEditStatus] = useState("");
   // The issue as it was when the form opened: a save names that version, so a change made meanwhile is not overwritten.
   const editBaseline = useRef(issue);
   const startEdit = () => {
     // Asked again while the form is open (it can float over the conversation): the form keeps the version it started from.
     if (editing) return;
+    draftFiles.reset();
     editBaseline.current = issue;
     setEditing(true);
   };
@@ -188,6 +199,17 @@ export function IssuePanel({
   const [localRevision, setReload] = useState(0);
   const issueRevision = useFlowRevision(live, issue.id, "issue");
   const reload = localRevision + issueRevision;
+  const [attachments, setAttachments] = useState<IssueAttachmentSummary[]>([]);
+  const [attachmentError, setAttachmentError] = useState("");
+  useEffect(() => watchFlowQuery(live, issue.id, "issue",
+    () => actions.files.list(issue.projectId, issue.id),
+    files => {
+      setAttachments(previous => equalJson(previous, files) ? previous : files);
+      setAttachmentError("");
+    },
+    cause => setAttachmentError(cause instanceof Error ? cause.message : "Could not load attachments."),
+  ), [actions.files, issue.projectId, issue.id, localRevision, live]);
+  const descriptionFiles = attachments.filter((file) => file.inDescription);
   const state = settings.states.find((s) => s.id === issue.stateId);
   const priority = settings.priorities.find((s) => s.id === issue.priorityId);
   const parent = issues.find((i) => i.id === issue.parentId);
@@ -439,6 +461,9 @@ export function IssuePanel({
       settings={settings}
       issues={issues}
       members={members}
+      draftFiles={draftFiles}
+      descriptionFiles={descriptionFiles}
+      status={editStatus}
       heading={
         <>
           <span className="mono shrink-0 text-xs text-ink-3">{issue.key}</span>
@@ -449,8 +474,16 @@ export function IssuePanel({
       submitLabel="Save"
       busyLabel="Saving…"
       onSubmit={async (fields) => {
-        await actions.save(editBaseline.current, fields);
-        setEditing(false);
+        try {
+          const prepared = await draftFiles.prepare(issue.projectId, fields.description ?? "", setEditStatus);
+          setEditStatus("Saving issue…");
+          const changed = fields.description === undefined ? fields : { ...fields, description: prepared.description };
+          await actions.save(editBaseline.current, changed, prepared.projectFileIds);
+          if (prepared.projectFileIds.length) setReload((n) => n + 1);
+          setEditing(false);
+        } finally {
+          setEditStatus("");
+        }
       }}
       onCancel={() => setEditing(false)}
       // Over a board the window's Close closes the issue; in the conversation it closes the form.
@@ -478,7 +511,9 @@ export function IssuePanel({
   const copiedNotice = phone && keyCopied;
   return (
     <AttachmentGallery projectId={issue.projectId} issueId={issue.id} actions={actions.files}>
-    <main className="chat-column @container/issue relative flex min-w-0 bg-surface" aria-label={`${issue.key} issue`}>
+    <main ref={panel} data-open-issue
+      className={cn("chat-column @container/issue relative flex min-w-0 bg-surface", dragging && fileDropOutline)}
+      aria-label={`${issue.key} issue`} {...dropHandlers}>
       {frame(<>
       {/* Under the phone's details page the conversation is out of reach, for a keyboard too. */}
       <div inert={phone && phoneDetails} className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
@@ -558,6 +593,15 @@ export function IssuePanel({
           issues={issues}
           members={members}
           actions={actions}
+          attachments={attachments}
+          attachmentError={attachmentError}
+          panelDropRef={chatTool === "worklog" ? undefined : commentDrop}
+          revealComposer={editing ? undefined : () => {
+            if (!panel.current?.getClientRects().length) return false;
+            setChatTool(null);
+            if (phone) setPhoneDetails(false);
+            return true;
+          }}
           active
           showHistory={detail === "dev"}
           tool={chatTool}
@@ -715,7 +759,7 @@ export function IssuePanel({
                   {issue.description.length > 240 && <button type="button" className="text-xs font-medium normal-case tracking-normal text-ink-3 hover:text-ink" onClick={() => setDescriptionOpen((v) => !v)}>{descriptionOpen ? "Collapse" : "Expand"}</button>}
                 </div>
                 <div className={cn("prose-chat text-base text-ink-2", !descriptionOpen && "max-h-28 overflow-hidden [mask-image:linear-gradient(#000_60%,transparent)]")}>
-                  <MessageMarkdown text={issue.description || "No description yet."} />
+                  <AttachmentMarkdown text={issue.description || "No description yet."} files={descriptionFiles} />
                 </div>
               </section>
               {!!children.length && (

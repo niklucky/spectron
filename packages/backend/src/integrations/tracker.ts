@@ -1,6 +1,7 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval } from "@spectron/shared";
+import { projectFileLinkLabels } from "./attachment-references";
 import { exportWorklog, trackerWorklogExternalId } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -677,7 +678,7 @@ export function createTrackerService(
               ),
             );
           if (pending) {
-            if (plain(pending.body) !== stripMarker(comment.text))
+            if (projectFileLinkLabels(plain(pending.body)) !== stripMarker(comment.text))
               throw new IssueConflictError(
                 `${remote.key}: an unsynced comment has local changes. Push it before importing.`,
               );
@@ -1556,7 +1557,7 @@ export function createTrackerService(
                   );
                 const payload: YTIssueUpdate = {
                   summary: row.title,
-                  description: row.description,
+                  description: projectFileLinkLabels(row.description),
                   ...await timingForPush(row, c, overwriteConflicts, remote, link),
                 };
                 if (row.priorityId) {
@@ -1742,7 +1743,7 @@ export function createTrackerService(
                   throw new IssueConflictError(
                     `${remote.key}: comment changed in Tracker. Import before pushing.`,
                   );
-                const text = plain(comment.body);
+                const text = projectFileLinkLabels(plain(comment.body));
                 rc = rc
                   ? await client.updateComment(remote.key, String(rc.id), text)
                   : await client.createComment(remote.key, text);

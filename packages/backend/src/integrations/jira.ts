@@ -1,5 +1,6 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { projectFileLinkLabels } from "./attachment-references";
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
 import { removedLinkHash } from "./export-events";
@@ -1741,7 +1742,7 @@ export function createJiraService(
         const fields: Record<string, unknown> = {};
         if (changed("title")) fields.summary = row.title;
         if (changed("description"))
-          fields.description = textToAdf(row.description);
+          fields.description = textToAdf(projectFileLinkLabels(row.description));
         if (c.mappings.fields.labels === "issue:tags" && changed("tagIds")) {
           const tags = await db.select().from(s.tag).where(eq(s.tag.projectId, projectId));
           const labels = tagIds.map(id => tags.find(tag => tag.id === id)?.name);
@@ -2007,7 +2008,7 @@ export function createJiraService(
         try {
           remote = await api.saveComment(
             issueRec.externalId,
-            textToAdf(commentText(row.body)),
+            textToAdf(projectFileLinkLabels(commentText(row.body))),
             rec?.externalId ?? undefined,
           );
         } catch (error) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import {
   agentCommands,
@@ -19,7 +19,9 @@ import {
 } from "@spectron/shared";
 import { preferredLocalRepositoryId, readLocalWorkspace } from "../../../lib/local-workspace";
 import { isT3Preview } from "../../../lib/local-app-launch";
-import { MessageMarkdown } from "../../ui/message-markdown";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { backgroundFilePaste, clipboardFiles, fileLink, uploadedLinkInsertion } from "./attachment-input";
+import { fileDropOutline, useFileDrop } from "./use-file-drop";
 import { IconButton } from "../../ui/button";
 import { Icon, type IconName } from "../../ui/icon";
 import { Menu } from "../../ui/menu";
@@ -51,6 +53,8 @@ const optionClass =
  * Conversation composer: text, mentions, agent commands, repositories,
  * attachments and dictation. Mirrors the comment editor's submit rules.
  */
+export type CommentFileDrop = Ref<(files: File[]) => void>;
+
 export function ChatComposer({
   context,
   agentActions,
@@ -58,6 +62,8 @@ export function ChatComposer({
   currentUserId = "",
   parentId = null,
   onSent,
+  revealComposer,
+  panelDropRef,
 }: {
   context: CommentContext;
   agentActions?: AgentRunActions | undefined;
@@ -65,6 +71,8 @@ export function ChatComposer({
   currentUserId?: string;
   parentId?: string | null;
   onSent?: () => void;
+  revealComposer?: (() => boolean) | undefined;
+  panelDropRef?: CommentFileDrop | undefined;
 }) {
   const [agents, setAgents] = useState<AgentIdentity[]>([]),
     [repositories, setRepositories] = useState<GitRepository[]>([]);
@@ -130,8 +138,7 @@ export function ChatComposer({
     [picker, setPicker] = useState(false),
     [caret, setCaret] = useState(0),
     [dismissed, setDismissed] = useState(false),
-    [preview, setPreview] = useState(false),
-    [dragging, setDragging] = useState(false);
+    [preview, setPreview] = useState(false);
   useUnsavedChanges(draft.text.trim() !== "" || files.length > 0);
   const [language, setLanguage] = useState(() => (navigator.language.startsWith("ru") ? "ru-RU" : "en-US"));
   const voice = useDictation((text) =>
@@ -229,10 +236,11 @@ export function ChatComposer({
       el?.setSelectionRange(next, next);
     });
   }
-  async function uploadFiles(selected: File[]) {
+  async function uploadFiles(selected: File[], onUploaded?: (files: ProjectFileSummary[]) => void) {
     if (!selected.length || busy) return;
     setBusy(true);
     setError("");
+    const uploaded: ProjectFileSummary[] = [];
     try {
       if (files.length + selected.length > 20) throw new Error("Attach up to 20 files per message.");
       const limits = await context.files.limits();
@@ -242,7 +250,10 @@ export function ChatComposer({
           throw new Error(`${f.name}: choose a non-empty file up to ${Math.round(limits.maxBytes / 1024 / 1024)} MB.`);
         setStatus(`Uploading ${f.name}…`);
         const result = await context.files.upload(context.scope.projectId, f);
-        if (active.current) setFiles((previous) => [...previous, result]);
+        if (active.current) {
+          uploaded.push(result);
+          setFiles((previous) => [...previous, result]);
+        }
       }
     } catch (cause) {
       if (active.current) setError(cause instanceof Error ? cause.message : "Upload failed.");
@@ -250,9 +261,41 @@ export function ChatComposer({
       if (active.current) {
         setBusy(false);
         setStatus("");
+        try { onUploaded?.(uploaded); }
+        catch (cause) { setError((cause as Error).message); }
       }
     }
   }
+  const canAttachFromPanel = !busy && !voice.listening && !agentId && command === "discuss" && !!revealComposer;
+  function attachFromPanel(files: File[]) {
+    if (!canAttachFromPanel || !revealComposer?.()) return false;
+    setPreview(false);
+    void uploadFiles(files, () => requestAnimationFrame(() => area.current?.focus()));
+    return true;
+  }
+  useImperativeHandle(canAttachFromPanel ? panelDropRef : undefined, () => attachFromPanel);
+  const pasteIntoComment = useEffectEvent((event: ClipboardEvent) => {
+    if (!canAttachFromPanel) return;
+    const files = backgroundFilePaste(event);
+    if (files.length && attachFromPanel(files)) event.preventDefault();
+  });
+  const receiveBackgroundPaste = !!revealComposer;
+  useEffect(() => {
+    if (!receiveBackgroundPaste) return;
+    const paste = (event: ClipboardEvent) => pasteIntoComment(event);
+    window.addEventListener("paste", paste);
+    return () => window.removeEventListener("paste", paste);
+  }, [receiveBackgroundPaste]);
+  function uploadInline(selected: File[], editor: HTMLTextAreaElement) {
+    if (voice.listening) return;
+    void uploadFiles(selected, uploadedLinkInsertion(editor, (text, caret) => {
+      setText(text);
+      setCaret(caret);
+      setDismissed(false);
+    }));
+  }
+  const ownDropArea = !panelDropRef || !canAttachFromPanel;
+  const { dragging, dropHandlers } = useFileDrop(() => !busy, uploadFiles);
   const canSend = !!draft.text.trim() || !!files.length;
   const hint = agent
     ? agent.localApp
@@ -273,23 +316,8 @@ export function ChatComposer({
   return (
     <div className="relative">
       <ComposerShell
-        className={cn(dragging && "outline-2 outline-dashed outline-accent outline-offset-4")}
-        onDragOver={(event) => {
-          if (event.dataTransfer.types.includes("Files")) {
-            event.preventDefault();
-            if (!busy) setDragging(true);
-          }
-        }}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-        }}
-        onDrop={(event) => {
-          if (event.dataTransfer.types.includes("Files")) {
-            event.preventDefault();
-            setDragging(false);
-            void uploadFiles(Array.from(event.dataTransfer.files));
-          }
-        }}
+        className={cn(ownDropArea && dragging && fileDropOutline)}
+        {...(ownDropArea ? dropHandlers : {})}
         onSubmit={async (event) => {
           event.preventDefault();
           if (busy || voice.listening || !canSend) return;
@@ -416,7 +444,10 @@ export function ChatComposer({
                   contentType={f.contentType}
                   src={projectFileURL(f.projectId, f.projectFileId)}
                   busy={busy}
-                  onRemove={() => setFiles((previous) => previous.filter((item) => item.id !== f.id))}
+                  onRemove={() => {
+                    setText(draft.text.replaceAll(fileLink(f), ""));
+                    setFiles((previous) => previous.filter((item) => item.id !== f.id));
+                  }}
                 />
               ))}
             </>
@@ -473,7 +504,7 @@ export function ChatComposer({
       >
         {preview ? (
           <div className="composer-writing-area prose-chat max-h-60 overflow-y-auto px-3.5 pt-2.5 pb-1 text-base" aria-label="Message preview">
-            <MessageMarkdown text={draft.text || "Your message preview appears here."} />
+            <AttachmentMarkdown text={draft.text || "Your message preview appears here."} files={files} />
           </div>
         ) : (
           <textarea
@@ -490,6 +521,17 @@ export function ChatComposer({
               setText(event.target.value);
               setCaret(event.target.selectionStart);
               setDismissed(false);
+            }}
+            onPaste={(event) => {
+              const files = clipboardFiles(event.clipboardData);
+              if (!files.length) return;
+              event.preventDefault();
+              uploadInline(files, event.currentTarget);
+            }}
+            onDrop={(event) => {
+              if (!event.dataTransfer.types.includes("Files")) return;
+              event.preventDefault();
+              uploadInline(Array.from(event.dataTransfer.files), event.currentTarget);
             }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
             onKeyDown={(event) => {

@@ -5,7 +5,9 @@ import { PeekControls } from "../../ui/peek";
 import { AttachmentPreview } from "./issue-files";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectMark } from "../project";
-import { MessageMarkdown } from "../../ui/message-markdown";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { clipboardFiles, restoreAttachmentCaret } from "./attachment-input";
+import { fileDropOutline, useFileDrop } from "./use-file-drop";
 import { useDictation } from "./use-dictation";
 import type { DraftFiles } from "./draft-files";
 import type { Project } from "./types";
@@ -69,12 +71,23 @@ export function NewIssueChat({
   const fileInput = useRef<HTMLInputElement>(null);
   const files = attached.files;
   const previews = attached.previews;
-  const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState("");
   const addFiles = (incoming: File[]) => {
     if (busy) return;
     setError("");
     attached.add(incoming);
+  };
+  const { dragging, dropHandlers } = useFileDrop(() => !busy, addFiles);
+  const addInlineFiles = (files: File[], editor: HTMLTextAreaElement) => {
+    if (!files.length || busy || voice.listening) return;
+    try {
+      const { text, caret } = attached.addInline(files, editor);
+      onDraftChange(text);
+      setError("");
+      restoreAttachmentCaret(editor, caret);
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
   };
   const send = async () => {
     if (busy || voice.listening || (!draft.trim() && !files.length)) return;
@@ -125,7 +138,8 @@ export function NewIssueChat({
     return () => observer.disconnect();
   }, [draft, preview, files.length, voice.listening, voice.interim, voice.error, progress, error]);
   return (
-    <section className="chat-column flex min-w-0 flex-col bg-surface" aria-label="New issue chat">
+    <section className={`chat-column flex min-w-0 flex-col bg-surface ${dragging ? fileDropOutline : ""}`}
+      aria-label="New issue chat" {...dropHandlers}>
       <div data-peek-drag className="flex min-h-14 shrink-0 items-center gap-2 py-2.5 pr-3.5 pl-5 max-[700px]:pr-2 max-[700px]:pl-3">
         {onClose ? (
           <PeekControls onClose={onClose} />
@@ -145,23 +159,12 @@ export function NewIssueChat({
       </div>
       <div ref={box} className="w-full max-w-[680px]">
         <ComposerShell
-          className={dragging ? "outline-2 outline-dashed outline-accent outline-offset-4" : undefined}
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("Files")) {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = busy ? "none" : "copy";
-              if (!busy) setDragging(true);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-          }}
-          onDrop={(e) => {
-            if (e.dataTransfer.types.includes("Files")) {
-              e.preventDefault();
-              setDragging(false);
-              addFiles(Array.from(e.dataTransfer.files));
-            }
+          onPaste={(event) => {
+            if (event.defaultPrevented || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+            const files = clipboardFiles(event.clipboardData);
+            if (!files.length) return;
+            event.preventDefault();
+            addFiles(files);
           }}
           onSubmit={(e) => {
             e.preventDefault();
@@ -178,7 +181,7 @@ export function NewIssueChat({
                     contentType={file.type || "application/octet-stream"}
                     src={previews.get(file)}
                     busy={busy}
-                    onRemove={() => attached.remove(file)}
+                    onRemove={() => onDraftChange(attached.remove(file, draft))}
                   />
                 ))}
               </>
@@ -214,7 +217,7 @@ export function NewIssueChat({
         >
           {preview ? (
             <div className="composer-writing-area prose-chat max-h-60 overflow-y-auto px-3.5 pt-2.5 pb-1 text-base" aria-label="Message preview">
-              <MessageMarkdown text={draft || "Your message preview appears here."} />
+              <AttachmentMarkdown text={draft || "Your message preview appears here."} files={[]} draft={attached} />
             </div>
           ) : (
             <textarea
@@ -227,6 +230,17 @@ export function NewIssueChat({
               maxLength={ISSUE_DESCRIPTION_MAX_LENGTH}
               disabled={busy || voice.listening}
               onChange={(e) => onDraftChange(e.target.value)}
+              onPaste={(event) => {
+                const files = clipboardFiles(event.clipboardData);
+                if (!files.length) return;
+                event.preventDefault();
+                addInlineFiles(files, event.currentTarget);
+              }}
+              onDrop={(event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                addInlineFiles(Array.from(event.dataTransfer.files), event.currentTarget);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();

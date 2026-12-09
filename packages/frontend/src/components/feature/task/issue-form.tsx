@@ -10,6 +10,7 @@ import {
   type JsonValue,
   type ProjectField,
   type ProjectMemberSummary,
+  type ProjectFileSummary,
 } from "@spectron/shared";
 import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import { useLeaveGuard } from "../../../lib/leave-guard";
@@ -17,7 +18,11 @@ import { Avatar } from "../../ui/avatar";
 import { Button, IconButton } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { Icon } from "../../ui/icon";
-import { MessageMarkdown } from "../../ui/message-markdown";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { clipboardFiles, restoreAttachmentCaret } from "./attachment-input";
+import type { DraftFiles } from "./draft-files";
+import { AttachmentPreview } from "./issue-files";
+import { fileDropOutline, useFileDrop } from "./use-file-drop";
 import { OptionMark } from "../../ui/option";
 import { PeekControls } from "../../ui/peek";
 import { OptionPicker, type PickerOption } from "../../ui/picker";
@@ -191,9 +196,8 @@ export function IssueForm({
   draft,
   heading,
   headerEnd,
-  footerStart,
-  pending,
-  hasAttachments = false,
+  draftFiles,
+  descriptionFiles = [],
   status,
   submitLabel,
   busyLabel,
@@ -218,11 +222,8 @@ export function IssueForm({
   /** Says what the form is for, at the start of its header: "Spectron › New issue". */
   heading: ReactNode;
   headerEnd?: ReactNode;
-  footerStart?: ReactNode;
-  /** Files waiting to be attached, shown under the description. */
-  pending?: ReactNode;
-  /** A new issue with files may go without a title: the first file names it. */
-  hasAttachments?: boolean | undefined;
+  draftFiles?: DraftFiles | undefined;
+  descriptionFiles?: ProjectFileSummary[] | undefined;
   /** Progress of a submit in flight, e.g. "Uploading 1 of 3…". */
   status?: string | undefined;
   submitLabel: string;
@@ -280,9 +281,12 @@ export function IssueForm({
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const description = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const { dragging, dropHandlers } = useFileDrop(() => !busy && !!draftFiles, (files) => draftFiles?.add(files));
 
   // A new issue with only files attached is still something to lose.
-  const dirty = !sameFields(fields, initial) || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0 || (!editing && hasAttachments);
+  const hasAttachments = !!draftFiles?.files.length;
+  const dirty = !sameFields(fields, initial) || estimate !== estimateText(initial.estimateTime) || Object.keys(jsonDrafts).length > 0 || hasAttachments;
   useUnsavedChanges(dirty);
   // A submit in flight holds the form too, without a question: if it fails, the text and the reason must still be here.
   const guard = useLeaveGuard(dirty, () => setConfirming(true), busy);
@@ -335,7 +339,7 @@ export function IssueForm({
         const changed: Partial<IssueFields> = {};
         for (const key of Object.keys(next) as (keyof FormFields)[])
           if (JSON.stringify(next[key] ?? null) !== JSON.stringify(initial[key] ?? null)) Object.assign(changed, { [key]: next[key] });
-        if (Object.keys(changed).length) await onSubmit(changed);
+        if (Object.keys(changed).length || hasAttachments) await onSubmit(changed);
         else {
           setBusy(false);
           onCancel();
@@ -344,6 +348,18 @@ export function IssueForm({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : editing ? "Could not save issue." : "Could not create issue. Try again.");
       setBusy(false);
+    }
+  };
+
+  const addInlineFiles = (files: File[], editor: HTMLTextAreaElement) => {
+    if (!files.length || busy || !draftFiles) return;
+    try {
+      const { text, caret } = draftFiles.addInline(files, editor);
+      set("description", text);
+      setError("");
+      restoreAttachmentCaret(editor, caret);
+    } catch (cause) {
+      setError((cause as Error).message);
     }
   };
 
@@ -416,7 +432,15 @@ export function IssueForm({
   return (
     <form
       aria-label={editing ? `Edit ${issue.key}` : "New issue"}
-      className="@container/form relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
+      className={cn("@container/form relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface", dragging && fileDropOutline)}
+      {...dropHandlers}
+      onPaste={(event) => {
+        if (editing || !draftFiles || event.defaultPrevented) return;
+        const files = clipboardFiles(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        if (!busy) draftFiles.add(files);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -466,7 +490,7 @@ export function IssueForm({
             />
             {preview ? (
               <div aria-label="Description preview" className="prose-chat mt-1 min-h-48 text-base text-ink">
-                <MessageMarkdown text={fields.description || "Nothing to preview yet."} />
+                <AttachmentMarkdown text={fields.description || "Nothing to preview yet."} files={descriptionFiles} draft={draftFiles} />
               </div>
             ) : (
               <textarea
@@ -477,9 +501,34 @@ export function IssueForm({
                 className="mt-1 min-h-48 w-full flex-1 resize-none bg-transparent text-base text-ink outline-none [field-sizing:content] placeholder:text-ink-3"
                 value={fields.description}
                 onChange={(event) => set("description", event.target.value)}
+                onPaste={(event) => {
+                  const files = clipboardFiles(event.clipboardData);
+                  if (!files.length || !draftFiles) return;
+                  event.preventDefault();
+                  addInlineFiles(files, event.currentTarget);
+                }}
+                onDrop={(event) => {
+                  if (!draftFiles || !event.dataTransfer.types.includes("Files")) return;
+                  event.preventDefault();
+                  addInlineFiles(Array.from(event.dataTransfer.files), event.currentTarget);
+                }}
               />
             )}
-            {pending && <div className="mt-3 flex flex-wrap gap-2.5">{pending}</div>}
+            {hasAttachments && draftFiles && (
+              <div className="mt-3 flex flex-wrap gap-2.5">
+                {draftFiles.files.map((file, index) => (
+                  <AttachmentPreview
+                    key={`${file.name}:${file.lastModified}:${index}`}
+                    name={file.name}
+                    size={file.size}
+                    contentType={file.type || "application/octet-stream"}
+                    src={draftFiles.previews.get(file)}
+                    busy={busy}
+                    onRemove={() => set("description", draftFiles.remove(file, fields.description))}
+                  />
+                ))}
+              </div>
+            )}
             {!expanded && (
               <div className="mt-4 flex flex-wrap items-center gap-1.5">
                 {assigneePicker(chip, false)}
@@ -550,7 +599,15 @@ export function IssueForm({
           </>
         ) : (
           <>
-            {footerStart}
+            {draftFiles && (
+              <>
+                <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
+                  if (!busy) draftFiles.add(Array.from(event.currentTarget.files ?? []));
+                  event.currentTarget.value = "";
+                }} />
+                <IconButton icon="paperclip" label="Add attachments" className="text-ink-3" disabled={busy} onClick={() => fileInput.current?.click()} />
+              </>
+            )}
             <button type="button" className={cn("rounded-sm px-1.5 py-0.5 text-xs text-ink-3 hover:text-ink", preview && "bg-surface-3 text-ink")} aria-pressed={preview} onClick={() => setPreview((v) => !v)}>
               {preview ? "Write" : "Preview"}
             </button>
