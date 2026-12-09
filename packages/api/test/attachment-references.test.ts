@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { referencedAttachmentIds } from "../../backend/src/integrations/attachment-references";
+import { projectFileLinkLabels, projectFileReferences, referencedAttachmentIds } from "../../backend/src/integrations/attachment-references";
+
+test("exports file labels while preserving code and external links", () => {
+  const file = "[Screenshot \\[1\\]](/api/files/project/file)";
+  const example = "`[example](/api/files/project/example)`";
+  const external = "[external](https://example.com/api/files/project/file)";
+  const text = `See ${file}, ${example} and ${external}.`;
+  assert.deepEqual([...projectFileReferences(text)], ["/api/files/project/file"]);
+  assert.equal(projectFileLinkLabels(text), `See Screenshot [1], ${example} and ${external}.`);
+});
 
 test("ADF attachment references preserve source order and reject ambiguous names", () => {
   const files = [

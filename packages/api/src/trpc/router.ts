@@ -734,6 +734,7 @@ export const appRouter = t.router({
           projectId: applicationId,
           id: applicationId,
           expectedUpdatedAt: z.iso.datetime(),
+          projectFileIds: z.array(applicationId).max(20).optional(),
         }),
       )
       .mutation(({ ctx, input }) => ctx.issues.update(ctx.userId, input)),

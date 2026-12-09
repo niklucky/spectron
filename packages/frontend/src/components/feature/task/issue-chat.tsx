@@ -1,12 +1,13 @@
 import { useFlowRevision, watchFlowQuery } from "./flow-updates";
 import { GitActivityCards } from "./git-activity";
 import { AgentRunCard } from "./agent-run-card";
-import { ChatComposer } from "./chat-composer";
+import { ChatComposer, type CommentFileDrop } from "./chat-composer";
 import { LocalHandoffCard } from "./local-handoff-card";
 import type { LocalHandoffView } from "@spectron/shared";
 import { equalJson, linkHistoryText, type AgentRunView, type SubscribeToFlow } from "@spectron/shared";
 import { formatDateTime } from "../../../lib/date-format";
-import { AttachmentMarkdown, nonInlineFiles } from "./issue-comments";
+import { AttachmentMarkdown } from "./attachment-markdown";
+import { nonInlineFiles } from "./issue-comments";
 import { descriptionPreview } from "./description-preview";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
@@ -65,6 +66,10 @@ export function IssueChat({
   onSelect,
   valueLabel,
   notice,
+  attachments,
+  attachmentError,
+  revealComposer,
+  panelDropRef,
 }: {
   issue: IssueSummary;
   settings: IssueSettings;
@@ -82,6 +87,10 @@ export function IssueChat({
   valueLabel: (field: string, value: unknown) => string;
   /** The panel's error or status line; it stacks above the pinned description. */
   notice?: ReactNode;
+  attachments: IssueAttachmentSummary[];
+  attachmentError: string;
+  revealComposer?: (() => boolean) | undefined;
+  panelDropRef?: CommentFileDrop | undefined;
 }) {
   const issueRevision = useFlowRevision(live, issue.id, "issue");
   const activityRevision = useFlowRevision(live, issue.id, "activity");
@@ -121,19 +130,6 @@ export function IssueChat({
   }, [active, actions.runs, issue.id, issue.projectId, revision, live]);
   const [expandedHistory, setExpandedHistory] = useState<Set<string>>(new Set());
   const activityAt = issue.readState?.activityAt;
-  const [attachments, setAttachments] = useState<IssueAttachmentSummary[]>([]);
-  const [attachmentError, setAttachmentError] = useState("");
-  useEffect(() => {
-    if (!active) return;
-    return watchFlowQuery(live, issue.id, "issue",
-      () => actions.files.list(issue.projectId, issue.id),
-      files => {
-        setAttachments(previous => equalJson(previous, files) ? previous : files);
-        setAttachmentError("");
-      },
-      cause => setAttachmentError(cause instanceof Error ? cause.message : "Could not load attachments."),
-    );
-  }, [active, actions.files, issue.projectId, issue.id, revision, live]);
   const [loadedActivity, setLoadedActivity] = useState<string>();
   const composer = useRef<HTMLDivElement>(null);
   const stream = useRef<HTMLDivElement>(null),
@@ -559,7 +555,8 @@ export function IssueChat({
       )}
       {!issue.deletedAt && (
         <div className="shrink-0 px-7 pb-4 [background:linear-gradient(transparent,var(--sp-surface)_30%)]" ref={composer} hidden={!!tool}>
-          <ChatComposer context={context} agentActions={actions.runs} handoffActions={actions.handoffs} currentUserId={me} />
+          <ChatComposer context={context} agentActions={actions.runs} handoffActions={actions.handoffs}
+            currentUserId={me} revealComposer={revealComposer} panelDropRef={panelDropRef} />
         </div>
       )}
     </section>

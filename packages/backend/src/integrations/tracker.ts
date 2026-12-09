@@ -1,6 +1,7 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval } from "@spectron/shared";
+import { matchesProjectFileLabels, projectFileLinkLabels } from "./attachment-references";
 import { exportWorklog, trackerWorklogExternalId } from "./export-worklogs";
 import { stable } from "./jira";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -545,9 +546,11 @@ export function createTrackerService(
       const assigneeId = remote.assignee
         ? (c.mappings.users[trackerUserId(remote.assignee)] ?? null)
         : null;
+      const importedDescription = remote.description ?? "";
       const values = {
         title: remote.summary,
-        description: remote.description ?? "",
+        description: current && matchesProjectFileLabels(current.description, importedDescription)
+          ? current.description : importedDescription,
         ...importTrackerTiming(remote, c.mappings.fields, current),
         stateId,
         priorityId:
@@ -677,7 +680,7 @@ export function createTrackerService(
               ),
             );
           if (pending) {
-            if (plain(pending.body) !== stripMarker(comment.text))
+            if (projectFileLinkLabels(plain(pending.body)) !== stripMarker(comment.text))
               throw new IssueConflictError(
                 `${remote.key}: an unsynced comment has local changes. Push it before importing.`,
               );
@@ -740,9 +743,13 @@ export function createTrackerService(
           throw new IssueConflictError(
             `A comment on ${remote.key} has local edits.`,
           );
-        const body: CommentBody = [
-          { type: "text", text: stripMarker(comment.text) },
-        ];
+        const importedText = stripMarker(comment.text);
+        if (current && link && matchesProjectFileLabels(plain(current.body), importedText)) {
+          await tx.update(entity).set({ localUpdatedAt: current.updatedAt, remoteUpdatedAt: comment.updatedAt })
+            .where(identity(c, "comment", current.id));
+          return;
+        }
+        const body: CommentBody = [{ type: "text", text: importedText }];
         const now = new Date(
           Math.max(Date.now(), (current?.updatedAt.getTime() ?? 0) + 1),
         );
@@ -1556,7 +1563,7 @@ export function createTrackerService(
                   );
                 const payload: YTIssueUpdate = {
                   summary: row.title,
-                  description: row.description,
+                  description: projectFileLinkLabels(row.description),
                   ...await timingForPush(row, c, overwriteConflicts, remote, link),
                 };
                 if (row.priorityId) {
@@ -1742,7 +1749,7 @@ export function createTrackerService(
                   throw new IssueConflictError(
                     `${remote.key}: comment changed in Tracker. Import before pushing.`,
                   );
-                const text = plain(comment.body);
+                const text = projectFileLinkLabels(plain(comment.body));
                 rc = rc
                   ? await client.updateComment(remote.key, String(rc.id), text)
                   : await client.createComment(remote.key, text);

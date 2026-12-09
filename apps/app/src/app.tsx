@@ -13,7 +13,7 @@ import type {
   CommentCursor,
   CommentDraft,
 } from "@spectron/shared";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { AccountMenu, AISettingsPage } from "@spectron/frontend/components/feature/account";
 import { aiActions, apiTokenActions } from "./lib/ai-actions";
 import {
@@ -22,6 +22,7 @@ import {
   defaultTaskFilters,
   defaultGanttFilters,
   IssuePanel,
+  backgroundFilePaste,
 } from "@spectron/frontend/components/feature/task";
 import {
   Sidebar,
@@ -33,6 +34,7 @@ import {
 import { Toast } from "@spectron/frontend/components/ui/toast";
 import { Icon } from "@spectron/frontend/components/ui/icon";
 import { Button, IconButton } from "@spectron/frontend/components/ui/button";
+import { Dialog } from "@spectron/frontend/components/ui/dialog";
 import { PageBody } from "@spectron/frontend/components/ui/page-shell";
 import { CommandPalette, CommandTrigger, type CommandGroup } from "@spectron/frontend/components/ui/command";
 import { HotkeysProvider, useHotkey } from "@tanstack/react-hotkeys";
@@ -291,6 +293,24 @@ function Workspace({
   const task = workspace.task;
   const live = useFlowEvents(workspace.refreshSnapshot, projectState.refresh);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [pastedFiles, setPastedFiles] = useState<File[] | null>(null);
+  const closePasteDraft = () => {
+    const close = () => setPastedFiles(null);
+    if (canLeave(close)) close();
+  };
+  const pasteNewIssue = useEffectEvent((event: ClipboardEvent) => {
+    if (integrationBusy || projectState.loading || !projects.length || commandOpen || workspace.creatingIssue || pastedFiles) return;
+    if (!aiSettings && document.querySelector("[data-open-issue]")?.getClientRects().length) return;
+    const files = backgroundFilePaste(event);
+    if (!files.length) return;
+    event.preventDefault();
+    setPastedFiles(files);
+  });
+  useEffect(() => {
+    const paste = (event: ClipboardEvent) => pasteNewIssue(event);
+    window.addEventListener("paste", paste);
+    return () => window.removeEventListener("paste", paste);
+  }, []);
   const sidebarToggle = useMemo(() => ({
     id: "act:sidebar",
     label: workspace.collapsed ? "Expand sidebar" : "Collapse sidebar",
@@ -653,7 +673,7 @@ function Workspace({
   const newIssueState = workspace.settings[workspace.project]?.states.find(
     (state) => state.id === workspace.newIssueStateId,
   );
-  const newIssueChat = (onClose?: () => void) => (
+  const newIssueChat = (onClose?: () => void, initialFiles?: File[]) => (
     <NewIssue
       // Keyed by the link, not the resolved state: a settings refresh must not remount a draft in progress.
       key={`${workspace.isFlow}:${workspace.project}:${workspace.newIssueDraftKey}`}
@@ -665,11 +685,16 @@ function Workspace({
       stateId={workspace.newIssueStateId}
       stateName={newIssueState && !newIssueState.isDefault ? newIssueState.name : undefined}
       fileActions={issueActions.files}
+      initialFiles={initialFiles}
       loadMembers={issueActions.members}
       canCreateTag={issueActions.canCreateTag}
       createTag={issueActions.createTag}
-      onCreate={workspace.createIssue}
-      onCancel={workspace.cancelNewIssue}
+      onCreate={initialFiles ? async (...args) => {
+        await workspace.createIssue(...args);
+        setPastedFiles(null);
+        setAISettings(false);
+      } : workspace.createIssue}
+      onCancel={initialFiles ? () => setPastedFiles(null) : workspace.cancelNewIssue}
       onBack={onClose ?? (() => workspace.setMobileChat(false))}
       onClose={onClose}
     />
@@ -961,6 +986,11 @@ function Workspace({
         }
       />
       <Toast message={workspace.notice || projectState.error} />
+      {pastedFiles && projects.length > 0 && (
+        <Dialog title="New issue" size="lg" bare className="h-[min(760px,calc(100dvh-48px))]" onClose={closePasteDraft}>
+          {newIssueChat(closePasteDraft, pastedFiles)}
+        </Dialog>
+      )}
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} groups={commandGroups} />
       {releases.dialog && (
         <ReleaseNotesDialog

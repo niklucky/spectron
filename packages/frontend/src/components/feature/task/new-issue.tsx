@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { firstMessageFields, type IssueSettings, type IssueSummary, type ProjectMemberSummary } from "@spectron/shared";
 import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import { useLeaveGuard } from "../../../lib/leave-guard";
-import { Button, IconButton } from "../../ui/button";
+import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { OptionPicker } from "../../ui/picker";
 import { Segmented } from "../../ui/segmented";
 import { ProjectMark } from "../project";
-import { useDraftFiles } from "./draft-files";
+import { draftAttachmentLabels, useDraftFiles } from "./draft-files";
 import { IssueForm, draftHasFields, draftSetFields, type IssueFormDraft, type NewIssueFields } from "./issue-form";
-import { AttachmentPreview, type IssueFileActions } from "./issue-files";
+import type { IssueFileActions } from "./issue-files";
 import { NewIssueChat } from "./new-issue-chat";
 import type { Project } from "./types";
 
@@ -29,7 +29,13 @@ function readViews(): Record<Surface, View> {
 /** The message the form's text makes: its first line is the title again. */
 function messageOf(title: string, description: string) {
   if (!description.trim()) return title;
-  return firstMessageFields(description).title === title.trim() ? description : `${title}${title ? "\n\n" : ""}${description}`;
+  return firstDraftFields(description).title === title.trim() ? description : `${title}${title ? "\n\n" : ""}${description}`;
+}
+
+function firstDraftFields(message: string) {
+  const plain = draftAttachmentLabels(message);
+  const fields = firstMessageFields(plain);
+  return plain === message ? fields : { ...fields, description: message.trim() };
 }
 
 /** The form's draft, the project it was written for, and the message it was turned into for the Chat view. */
@@ -51,7 +57,7 @@ function textOf(message: string, held: HeldDraft) {
   const { title = "", description = "" } = held.draft.fields;
   if (title.trim() && held.message !== null && message.trim() === held.message.trim()) return { title: title.trim(), description };
   if (held.lead && message.startsWith(held.lead)) return { title: title.trim(), description: message.slice(held.lead.length) };
-  return firstMessageFields(message);
+  return firstDraftFields(message);
 }
 
 const noSettings: IssueSettings = { states: [], priorities: [] };
@@ -71,6 +77,7 @@ export function NewIssue({
   stateId,
   stateName,
   fileActions,
+  initialFiles,
   loadMembers,
   onCreate,
   onCancel,
@@ -90,6 +97,7 @@ export function NewIssue({
   /** That state's name, when it isn't the project default. */
   stateName?: string | undefined;
   fileActions: Pick<IssueFileActions, "upload" | "limits">;
+  initialFiles?: File[] | undefined;
   loadMembers: (projectId: string) => Promise<ProjectMemberSummary[]>;
   onCreate: (projectId: string, fields: NewIssueFields, projectFileIds: string[]) => Promise<void>;
   /** Leaves the new issue without creating it. */
@@ -104,7 +112,7 @@ export function NewIssue({
   const [view, setViewState] = useState<View>(() => readViews()[surface]);
   const [projectId, setProjectId] = useState(project);
   const destination = projects.find((p) => p.id === (isFlow ? projectId : project)) ?? projects[0]!;
-  const files = useDraftFiles(fileActions);
+  const files = useDraftFiles(fileActions, initialFiles);
   const [message, setMessage] = useState("");
   // The form as last written, the project it was written for, and the message it was turned into for the Chat view.
   const formDraft = useRef<HeldDraft | null>(null);
@@ -188,7 +196,7 @@ export function NewIssue({
       setFormStart({ ...last.draft, fields: { ...last.draft.fields, ...textOf(message, last) } });
     } else {
       // Fields set for another project mean nothing here; only the text comes along.
-      setFormStart({ fields: firstMessageFields(message) });
+      setFormStart({ fields: firstDraftFields(message) });
     }
     setViewState(next);
     try {
@@ -242,9 +250,10 @@ export function NewIssue({
             // put the title into the description a second time.
             const kept = formDraft.current?.projectId === destination.id ? formDraft.current : null;
             const fields = kept ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : {};
-            const ids = await files.upload(destination.id, onProgress);
+            const { title, description } = kept ? textOf(text, kept) : firstDraftFields(text);
+            const prepared = await files.prepare(destination.id, description, onProgress);
             onProgress("Creating issue…");
-            await onCreate(destination.id, { ...fields, ...(kept ? textOf(text, kept) : firstMessageFields(text)) }, ids);
+            await onCreate(destination.id, { ...fields, title, description: prepared.description }, prepared.projectFileIds);
           })
         }
       />
@@ -252,113 +261,66 @@ export function NewIssue({
 
   const fromColumn = !!stateId && destination.id === project;
   const form = (
-    <FileDrop disabled={creating} onFiles={files.add}>
-      {(pickFiles) => (
-        <IssueForm
-          projectId={destination.id}
-          settings={settings[destination.id] ?? noSettings}
-          issues={issues}
-          members={members}
-          seed={fromColumn ? { stateId } : undefined}
-          draft={formStart}
-          heading={
+    <IssueForm
+      projectId={destination.id}
+      settings={settings[destination.id] ?? noSettings}
+      issues={issues}
+      members={members}
+      seed={fromColumn ? { stateId } : undefined}
+      draft={formStart}
+      heading={
+        <>
+          {isFlow && projects.length > 1 ? (
+            <OptionPicker
+              label="Project"
+              value={destination.id}
+              options={projects.map((p) => ({ id: p.id, name: p.name, mark: <ProjectMark project={p} size="xs" /> }))}
+              disabled={creating}
+              onChange={(id) => id && setProjectId(id)}
+              className="-ml-1.5 flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:bg-surface-2 aria-expanded:bg-surface-2"
+            >
+              <ProjectMark project={destination} size="xs" />
+              <span className="truncate">{destination.name}</span>
+              <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
+            </OptionPicker>
+          ) : (
             <>
-              {isFlow && projects.length > 1 ? (
-                <OptionPicker
-                  label="Project"
-                  value={destination.id}
-                  options={projects.map((p) => ({ id: p.id, name: p.name, mark: <ProjectMark project={p} size="xs" /> }))}
-                  disabled={creating}
-                  onChange={(id) => id && setProjectId(id)}
-                  className="-ml-1.5 flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:bg-surface-2 aria-expanded:bg-surface-2"
-                >
-                  <ProjectMark project={destination} size="xs" />
-                  <span className="truncate">{destination.name}</span>
-                  <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
-                </OptionPicker>
-              ) : (
-                <>
-                  <ProjectMark project={destination} size="xs" />
-                  <span className="truncate font-medium text-ink">{destination.name}</span>
-                </>
-              )}
-              <Icon name="chevron-right" size={12} className="shrink-0 text-ink-3" />
-              <span className="shrink-0">New issue</span>
+              <ProjectMark project={destination} size="xs" />
+              <span className="truncate font-medium text-ink">{destination.name}</span>
             </>
+          )}
+          <Icon name="chevron-right" size={12} className="shrink-0 text-ink-3" />
+          <span className="shrink-0">New issue</span>
+        </>
+      }
+      headerEnd={switcher}
+      draftFiles={files}
+      status={status}
+      submitLabel="Create issue"
+      busyLabel="Creating…"
+      onDraft={(draft) => { formDraft.current = { projectId: destination.id, draft, message: null, lead: "" }; }}
+      onSubmit={(fields) =>
+        once(async () => {
+          try {
+            const prepared = await files.prepare(destination.id, fields.description ?? "", setStatus);
+            setStatus("Creating issue…");
+            await onCreate(destination.id, {
+              ...fields, title: fields.title?.trim() || files.files[0]?.name || "", description: prepared.description,
+            }, prepared.projectFileIds);
+          } finally {
+            setStatus("");
           }
-          headerEnd={switcher}
-          footerStart={<IconButton icon="paperclip" label="Add attachments" className="text-ink-3" disabled={creating} onClick={pickFiles} />}
-          pending={
-            files.files.length
-              ? files.files.map((file, index) => (
-                  <AttachmentPreview
-                    key={`${file.name}:${file.lastModified}:${index}`}
-                    name={file.name}
-                    size={file.size}
-                    contentType={file.type || "application/octet-stream"}
-                    src={files.previews.get(file)}
-                    busy={creating}
-                    onRemove={() => files.remove(file)}
-                  />
-                ))
-              : undefined
-          }
-          hasAttachments={files.files.length > 0}
-          status={status}
-          submitLabel="Create issue"
-          busyLabel="Creating…"
-          onDraft={(draft) => { formDraft.current = { projectId: destination.id, draft, message: null, lead: "" }; }}
-          onSubmit={(fields) =>
-            once(async () => {
-              try {
-                const ids = await files.upload(destination.id, setStatus);
-                setStatus("Creating issue…");
-                await onCreate(destination.id, { ...fields, title: fields.title || files.files[0]?.name || "" }, ids);
-              } finally {
-                setStatus("");
-              }
-            })
-          }
-          onCancel={onCancel}
-          onClose={onClose}
-          createTag={createTag && canCreateTag?.(destination.id) ? (name) => createTag(destination.id, name) : undefined}
-        />
-      )}
-    </FileDrop>
+        })
+      }
+      onCancel={onCancel}
+      onClose={onClose}
+      createTag={createTag && canCreateTag?.(destination.id) ? (name) => createTag(destination.id, name) : undefined}
+    />
   );
   // In the conversation column the form keeps a readable measure; in the window it fills it.
   return onClose ? form : (
     <section className="chat-column flex min-w-0 justify-center bg-surface" aria-label="New issue">
       <div className="flex min-h-0 w-full max-w-[1040px] min-w-0">{form}</div>
     </section>
-  );
-}
-
-/** Takes files dropped anywhere on the form, and opens the file dialog for its paperclip. Disabled, it takes none: the files are being sent. */
-function FileDrop({ disabled, onFiles, children }: { disabled: boolean; onFiles: (files: File[]) => void; children: (pick: () => void) => React.ReactNode }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
-  return (
-    <div
-      className={`relative flex min-h-0 min-w-0 flex-1 ${dragging && !disabled ? "outline-2 -outline-offset-4 outline-dashed outline-accent" : ""}`}
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = disabled ? "none" : "copy";
-        if (!disabled) setDragging(true);
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
-        event.preventDefault();
-        setDragging(false);
-        if (!disabled) onFiles(Array.from(event.dataTransfer.files));
-      }}
-    >
-      <input ref={input} type="file" multiple hidden onChange={(event) => { if (!disabled) onFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-      {children(() => input.current?.click())}
-    </div>
   );
 }

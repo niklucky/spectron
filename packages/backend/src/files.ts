@@ -1,5 +1,5 @@
-import { trackerImages } from "@spectron/shared";
-import { referencedAttachmentIds } from "./integrations/attachment-references";
+import { projectFileURL, trackerImages } from "@spectron/shared";
+import { projectFileReferences, referencedAttachmentIds } from "./integrations/attachment-references";
 import { saveHistorySourceDate } from "./history-changes";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, stat } from "node:fs/promises";
@@ -118,7 +118,7 @@ const attachedFile = (
   row: typeof file.$inferSelect,
   association: typeof projectFile.$inferSelect,
 ) => ({ ...fileSummary(row), projectFileId: association.id, projectId: association.projectId });
-async function attachInTx(tx: Tx, userId: string, input: AttachInput, imported?: ImportedFile) {
+export async function attachInTx(tx: Tx, userId: string, input: AttachInput, imported?: ImportedFile) {
   await editableIssue(tx, input.projectId, input.issueId);
   const [source] = await tx
     .select({ file, association: projectFile })
@@ -469,7 +469,9 @@ export function createFileService(db: Database, config?: FileStorageConfig) {
         const candidates = rows.map((r) => ({ id: r.association.id, externalId: r.association.externalId, filename: r.file.filename }));
         const description = new Set<string>();
         const commentIds = new Map<string, string[]>();
+        const descriptionReferences = projectFileReferences(owner.description);
         for (const row of rows) {
+          if (descriptionReferences.has(projectFileURL(row.association.projectId, row.association.id))) description.add(row.association.id);
           if (!row.association.externalId?.startsWith("yandex:")) continue;
           const externalId = row.association.externalId.split(":").at(-1);
           if (trackerImages(owner.description).some(image => image.id === externalId)) description.add(row.association.id);

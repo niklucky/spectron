@@ -32,6 +32,13 @@ export function projectFileURL(
 ) {
   return `/api/files/${encodeURIComponent(projectId)}/${encodeURIComponent(projectFileId)}${download ? "?download=1" : ""}`;
 }
+
+const projectFilePath = /^\/api\/files\/[\w-]+\/[\w-]+$/;
+
+export function isProjectFileURL(href: string) {
+  return projectFilePath.test(href);
+}
+
 export function filePreviewKind(
   contentType: string,
 ): "image" | "audio" | "video" | null {

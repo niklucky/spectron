@@ -1,5 +1,6 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { matchesProjectFileLabels, projectFileLinkLabels } from "./attachment-references";
 import { releaseStoppedJiraRuns } from "./jira-scheduler";
 import { exportWorklog } from "./export-worklogs";
 import { removedLinkHash } from "./export-events";
@@ -113,6 +114,7 @@ const publicConnection = (c: Connection) => ({
   enabled: c.enabled,
 });
 const turnedOff = "Jira is turned off for this project. Turn it on in the project's integration settings.";
+const jiraTextOnExport = (text: string) => adfToText(textToAdf(text));
 const localIssue = (row: typeof s.issue.$inferSelect, tagIds: string[] = []) => ({
   issueTypeId: row.issueTypeId ?? null,
   tagIds: [...tagIds].sort(),
@@ -689,12 +691,14 @@ export function createJiraService(
           .where(and(eq(s.issueState.id, stateId), eq(s.issueState.trigger, "finished")))
         : [];
       const resolvedAt = done ? sourceDate : undefined;
+      const importedDescription = adfToText(remote.fields.description);
       const values = {
         ...timing,
         resolvedAt,
         issueTypeId,
         title: remote.fields.summary ?? remote.key,
-        description: adfToText(remote.fields.description),
+        description: existing && matchesProjectFileLabels(existing.description, importedDescription, jiraTextOnExport)
+          ? existing.description : importedDescription,
         assigneeId: assignee.userId,
         externalAssigneeId: assignee.identityId,
         stateId,
@@ -950,9 +954,9 @@ export function createJiraService(
             )[0]
           : undefined;
         if (existing?.deletedAt) return;
-        const body = [
-          { type: "text" as const, text: adfToText(remoteComment.body) },
-        ];
+        const importedText = adfToText(remoteComment.body);
+        const body = existing && matchesProjectFileLabels(commentText(existing.body), importedText, jiraTextOnExport)
+          ? existing.body : [{ type: "text" as const, text: importedText }];
         if (
           existing &&
           !overwriteLocal &&
@@ -1741,7 +1745,7 @@ export function createJiraService(
         const fields: Record<string, unknown> = {};
         if (changed("title")) fields.summary = row.title;
         if (changed("description"))
-          fields.description = textToAdf(row.description);
+          fields.description = textToAdf(projectFileLinkLabels(row.description));
         if (c.mappings.fields.labels === "issue:tags" && changed("tagIds")) {
           const tags = await db.select().from(s.tag).where(eq(s.tag.projectId, projectId));
           const labels = tagIds.map(id => tags.find(tag => tag.id === id)?.name);
@@ -2007,7 +2011,7 @@ export function createJiraService(
         try {
           remote = await api.saveComment(
             issueRec.externalId,
-            textToAdf(commentText(row.body)),
+            textToAdf(projectFileLinkLabels(commentText(row.body))),
             rec?.externalId ?? undefined,
           );
         } catch (error) {

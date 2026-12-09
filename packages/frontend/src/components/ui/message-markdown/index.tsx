@@ -44,6 +44,7 @@ type MarkdownImage = ReturnType<typeof trackerImages>[number];
 type MarkdownOptions = {
   images: MarkdownImage[];
   renderImage?: ((image: MarkdownImage) => ReactNode) | undefined;
+  renderLink?: ((href: string, label: ReactNode) => ReactNode) | undefined;
   mentions: MarkdownMention[];
 };
 
@@ -52,11 +53,11 @@ const MarkdownContext = createContext<MarkdownOptions>({ images: [], mentions: [
 // Keep the component types stable so a chat update preserves link focus and loaded images.
 const components: Components = {
   a: function MarkdownLink({ href, children }) {
-    const { mentions } = useContext(MarkdownContext);
+    const { mentions, renderLink } = useContext(MarkdownContext);
     const mention = mentions.find(item => item.href === href);
     return mention
       ? <span className="mention rounded-sm bg-accent-soft px-1.5 py-px font-semibold text-accent-ink" title={mention.title}>@{mention.label}</span>
-      : <a href={href} target="_blank" rel="noreferrer">{children}</a>;
+      : (href ? renderLink?.(href, children) : undefined) ?? <a href={href} target="_blank" rel="noreferrer">{children}</a>;
   },
   img: function MarkdownAttachment({ src, alt }) {
     const { images, renderImage } = useContext(MarkdownContext);
@@ -66,14 +67,15 @@ const components: Components = {
   },
 };
 
-export function MessageMarkdown({ text, renderImage, mentions = [] }: {
+export function MessageMarkdown({ text, renderImage, renderLink, mentions = [] }: {
   text: string;
   renderImage?: (image: MarkdownImage) => ReactNode;
+  renderLink?: (href: string, label: ReactNode) => ReactNode;
   mentions?: MarkdownMention[];
 }) {
   const images = trackerImages(text);
   return <div className="prose-chat">
-    <MarkdownContext.Provider value={{ images, renderImage, mentions }}>
+    <MarkdownContext.Provider value={{ images, renderImage, renderLink, mentions }}>
       <Markdown remarkPlugins={[remarkGfm, remarkTrackerImages]} components={components}>{text}</Markdown>
     </MarkdownContext.Provider>
   </div>;
