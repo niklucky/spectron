@@ -266,7 +266,8 @@ export function ChatComposer({
       }
     }
   }
-  const canAttachFromPanel = !busy && !voice.listening && !agentId && command === "discuss" && !!revealComposer;
+  const isComment = !agentId && command === "discuss";
+  const canAttachFromPanel = !busy && !voice.listening && isComment && !!revealComposer;
   function attachFromPanel(files: File[]) {
     if (!canAttachFromPanel || !revealComposer?.()) return false;
     setPreview(false);
@@ -288,6 +289,10 @@ export function ChatComposer({
   }, [receiveBackgroundPaste]);
   function uploadInline(selected: File[], editor: HTMLTextAreaElement) {
     if (voice.listening) return;
+    if (!isComment) {
+      void uploadFiles(selected);
+      return;
+    }
     void uploadFiles(selected, uploadedLinkInsertion(editor, (text, caret) => {
       setText(text);
       setCaret(caret);
@@ -326,10 +331,14 @@ export function ChatComposer({
           setStatus("");
           try {
             if (agentActions && command !== "discuss" && !agentId) throw new Error("Select an agent for this command.");
+            // A comment draft can become an agent request after files were pasted.
+            const agentMessage = agentId
+              ? files.reduce((text, file) => text.replaceAll(fileLink(file), () => file.filename), draft.text)
+              : draft.text;
             if (agent?.localApp) {
               if (!handoffActions) throw new Error("Local app handoffs are unavailable.");
               if (repositoryIds.length > 1) throw new Error("Choose one repository for this local handoff.");
-              const handoff = await handoffActions.create({ ...context.scope, requestId: requestId.current, agentId, command, repositoryId: repositoryIds[0] ?? null, message: draft.text.trim() || "Review the attached files.", fileIds: files.map(f => f.projectFileId) });
+              const handoff = await handoffActions.create({ ...context.scope, requestId: requestId.current, agentId, command, repositoryId: repositoryIds[0] ?? null, message: agentMessage.trim() || "Review the attached files.", fileIds: files.map(f => f.projectFileId) });
               // Persist first. The chat card keeps an explicit launch link when
               // the browser declines an asynchronous protocol navigation.
               if (isT3Preview(navigator.userAgent)) {
@@ -363,7 +372,7 @@ export function ChatComposer({
                     ? [reviewTargets.find((t) => t.workspaceId === reviewWorkspaceId)!.repositoryId]
                     : repositoryIds,
                 ...(command === "review-code" ? (reviewWorkspaceId ? { reviewWorkspaceId } : { reviewBranch: reviewBranch.trim() }) : {}),
-                message: draft.text,
+                message: agentMessage,
                 fileIds: files.map((f) => f.projectFileId),
               });
             } else

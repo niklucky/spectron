@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const { and, eq, inArray } = createRequire(new URL("../../backend/package.json", import.meta.url))("drizzle-orm") as typeof import("../../backend/node_modules/drizzle-orm");
 import { createDatabase, migrateDatabase, schema as s } from "@spectron/db";
 import { createProjectService, createIssueService, createCommentService, createWorklogService, createFileService, createJiraService, createTrackerService, createExportService } from "@spectron/backend";
 import { encryptToken } from "../../backend/src/integrations/jira";
+import { adfToText, textToAdf } from "../../backend/src/integrations/jira-client";
 import { sealToken } from "../../backend/src/integrations/tracker";
-import { exportActions } from "@spectron/shared";
+import { exportActions, projectFileURL, type IssueSummary } from "@spectron/shared";
 
 for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable automatic export lifecycle and recovery`, async t => {
   const url = new URL(process.env.TEST_DATABASE_URL || "postgresql://spectron:spectron@127.0.0.1:5442/spectron");
@@ -15,8 +19,9 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   const name = `test_export_${randomUUID().replaceAll("-", "")}`;
   await admin.pool.query(`CREATE DATABASE "${name}"`); url.pathname = `/${name}`;
   const { db, pool } = createDatabase(url.toString());
+  const root = await mkdtemp(join(tmpdir(), "spectron-export-"));
   const originalFetch = globalThis.fetch;
-  t.after(async () => { globalThis.fetch = originalFetch; await pool.end(); await admin.pool.query(`DROP DATABASE "${name}"`); await admin.pool.end(); });
+  t.after(async () => { globalThis.fetch = originalFetch; await pool.end(); await admin.pool.query(`DROP DATABASE "${name}"`); await admin.pool.end(); await rm(root, { recursive: true, force: true }); });
   await migrateDatabase(db);
   await db.insert(s.user).values([{ id: "owner", name: "Owner", email: "owner@test.invalid" }, { id: "member", name: "Member", email: "member@test.invalid" }]);
   const projects = createProjectService(db), issues = createIssueService(db), comments = createCommentService(db), worklogs = createWorklogService(db);
@@ -26,7 +31,8 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   const secret = Buffer.alloc(32, 1).toString("base64");
   if (provider === "jira") await db.insert(s.jiraIntegration).values({ projectId: p.id, baseUrl: "https://test.atlassian.net", email: "test@test.invalid", encryptedToken: encryptToken("token", secret), projectKey: "TEAM", issueTypeId: "task", mappings: { statuses: { open: state.id }, priorities: {}, fields: {}, users: {} } });
   else await db.insert(s.projectIntegration).values({ projectId: p.id, organizationId: "org", organizationType: "cloud", queue: "TEAM", token: sealToken("token", secret), mappings: { statuses: { open: state.id }, priorities: {}, fields: {}, users: {} } });
-  const jira = createJiraService(db, createFileService(db), secret), tracker = createTrackerService(db, secret);
+  const files = createFileService(db, { root });
+  const jira = createJiraService(db, files, secret), tracker = createTrackerService(db, secret);
   let worker = createExportService(db, jira, tracker);
   const remotes: any[] = [], remoteComments = new Map<string, any[]>(), logs = new Map<string, any[]>();
   const logSequences = new Map<string, number>();
@@ -36,6 +42,7 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
     const url = new URL(String(input)), path = url.pathname.replace(/^\/rest\/api\/3|^\/v3|^\/v2/, "").replace(/\/$/, ""), method = init?.method ?? "GET";
     const data = init?.body ? JSON.parse(String(init.body)) : {};
     if (path === "/field") return json([]);
+    if (path === "/issues/_search") return json(remotes);
     if (path === "/issues/_findByUnique") { const found = remotes.find(r => r.unique === url.searchParams.get("unique")); return found ? json(found) : json({}, 404); }
     if (["/issue", "/issues"].includes(path) && method === "POST") {
       issueCreates++;
@@ -87,12 +94,15 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   await assert.rejects(worker.save("member", p.id, provider, config));
   await assert.rejects(worker.get("member", p.id, provider));
   await worker.save("owner", p.id, provider, config);
-  let issue = provider === "tracker"
-    ? await issues.create("member", {
-      projectId: p.id, title: "First", stateId: state.id,
+  const file = await files.upload("member", p.id, "Screenshot [QA].txt", new Blob(["QA attachment"]).stream());
+  const fileLink = `[Screenshot \\[QA\\].txt](${projectFileURL(p.id, file.projectFileId)})`;
+  const description = `Compare:\n\n${fileLink}`;
+  let issue: IssueSummary = await issues.create("member", {
+    projectId: p.id, title: "First", stateId: state.id, description, projectFileIds: [file.projectFileId],
+    ...(provider === "tracker" && {
       estimateTime: 1800, startAt: "2026-09-09T14:30:00Z", finishAt: "2026-09-10T16:30:00Z",
-    })
-    : await newIssue("First");
+    }),
+  });
   assert.equal((await status()).counts.pending, 1);
   if (provider === "tracker") {
     await tracker.schedule("owner", p.id, 1);
@@ -148,8 +158,50 @@ for (const provider of ["jira", "tracker"] as const) test(`${provider}: durable 
   const comment = await comments.save("member", { ...scope, body: [{ type: "text", text: "Hello" }], files: [] });
   await worker.tick(); assert.equal(remoteComments.get(remotes[0].id)!.length, 1, JSON.stringify(await status()));
   const [savedComment] = await db.select().from(s.issueComment).where(eq(s.issueComment.id, comment.id));
-  await comments.save("member", { ...scope, id: comment.id, expectedUpdatedAt: savedComment!.updatedAt.toISOString(), body: [{ type: "text", text: "Edited" }], files: [] });
+  const commentBody = [{ type: "text" as const, text: `Edited with ${fileLink}` }];
+  await comments.save("member", {
+    ...scope, id: comment.id, expectedUpdatedAt: savedComment!.updatedAt.toISOString(), body: commentBody,
+    files: [{ projectId: p.id, projectFileId: file.projectFileId }],
+  });
   await worker.tick(); assert.equal(remoteComments.get(remotes[0].id)!.length, 1); assert.match(JSON.stringify(remoteComments.get(remotes[0].id)), /Edited/);
+  const remote = remotes[0], remoteComment = remoteComments.get(remote.id)![0]!;
+  const syncIn = async () => {
+    if (provider === "jira") await jira.import("owner", p.id, remote.id);
+    else assert.deepEqual((await tracker.run("owner", p.id, "import")).errors, []);
+  };
+  const readComment = async () => (await comments.list("owner", { ...scope, parentId: null })).comments.find((row) => row.id === comment.id)!;
+  await t.test("round trips inline attachment labels without losing their links", async () => {
+    const commentRevision = (await readComment()).updatedAt;
+    assert.equal(provider === "jira" ? adfToText(remote.fields.description) : remote.description,
+      provider === "jira" ? "Compare:\nScreenshot [QA].txt" : "Compare:\n\nScreenshot [QA].txt");
+    assert.equal(provider === "jira" ? adfToText(remoteComment.body) : remoteComment.text, "Edited with Screenshot [QA].txt");
+    await syncIn();
+    assert.equal((await issues.list("owner", p.id)).find((row) => row.id === issue.id)?.updatedAt, issue.updatedAt);
+    assert.deepEqual((await readComment()).body, commentBody);
+
+    if (provider === "jira") remote.fields.summary = "Remote title";
+    else Object.assign(remote, { summary: "Remote title", updatedAt: `v${++version}`, version });
+    remoteComment.updated = remoteComment.updatedAt = `v${++version}`;
+    await syncIn();
+    issue = (await issues.list("owner", p.id)).find((row) => row.id === issue.id)!;
+    assert.equal(issue.title, "Remote title");
+    assert.equal(issue.description, description);
+    assert.equal((await files.attachments("owner", p.id, issue.id))[0]?.inDescription, true);
+    assert.deepEqual((await readComment()).body, commentBody);
+    assert.equal((await readComment()).updatedAt, commentRevision);
+
+    if (provider === "jira") {
+      remote.fields.description = textToAdf("Remote description edit");
+      remoteComment.body = textToAdf("Remote comment edit");
+    } else {
+      Object.assign(remote, { description: "Remote description edit", updatedAt: `v${++version}`, version });
+      Object.assign(remoteComment, { text: "Remote comment edit", updatedAt: `v${++version}` });
+    }
+    await syncIn();
+    issue = (await issues.list("owner", p.id)).find((row) => row.id === issue.id)!;
+    assert.equal(issue.description, "Remote description edit");
+    assert.deepEqual((await readComment()).body, [{ type: "text", text: "Remote comment edit" }]);
+  });
   const newLog = () => worklogs.save("member", { ...scope, workerUserId: "member", startedAt: "2026-09-09T10:00:00.000Z", durationSeconds: 91, description: "Work" });
   const deleteLog = async (id: string) => { const [log] = await db.select().from(s.issueWorklog).where(eq(s.issueWorklog.id, id)); await worklogs.setDeleted("member", { ...scope, id, expectedUpdatedAt: log!.updatedAt.toISOString(), deleted: true }); };
   const log = await newLog(); await worker.tick();

@@ -22,12 +22,13 @@ export function useFileDrop(canDrop: () => boolean, onFiles: (files: File[]) => 
     dropHandlers: {
       onDragOver(event: DragEvent) {
         if (!isFileDrag(event)) return;
+        const claimed = event.defaultPrevented;
         const allowed = canDropHere(event);
-        if (!event.defaultPrevented) {
+        if (!claimed) {
           event.preventDefault();
           event.dataTransfer.dropEffect = allowed ? "copy" : "none";
         }
-        setDragging(allowed);
+        setDragging(!claimed && allowed);
       },
       onDragLeave(event: DragEvent) {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);

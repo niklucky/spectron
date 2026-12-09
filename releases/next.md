@@ -8,4 +8,4 @@ Tracker worklogs appear on the issue’s **Worklogs** tab after a manual or sche
 
 ## Paste or drop screenshots and files into issues
 
-Paste or drop files into a description or comment to add links at the cursor, with image previews on hover. Drop anywhere in the issue panel to attach files to the current draft, or paste outside an editor to attach a file to a comment draft or start a new issue when none is open.
+Paste or drop files into a description or comment to add links at the cursor, with image previews on hover and links that stay in Spectron when Jira or Yandex Tracker sends back the same text. Drop anywhere in the issue panel to attach files to the current draft, or paste outside an editor to attach a file to a comment draft or start a new issue when none is open.

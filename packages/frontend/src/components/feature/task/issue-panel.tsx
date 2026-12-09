@@ -595,8 +595,8 @@ export function IssuePanel({
           actions={actions}
           attachments={attachments}
           attachmentError={attachmentError}
-          panelDropRef={chatTool === "worklog" ? undefined : commentDrop}
-          revealComposer={editing ? undefined : () => {
+          panelDropRef={commentDrop}
+          revealComposer={editing || chatTool === "worklog" ? undefined : () => {
             if (!panel.current?.getClientRects().length) return false;
             setChatTool(null);
             if (phone) setPhoneDetails(false);

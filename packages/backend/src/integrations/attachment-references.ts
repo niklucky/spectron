@@ -57,3 +57,9 @@ export function projectFileLinkLabels(text: string): string {
   }
   return result + text.slice(offset);
 }
+
+/** Whether imported text is the exported version of text with Spectron attachments. */
+export function matchesProjectFileLabels(local: string, imported: string, normalize = (text: string) => text) {
+  const labels = projectFileLinkLabels(local);
+  return labels !== local && normalize(labels) === imported;
+}
