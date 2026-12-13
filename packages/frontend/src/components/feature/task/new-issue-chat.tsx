@@ -29,6 +29,7 @@ export function NewIssueChat({
   onBack,
   onClose,
   stateName,
+  sprintName,
   switcher,
   note,
   question,
@@ -37,6 +38,8 @@ export function NewIssueChat({
   onClose?: (() => void) | undefined;
   /** The state the issue starts in, when it isn't the project default. */
   stateName?: string | undefined;
+  /** The sprint the issue joins, when it was started from a board showing one. */
+  sprintName?: string | undefined;
   /** The project the issue will be created in. */
   destination: Project;
   projects: Project[];
@@ -155,7 +158,7 @@ export function NewIssueChat({
       <div ref={hero} className="mb-7 flex flex-col items-center text-center">
         <ProjectMark project={projectMark} size="lg" className="mb-4" />
         <h1 className="text-2xl font-semibold tracking-[-0.02em]">What are we working on?</h1>
-        <p className="mt-2 text-md text-ink-2">Send your first message to create an issue in {destination.name}{stateName ? `, in ${stateName}` : ""}.</p>
+        <p className="mt-2 text-md text-ink-2">Send your first message to create an issue in {destination.name}{stateName ? `, in ${stateName}` : ""}{sprintName ? `, in the sprint ${sprintName}` : ""}.</p>
       </div>
       <div ref={box} className="w-full max-w-[680px]">
         <ComposerShell

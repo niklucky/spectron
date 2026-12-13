@@ -34,14 +34,17 @@ export function formatWorklogDuration(seconds: number): string {
   );
 }
 
+/** Hours in the "d" of a typed or shown duration: a working day, as trackers count them. */
+export const workdayHours = 8;
+
 // Units/separators are hints only: the number of groups determines their meaning.
 export function parseHumanWorklogDuration(input: string): number {
   const groups = input.match(/\d+/g) ?? [];
   if (groups.length < 1 || groups.length > 3 || /-\s*\d|\d[.,]\d/.test(input))
     throw new Error(
-      "Use minutes, hours/minutes, or days/hours/minutes, such as 30, 1h 35m, or 1d 2h 30m.",
+      `Use minutes, hours/minutes, or days/hours/minutes, such as 30, 1h 35m, or 1d 2h 30m. A day is ${workdayHours} hours.`,
     );
-  const weights = [1440, 60, 1].slice(3 - groups.length);
+  const weights = [workdayHours * 60, 60, 1].slice(3 - groups.length);
   const minutes = groups.reduce(
     (total, group, index) => total + Number(group) * weights[index]!,
     0,

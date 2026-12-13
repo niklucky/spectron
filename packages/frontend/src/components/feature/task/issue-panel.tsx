@@ -1,5 +1,6 @@
 import { formatDateTime } from "../../../lib/date-format";
 import { IssueHeaderTags } from "./issue-header-tags";
+import { IssueSprints } from "./issue-sprints";
 import { AttachmentGallery } from "./attachment-gallery";
 import { ISSUE_TITLE_MAX_LENGTH, equalJson, type IssueAttachmentSummary } from "@spectron/shared";
 import { Menu } from "../../ui/menu";
@@ -303,6 +304,7 @@ export function IssuePanel({
       return settings.states.find((s) => s.id === value)?.name ?? String(value);
     if (field === "issueTypeId") return settings.issueTypes?.find(type => type.id === value)?.name ?? String(value);
     if (field === "tagIds" && Array.isArray(value)) return value.map(id => settings.tags?.find(tag => tag.id === id)?.name ?? id).join(", ") || "None";
+    if (field === "sprintIds" && Array.isArray(value)) return value.map(id => settings.sprints?.find(sprint => sprint.id === id)?.name ?? id).join(", ") || "None";
     if (field === "priorityId")
       return (
         settings.priorities.find((s) => s.id === value)?.name ?? String(value)
@@ -331,6 +333,7 @@ export function IssuePanel({
     priorityId: "Priority",
     issueTypeId: "Issue type",
     tagIds: "Tags",
+    sprintIds: "Sprints",
     assigneeId: "Assignee",
     authorId: "Author",
     parentId: "Parent",
@@ -741,6 +744,12 @@ export function IssuePanel({
                   <dd className="min-w-0">
                     <IssueHeaderTags key={issue.id} tags={settings.tags ?? []} selected={issue.tagIds ?? []} disabled={!!issue.deletedAt} onChange={tagIds => actions.save(issue, { tagIds })} onCreate={actions.createTag && actions.canCreateTag?.(issue.projectId) ? name => actions.createTag!(issue.projectId, name) : undefined} />
                   </dd>
+                  {(settings.sprints ?? []).some(sprint => !sprint.deletedAt) && (<>
+                    <dt className={cn(dt, "self-start pt-1")}>Sprints</dt>
+                    <dd className="min-w-0">
+                      <IssueSprints key={issue.id} sprints={settings.sprints ?? []} selected={issue.sprintIds ?? []} disabled={!!issue.deletedAt} onChange={sprintIds => actions.save(issue, { sprintIds })} />
+                    </dd>
+                  </>)}
                   <dt className={dt}>Author</dt>
                   <dd className="flex min-w-0 items-center gap-1.5 text-ink-2"><Avatar name={issue.author?.name ?? person(issue.authorId)} image={issue.author?.image} size="xs" /><span className="truncate">{issue.author?.name ?? person(issue.authorId)}</span><span className="text-ink-3">· {formatDateTime(issue.createdAt)}</span></dd>
                   <dt className={dt}>Estimate</dt>

@@ -37,6 +37,8 @@ export type ExternalIdentitySummary = {
 export type IssueSettings = {
   issueTypes?: IssueType[];
   tags?: IssuePriority[];
+  /** Every sprint of the project, deleted ones included so history can name them. */
+  sprints?: import("./sprints").Sprint[];
   externalIdentities?: ExternalIdentitySummary[];
   jiraConnected?: boolean;
   jiraBaseUrl?: string | null;
@@ -126,6 +128,8 @@ export type IssueSummary = {
   snooze?: IssueSnooze | null;
   issueTypeId?: string | null;
   tagIds?: string[];
+  /** Every sprint the issue is in, closed ones it was carried over from included. */
+  sprintIds?: string[];
   author?: { name: string; image: string | null } | null;
   assignee?: { name: string; image: string | null } | null;
   lastActivity?: {
@@ -161,6 +165,7 @@ export type IssueFields = Pick<
   IssueSummary,
   | "issueTypeId"
   | "tagIds"
+  | "sprintIds"
   | "title"
   | "description"
   | "parentId"

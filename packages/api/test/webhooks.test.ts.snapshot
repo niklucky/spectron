@@ -59,6 +59,7 @@ exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 
         "title": "A high priority issue",
         "status": "Todo",
         "resolved_at": null,
+        "sprints": [],
         "description": "Please investigate, @nik.",
         "status_category": "open",
         "priority": "high",
@@ -144,6 +145,7 @@ exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 
         "title": "A high priority issue",
         "status": "Todo",
         "resolved_at": null,
+        "sprints": [],
         "priority": "high",
         "priority_rank": 3
       },
@@ -203,6 +205,7 @@ exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 
         "title": "Priority goes up",
         "status": "Done",
         "resolved_at": "<timestamp>",
+        "sprints": [],
         "description": "",
         "status_category": "closed",
         "priority": "high",
@@ -304,6 +307,7 @@ exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 
         "title": "A high priority issue",
         "status": "Todo",
         "resolved_at": null,
+        "sprints": [],
         "priority": "high",
         "priority_rank": 3
       }
@@ -373,6 +377,7 @@ exports[`webhook envelopes, outbox, security and delivery lifecycle on Postgres 
         "title": "A high priority issue",
         "status": "Todo",
         "resolved_at": null,
+        "sprints": [],
         "description": "Now assigned to @nik.",
         "status_category": "open",
         "priority": "high",

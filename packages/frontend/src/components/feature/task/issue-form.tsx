@@ -27,6 +27,7 @@ import { OptionMark } from "../../ui/option";
 import { PeekControls } from "../../ui/peek";
 import { OptionPicker, type PickerOption } from "../../ui/picker";
 import { IssueHeaderTags } from "./issue-header-tags";
+import { IssueSprints } from "./issue-sprints";
 import { ParentIssuePicker } from "./issue-parent";
 import { assignablePeople } from "./people";
 
@@ -49,10 +50,12 @@ export type IssueFormDraft = {
 };
 
 /** Whether the draft holds anything besides its text and its board column: a priority, an assignee, dates… */
-export function draftHasFields(draft: IssueFormDraft, column = "") {
+export function draftHasFields(draft: IssueFormDraft, column = "", sprintId = "") {
   const fields: FormFields = { ...emptyFields, ...draft.fields, title: "", description: "" };
   // The column the issue was started from is where it begins anyway; any other status was chosen.
-  return !sameFields(fields, { ...emptyFields, stateId: fields.stateId && fields.stateId !== column ? "" : fields.stateId }) || !!draft.estimate.trim() || Object.keys(draft.jsonDrafts).length > 0;
+  // The same for the sprint of the board it was started from.
+  const seeded = !!sprintId && fields.sprintIds?.length === 1 && fields.sprintIds[0] === sprintId;
+  return !sameFields(fields, { ...emptyFields, stateId: fields.stateId && fields.stateId !== column ? "" : fields.stateId, sprintIds: seeded ? [sprintId] : [] }) || !!draft.estimate.trim() || Object.keys(draft.jsonDrafts).length > 0;
 }
 
 const estimateText = (seconds: number | null | undefined) => (seconds == null ? "" : humanWorklogDurationInput(seconds));
@@ -87,6 +90,7 @@ function setFieldsOf(next: FormFields): NewIssueFields {
   if (next.assigneeId) created.assigneeId = next.assigneeId;
   if (next.parentId) created.parentId = next.parentId;
   if (next.tagIds?.length) created.tagIds = next.tagIds;
+  if (next.sprintIds?.length) created.sprintIds = next.sprintIds;
   if (next.estimateTime != null) created.estimateTime = next.estimateTime;
   if (next.startAt) created.startAt = next.startAt;
   if (next.finishAt) created.finishAt = next.finishAt;
@@ -116,6 +120,7 @@ const emptyFields: FormFields = {
   priorityId: null,
   issueTypeId: undefined,
   tagIds: [],
+  sprintIds: [],
   parentId: null,
   assigneeId: null,
   estimateTime: null,
@@ -132,6 +137,7 @@ function fieldsOf(issue: IssueSummary): FormFields {
     priorityId: issue.priorityId,
     issueTypeId: issue.issueTypeId ?? null,
     tagIds: issue.tagIds ?? [],
+    sprintIds: issue.sprintIds ?? [],
     parentId: issue.parentId,
     assigneeId: issue.assigneeId,
     estimateTime: issue.estimateTime ?? null,
@@ -570,6 +576,11 @@ export function IssueForm({
                 <Row label="Tags" top>
                   <IssueHeaderTags tags={settings.tags ?? []} selected={fields.tagIds ?? []} disabled={busy} onChange={async (tagIds) => set("tagIds", tagIds)} onCreate={createTag} />
                 </Row>
+                {(settings.sprints ?? []).some((sprint) => !sprint.deletedAt) && (
+                  <Row label="Sprints" top>
+                    <IssueSprints sprints={settings.sprints ?? []} selected={fields.sprintIds ?? []} disabled={busy} onChange={async (sprintIds) => set("sprintIds", sprintIds)} />
+                  </Row>
+                )}
                 <Row label="Estimate">
                   <input aria-label="Estimate" placeholder="e.g. 1h 30m" maxLength={100} className={rowInput} value={estimate} onChange={(event) => setEstimate(event.target.value)} />
                 </Row>

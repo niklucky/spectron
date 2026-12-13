@@ -28,8 +28,11 @@ import {
   issueWebURL,
   type IssueFields,
   type IssueTrigger,
+  type Sprint,
+  compareSprints,
 } from "@spectron/shared";
 import { IssueInputError, optionOrder } from "./issues";
+import { presentSprint as sprintFromRow, projectSprints } from "./sprints";
 import { ProjectAccessError } from "./projects";
 
 const {
@@ -45,6 +48,8 @@ const {
   externalIdentity,
   projectField,
   issueLink,
+  sprint,
+  issueSprint,
 } = schema;
 
 export const issueSortFields = ["created", "updated", "due", "start", "key"] as const;
@@ -55,6 +60,8 @@ export type IssueSearch = {
   categories?: IssueTrigger[] | undefined;
   assignee?: string | undefined;
   q?: string | undefined;
+  /** `active`, `none` (in no planned or active sprint), or a sprint's id or name. */
+  sprint?: string | undefined;
   externalKey?: string | undefined;
   createdAfter?: Date | undefined;
   createdBefore?: Date | undefined;
@@ -82,6 +89,8 @@ export type PublicIssueInput = {
   assignee?: string | null | undefined;
   parent?: string | null | undefined;
   tags?: string[] | undefined;
+  /** Sprint names or ids; `active` is the project's active sprint. Replaces the issue's sprints. */
+  sprints?: string[] | undefined;
   startAt?: string | null | undefined;
   dueAt?: string | null | undefined;
   estimateSeconds?: number | null | undefined;
@@ -392,6 +401,42 @@ export function createPublicApiService(db: Database, appURL: string) {
     return issueTimestamp(normalized);
   }
 
+  const presentSprint = (s: Sprint) => ({
+    id: s.id, name: s.name, state: s.state, goal: s.goal, startAt: s.startAt, endAt: s.endAt, completedAt: s.completedAt,
+  });
+  /**
+   * A sprint by id, by `active`, or by name. Names can repeat over the years,
+   * so an open sprint wins over closed ones and the latest closed one over older.
+   */
+  function pickSprint(sprints: Sprint[], ref: string) {
+    const live = sprints.filter((s) => !s.deletedAt);
+    const wanted = lower(ref);
+    const found =
+      live.find((s) => s.id === ref.trim()) ??
+      (wanted === "active" ? live.find((s) => s.state === "active") : undefined) ??
+      live.find((s) => lower(s.name) === wanted);
+    if (found) return found;
+    if (wanted === "active") throw new IssueInputError("This project has no active sprint.");
+    const open = live.filter((s) => s.state !== "closed").map((s) => s.name);
+    throw new IssueInputError(
+      `Unknown sprint "${ref}". Open sprints: ${open.join(", ") || "none"}. Closed sprints are in GET /api/v1/projects/{project}.`,
+    );
+  }
+  /** Each issue's sprints in listing order: the active one first, then planned, then closed. */
+  async function sprintsOf(issueIds: string[], exec: Executor = db) {
+    const byIssue = new Map<string, Sprint[]>();
+    if (!issueIds.length) return byIssue;
+    const rows = await exec
+      .select({ issueId: issueSprint.issueId, sprint })
+      .from(issueSprint)
+      .innerJoin(sprint, eq(sprint.id, issueSprint.sprintId))
+      .where(and(inArray(issueSprint.issueId, issueIds), isNull(sprint.deletedAt)));
+    for (const row of rows) byIssue.set(row.issueId, [...(byIssue.get(row.issueId) ?? []), sprintFromRow(row.sprint)]);
+    for (const list of byIssue.values()) list.sort(compareSprints);
+    return byIssue;
+  }
+  const issueSprints = (list: Sprint[] | undefined) => (list ?? []).map(({ id, name, state }) => ({ id, name, state }));
+
   return {
     memberProjects,
     resolveProject,
@@ -402,12 +447,23 @@ export function createPublicApiService(db: Database, appURL: string) {
     issueURL,
     issueLinks,
     linksBetween,
+    presentSprint,
+
+    /** The project's sprints that aren't deleted: the active one first, then planned, then closed from the latest. */
+    async sprints(userId: string, projectId: string) {
+      return (await asMember(userId, projectId, (tx) => projectSprints(tx, projectId))).filter((s) => !s.deletedAt);
+    },
+    /** A sprint by id, by `active`, or by name. */
+    async resolveSprint(userId: string, projectId: string, ref: string) {
+      return pickSprint(await asMember(userId, projectId, (tx) => projectSprints(tx, projectId)), ref);
+    },
 
     async projectDetail(userId: string, ref: string) {
       const p = await resolveProject(userId, ref);
-      const { states, priorities, types, tags, fields, people } = await asMember(userId, p.id, async (tx) => ({
+      const { states, priorities, types, tags, fields, people, sprints } = await asMember(userId, p.id, async (tx) => ({
         ...(await options(p.id, tx)),
         people: await members(p.id, tx),
+        sprints: await projectSprints(tx, p.id),
       }));
       const active = <T extends { deletedAt: Date | null }>(rows: T[]) => rows.filter((r) => !r.deletedAt);
       return {
@@ -421,6 +477,8 @@ export function createPublicApiService(db: Database, appURL: string) {
         priorities: active(priorities).map(({ id, name }) => ({ id, name })),
         types: active(types).map(({ id, name }) => ({ id, name })),
         tags: active(tags).map(({ id, name }) => ({ id, name })),
+        // The active sprint first, then planned ones, then closed ones from the latest.
+        sprints: sprints.filter((s) => !s.deletedAt).map(presentSprint),
         fields: fields.map(({ id, name, type }) => ({ id, name, type })),
         members: people,
       };
@@ -443,6 +501,10 @@ export function createPublicApiService(db: Database, appURL: string) {
       if (input.type !== undefined)
         out.issueTypeId = input.type === null ? null : pick(types, input.type, "type").id;
       if (input.tags !== undefined) out.tagIds = input.tags.map((t) => pick(tags, t, "tag").id);
+      if (input.sprints !== undefined) {
+        const sprints = input.sprints.length ? await asMember(userId, projectId, (tx) => projectSprints(tx, projectId)) : [];
+        out.sprintIds = [...new Set(input.sprints.map((ref) => pickSprint(sprints, ref).id))];
+      }
       if (input.assignee !== undefined)
         out.assigneeId =
           input.assignee === null ? null : (await resolvePerson(userId, projectId, input.assignee)).id;
@@ -501,6 +563,17 @@ export function createPublicApiService(db: Database, appURL: string) {
         );
       }
       if (input.q?.trim()) where.push(ilike(issue.title, `%${escapeLike(input.q.trim())}%`));
+      if (input.sprint?.trim()) {
+        const ref = input.sprint.trim();
+        const inSprint = (match: SQL | undefined) =>
+          sql`exists (select 1 from ${issueSprint} join ${sprint} on ${sprint.id} = ${issueSprint.sprintId}
+            where ${issueSprint.issueId} = ${issue.id} and ${sprint.deletedAt} is null and ${match})`;
+        if (lower(ref) === "active") where.push(inSprint(eq(sprint.state, "active")));
+        // Closed sprints are history: an issue left over from one is not planned anywhere.
+        else if (lower(ref) === "none") where.push(sql`not ${inSprint(inArray(sprint.state, ["planned", "active"]))}`);
+        // An unknown sprint matches nothing; it must not widen the search.
+        else where.push(inSprint(or(eq(sprint.id, ref), sql`lower(${sprint.name}) = ${lower(ref)}`)));
+      }
       if (input.externalKey !== undefined)
         where.push(ilike(issue.externalKey, escapeLike(input.externalKey.trim())));
       const range = (column: Parameters<typeof gte>[0], after?: Date, before?: Date, text = false) => {
@@ -540,8 +613,9 @@ export function createPublicApiService(db: Database, appURL: string) {
         .limit(input.limit + 1)
         .offset(input.offset);
       const page = rows.slice(0, input.limit);
+      const sprints = await sprintsOf(page.map((row) => row.issue.id));
       return {
-        issues: page.map((row) => present(row)),
+        issues: page.map((row) => ({ ...present(row), sprints: issueSprints(sprints.get(row.issue.id)) })),
         nextOffset: rows.length > input.limit ? input.offset + input.limit : null,
       };
     },
@@ -556,7 +630,7 @@ export function createPublicApiService(db: Database, appURL: string) {
         )
         .where(eq(issue.id, target.id));
       if (!row) throw new ProjectAccessError(`Issue ${ref} not found.`);
-      const [{ fields }, tags, links] = await Promise.all([
+      const [{ fields }, tags, links, sprints] = await Promise.all([
         options(target.projectId),
         db
           .select({ id: tag.id, name: tag.name })
@@ -565,12 +639,14 @@ export function createPublicApiService(db: Database, appURL: string) {
           .where(eq(issueTag.issueId, target.id))
           .orderBy(asc(tag.name)),
         issueLinks(userId, target.id),
+        sprintsOf([target.id]),
       ]);
       const values = row.issue.fieldValues ?? {};
       return {
         ...present(row),
         description: row.issue.description,
         tags: tags.map((t) => t.name),
+        sprints: issueSprints(sprints.get(target.id)),
         fields: Object.fromEntries(
           fields.filter((f) => f.id in values).map((f) => [f.name, values[f.id]]),
         ),

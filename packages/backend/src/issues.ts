@@ -31,6 +31,7 @@ import { findExternalIdentity } from "./external-identities";
 import { validateFieldValues } from "./fields";
 import { ProjectAccessError } from "./projects";
 import { attachInTx } from "./files";
+import { issueSprintIds, projectIssueSprints, projectSprints, setIssueSprints, validateSprintIds } from "./sprints";
 
 const {
   project,
@@ -253,6 +254,7 @@ async function validate(
     const existingTags = current ? await issueTagIds(tx, current.id) : [];
     if (input.tagIds.some(id => !available.some(t => t.id === id) && !existingTags.includes(id))) throw new IssueInputError("Choose tags from this project.");
   }
+  if (input.sprintIds !== undefined) await validateSprintIds(tx, projectId, input.sprintIds);
   if (input.fieldValues !== undefined)
     await validateFieldValues(tx, projectId, input.fieldValues);
   if (
@@ -383,6 +385,7 @@ function activityPreview(entry: typeof issueHistory.$inferSelect): string {
     priorityId: "priority",
     issueTypeId: "issue type",
     tagIds: "tags",
+    sprintIds: "sprints",
     assigneeId: "assignee",
     parentId: "parent",
     estimateTime: "estimate",
@@ -528,6 +531,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           }
         }
         const links = await tx.select().from(issueTag).where(eq(issueTag.projectId, projectId));
+        const sprintsByIssue = await projectIssueSprints(tx, projectId);
         const trackerLinks = await tx
           .select({ localId: schema.integrationEntity.localId, key: schema.integrationEntity.externalKey })
           .from(schema.integrationEntity)
@@ -595,6 +599,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           if (mention && mention > activityAt) activityAt = mention;
           return {
             tagIds: links.filter(link => link.issueId === row.id).map(link => link.tagId).sort(),
+            sprintIds: sprintsByIssue.get(row.id) ?? [],
             links: issueLinks.get(row.id) ?? [],
             ...summary(row, p.key),
             authorId: row.authorId ?? external.find(person => person.id === row.externalAuthorId)?.localUserId ?? row.externalAuthorId!,
@@ -760,6 +765,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         return {
           issueTypes: (await tx.select().from(issueType).where(eq(issueType.projectId, projectId)).orderBy(...optionOrder(issueType))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
           tags: (await tx.select().from(tag).where(eq(tag.projectId, projectId)).orderBy(...optionOrder(tag))).map(t => ({ ...t, deletedAt: t.deletedAt?.toISOString() ?? null })),
+          sprints: await projectSprints(tx, projectId),
           // Switched off counts as not connected: issues offer no push. Links to Jira stay.
           jiraConnected: !!integration?.enabled,
           trackerConnected: !!tracker,
@@ -836,6 +842,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           priorityId: input.priorityId ?? null,
           issueTypeId: issueTypeId ?? null,
           tagIds: [...(input.tagIds ?? [])].sort(),
+          sprintIds: [...(input.sprintIds ?? [])].sort(),
           stateId: input.stateId ?? defaultState.id,
         };
         await validate(tx, p.id, values);
@@ -889,7 +896,8 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           })
           .returning();
         await setIssueTags(tx, p.id, row!.id, values.tagIds ?? []);
-        const result = { ...summary(row!, p.key), tagIds: values.tagIds ?? [] };
+        await setIssueSprints(tx, p.id, row!.id, values.sprintIds ?? []);
+        const result = { ...summary(row!, p.key), tagIds: values.tagIds ?? [], sprintIds: values.sprintIds ?? [] };
         await tx.insert(issueHistory).values({
           issueId: row!.id,
           actorUserId: userId,
@@ -965,7 +973,9 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           ...values
         } = input;
         const oldTagIds = await issueTagIds(tx, row.id);
+        const oldSprintIds = await issueSprintIds(tx, row.id);
         if (values.tagIds) values.tagIds = [...values.tagIds].sort();
+        if (values.sprintIds) values.sprintIds = [...values.sprintIds].sort();
         if (values.startAt !== undefined)
           values.startAt = issueTimestamp(values.startAt);
         if (values.finishAt !== undefined)
@@ -979,6 +989,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           {
             ...row,
             tagIds: oldTagIds,
+            sprintIds: oldSprintIds,
             startAt: issueTimestamp(row.startAt),
             finishAt: issueTimestamp(row.finishAt),
             assigneeId: row.assigneeId ?? row.externalAssigneeId,
@@ -993,7 +1004,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         for (const projectFileId of attachments) {
           await attachInTx(tx, userId, { projectId: p.id, issueId: row.id, sourceProjectId: p.id, projectFileId });
         }
-        if (!Object.keys(diff).length) return { ...summary(row, p.key), tagIds: oldTagIds };
+        if (!Object.keys(diff).length) return { ...summary(row, p.key), tagIds: oldTagIds, sprintIds: oldSprintIds };
         const [updated] = await tx
           .update(issue)
           .set({
@@ -1018,10 +1029,14 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           changes: diff,
         });
         if (values.tagIds !== undefined) await setIssueTags(tx, p.id, row.id, values.tagIds);
+        if (values.sprintIds !== undefined) await setIssueSprints(tx, p.id, row.id, values.sprintIds);
         if (diff.stateId) await queueSentryStatus(tx, row.id, updated!.stateId);
-        await enqueueExport(tx, p.id, row.id, row.id, "issue.update");
+        // Sprints are not sent to Jira or Tracker, so a change of sprints alone has nothing to export.
+        if (Object.keys(diff).some(key => key !== "sprintIds"))
+          await enqueueExport(tx, p.id, row.id, row.id, "issue.update");
         await webhooks?.issueChanged(tx, domainWebhookActor(userId, actorType), updated!, row);
-        return { ...summary(updated!, p.key), tagIds: values.tagIds ?? oldTagIds };
+        if (diff.sprintIds) await webhooks?.issueSprintsChanged(tx, domainWebhookActor(userId, actorType), updated!, oldSprintIds, values.sprintIds!);
+        return { ...summary(updated!, p.key), tagIds: values.tagIds ?? oldTagIds, sprintIds: values.sprintIds ?? oldSprintIds };
       });
     },
     async setDeleted(
@@ -1045,7 +1060,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
             "This issue changed. Reload it before continuing.",
           );
         if (Boolean(row.deletedAt) === input.deleted)
-          return { ...summary(row, p.key), tagIds: await issueTagIds(tx, row.id) };
+          return { ...summary(row, p.key), tagIds: await issueTagIds(tx, row.id), sprintIds: await issueSprintIds(tx, row.id) };
         if (input.deleted) {
           const [child] = await tx
             .select({ id: issue.id })
@@ -1081,7 +1096,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
             },
           },
         });
-        return { ...summary(updated!, p.key), tagIds: await issueTagIds(tx, updated!.id) };
+        return { ...summary(updated!, p.key), tagIds: await issueTagIds(tx, updated!.id), sprintIds: await issueSprintIds(tx, updated!.id) };
       });
     },
     async history(userId: string, projectId: string, id: string, offset = 0) {

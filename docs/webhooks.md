@@ -25,11 +25,31 @@ Event types and projects are required matches when configured. By default, `--ma
 | `issue.created` | Spectron creates or imports an issue. The payload includes its current snapshot. |
 | `issue.priority_changed` | An issue's selected priority changes. The payload contains the new issue snapshot, both priorities and ranks, and the direction. |
 | `issue.assigned` | Spectron adds an assignee or switches to another assignee. The payload includes the current assignees and who was added or replaced. |
+| `issue.sprint_changed` | An issue joins or leaves a sprint: an edit, a Jira import, a closing sprint that carries it over, or a deleted sprint. The payload has the new issue snapshot, `added` and `removed`, and the issue's `sprints` now. |
+| `sprint.started` | A sprint starts. The payload has the sprint and how many issues it holds. |
+| `sprint.closed` | A sprint is closed. The payload has the sprint, its final counts, and `carried_over`: how many unfinished issues were added to which sprint. |
 | `comment.created` | Spectron adds a comment. The payload includes the comment and a compact snapshot of its issue. |
 | `mention.created` | Issue title, description, or comment text newly mentions a project member. The payload identifies the person, the source and a short excerpt. |
 | `ping` | An endpoint owner tests a receiver. Spectron sends the event only to that endpoint. |
 
 Issue snapshots include `data.issue.resolved_at`. Its value is null when the completion time is unknown or the issue is outside Done.
+
+Issue snapshots also include `data.issue.sprints`, in every event that carries an issue: the sprints the issue is in as `{ "id", "name", "state" }`, with `state` `active`, `planned` or `closed`. The active sprint comes first, then planned ones, then closed ones from the latest; the list is empty for an issue in no sprint.
+
+Sprint events have the sprint as their `subject` (`"type": "sprint"`) and this `data`:
+
+~~~json
+{
+  "sprint": {
+    "id": "…", "name": "Week 50", "state": "closed", "goal": "Ship sprints",
+    "start_at": "2026-12-07T00:00:00.000Z", "end_at": "2026-12-11T23:59:59.000Z", "completed_at": "2026-12-11T16:02:11.000Z"
+  },
+  "issues": { "total": 7, "done": 4, "open": 2, "cancelled": 1 },
+  "carried_over": { "count": 2, "to": { "id": "…", "name": "Week 51", "state": "planned" } }
+}
+~~~
+
+`carried_over` is only in `sprint.closed`; `to` is null when nothing was moved. Each carried issue also gets its own `issue.sprint_changed`, sent before `sprint.closed`. Sprint events carry no priority and no people. A priority filter lets them through, as it does any event without a priority; a person filter never matches them, so an endpoint with `--user` receives them only with `--match any` and a priority filter set.
 
 All events have the [version 1.0 envelope](../schemas/webhook-envelope-1.0.json). Use `type` for routing, `subject` for the primary resource, `context` for its project and parent issue when applicable, `links.html` to open Spectron, and `data` for the event-specific fields. Treat unknown fields and event types as forward-compatible additions. Endpoint settings accept major version `"1"`. The header and body give the full version being sent.
 

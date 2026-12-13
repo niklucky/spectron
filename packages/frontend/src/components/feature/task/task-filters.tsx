@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { issueTriggers, type IssueSettings } from "@spectron/shared";
+import { compareSprints, issueTriggers, type IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
 import { Button } from "../../ui/button";
 import { resolveDatePeriod } from "./date-period";
@@ -11,6 +11,8 @@ export type TaskFilters = {
   field: "trigger" | "state" | "type";
   values: string[];
   typeIds?: string[];
+  /** `active`, `none` (in no planned or active sprint), or a sprint's id. */
+  sprint?: string;
   projectIds?: string[];
   dateField?: "updatedAt" | "createdAt" | "startAt" | "finishAt";
   dateFrom?: string;
@@ -79,7 +81,11 @@ export function TaskFiltersSelect({
       values: value.values.includes(id) ? value.values.filter((v) => v !== id) : [...value.values, id],
     });
   const active =
-    value.values.length + (value.typeIds?.length ?? 0) + (value.projectIds?.length ?? 0) + (value.dateFrom || value.dateTo ? 1 : 0) + (value.deleted ? 1 : 0);
+    value.values.length + (value.typeIds?.length ?? 0) + (value.projectIds?.length ?? 0) + (value.sprint ? 1 : 0) + (value.dateFrom || value.dateTo ? 1 : 0) + (value.deleted ? 1 : 0);
+  // One project's sprints can be picked by name; across projects only "active" and "none" mean something.
+  const sprints = (projects.length === 1 && !isFlow ? settings[projects[0]!.id]?.sprints ?? [] : []).filter((sprint) => !sprint.deletedAt).sort(compareSprints);
+  const hasSprints = projects.some((project) => settings[project.id]?.sprints?.some((sprint) => !sprint.deletedAt));
+  const sprintSummary = value.sprint === "active" ? "Active sprint" : value.sprint === "none" ? "No sprint" : value.sprint ? sprints.find((sprint) => sprint.id === value.sprint)?.name ?? "Sprint" : "";
   const openOnly = value.field === "trigger" && value.values.length === openTriggers.length && openTriggers.every((trigger) => value.values.includes(trigger));
   // "Only deleted" changes what every other choice means, so it names the button first.
   const summary = value.deleted
@@ -113,6 +119,7 @@ export function TaskFiltersSelect({
           <>
             {summary}
             {value.typeIds?.length ? ` · ${value.typeIds.length === 1 ? Object.values(settings).flatMap((s) => s.issueTypes ?? []).find((t) => t.id === value.typeIds![0])?.name ?? "Type" : `${value.typeIds.length} types`}` : ""}
+            {sprintSummary ? ` · ${sprintSummary}` : ""}
             {value.projectIds?.length ? ` · ${value.projectIds.length} projects` : ""}
             {value.dateFrom || value.dateTo ? " · Date range" : ""}
           </>
@@ -206,6 +213,22 @@ export function TaskFiltersSelect({
             {isFlow ? "Leave a project’s types unchecked to include issues with any type or no type." : "Leave empty for all types."}
           </p>
         </div>
+        {(hasSprints || value.sprint) && (
+          <div className="mb-3">
+            <label className="flex items-center justify-between gap-3">
+              <span className="label-caps">Sprint</span>
+              <select aria-label="Sprint" className={cn(select, "max-w-[240px] min-w-0")} value={value.sprint ?? ""} onChange={(e) => { const { sprint: _, ...rest } = value; onChange(e.target.value ? { ...rest, sprint: e.target.value } : rest); }}>
+                <option value="">Any</option>
+                <option value="active">Active sprint</option>
+                <option value="none">No sprint</option>
+                {value.sprint && !["active", "none"].includes(value.sprint) && !sprints.some((sprint) => sprint.id === value.sprint) && <option value={value.sprint}>Removed sprint</option>}
+                {sprints.some((sprint) => sprint.state === "planned") && <optgroup label="Planned">{sprints.filter((sprint) => sprint.state === "planned").map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}</optgroup>}
+                {sprints.some((sprint) => sprint.state === "closed") && <optgroup label="Closed">{sprints.filter((sprint) => sprint.state === "closed").map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}</optgroup>}
+              </select>
+            </label>
+            <p className="mt-1 text-xs text-ink-3">“No sprint” is work that isn’t planned: issues in no active or planned sprint.</p>
+          </div>
+        )}
         <div className="mb-3 pt-3 hairline-t">
           <label className="flex items-center justify-between gap-3">
             <span className="label-caps">Date period</span>

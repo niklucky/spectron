@@ -14,12 +14,17 @@ import {
   type IssueService,
   type IssueSortField,
   type PublicApiService,
+  type SprintService,
 } from "@spectron/backend";
 import {
   applicationIdPattern,
   issueTriggers,
   ISSUE_DESCRIPTION_MAX_LENGTH,
   ISSUE_TITLE_MAX_LENGTH,
+  ISSUE_SPRINTS_MAX,
+  SPRINT_GOAL_MAX_LENGTH,
+  SPRINT_NAME_MAX_LENGTH,
+  sprintStates,
   type CommentBody,
   type CommentSummary,
   type IssueTrigger,
@@ -52,6 +57,11 @@ const issueFields = {
   assignee: z.string().min(1).max(254).nullable().optional(),
   parent: z.string().min(1).max(64).nullable().optional(),
   tags: z.array(z.string().min(1).max(80)).max(100).optional(),
+  sprints: z
+    .array(z.string().min(1).max(SPRINT_NAME_MAX_LENGTH))
+    .max(ISSUE_SPRINTS_MAX)
+    .optional()
+    .describe("Replaces the issue's sprints. Sprint names or ids; \"active\" is the project's active sprint. [] takes it out of every sprint."),
   startAt: nullableDate.optional(),
   dueAt: nullableDate.optional(),
   estimateSeconds: z.number().int().min(0).max(2147483647).nullable().optional(),
@@ -86,12 +96,34 @@ export const linkIssueInput = z
   .object({ target: z.string().trim().min(1).max(64).describe("The other issue: Spectron key such as SP-13, or its id.") })
   .strict();
 
+const sprintDay = z.union([z.iso.date(), z.iso.datetime({ offset: true })]).nullable();
+const sprintFields = {
+  goal: z.string().max(SPRINT_GOAL_MAX_LENGTH).optional().describe("What the sprint should achieve."),
+  startAt: sprintDay.optional().describe("An ISO date (2026-12-07, the start of that day UTC) or date-time. null clears it."),
+  endAt: sprintDay.optional().describe("The planned end: an ISO date (2026-12-11, the end of that day UTC) or date-time. null clears it."),
+};
+const sprintName = z.string().trim().min(1).max(SPRINT_NAME_MAX_LENGTH);
+export const createSprintInput = z.object({ name: sprintName, ...sprintFields }).strict();
+export const updateSprintFields = z.object({ name: sprintName.optional(), ...sprintFields }).strict();
+export const updateSprintInput = updateSprintFields.refine((input) => Object.keys(input).length > 0, "Send at least one field to change.");
+export const closeSprintInput = z
+  .object({
+    moveUnfinishedTo: z.string().trim().min(1).max(SPRINT_NAME_MAX_LENGTH).nullable().optional()
+      .describe("A planned sprint (name or id) that the unfinished issues are also added to. Leave out to move nothing."),
+  })
+  .strict();
+export const sprintStateFilter = z.enum([...sprintStates, "open"]);
+/** Date-only values mean the whole day: a sprint starts at its beginning and ends at its end, UTC. */
+const sprintInstant = (value: string | null | undefined, edge: "start" | "end") =>
+  value == null ? value : /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T${edge === "start" ? "00:00:00" : "23:59:59"}.000Z` : new Date(value).toISOString();
+
 export type IssueSearchParams = {
   projects?: string[] | undefined;
   statuses?: string[] | undefined;
   statusCategories?: string[] | undefined;
   assignee?: string | undefined;
   q?: string | undefined;
+  sprint?: string | undefined;
   externalKey?: string | undefined;
   createdAfter?: Date | undefined;
   createdBefore?: Date | undefined;
@@ -125,12 +157,14 @@ const cursor = {
 export function createOperations({
   publicApi,
   issues,
+  sprints,
   comments,
   files,
   appURL,
 }: {
   publicApi: PublicApiService;
   issues: IssueService;
+  sprints: SprintService;
   comments: CommentService;
   files: FileService;
   appURL: string;
@@ -185,6 +219,18 @@ export function createOperations({
     });
   };
 
+  const emptyProgress = { total: 0, done: 0, open: 0, cancelled: 0 };
+  /** A sprint named in a path: unknown is "not found", with the open sprints listed. */
+  const sprintIn = async (userId: string, projectRef: string, ref: string) => {
+    const p = await publicApi.resolveProject(userId, projectRef);
+    try {
+      return { p, sprint: await publicApi.resolveSprint(userId, p.id, ref) };
+    } catch (cause) {
+      if (cause instanceof IssueInputError) throw new ProjectAccessError(cause.message);
+      throw cause;
+    }
+  };
+
   return {
     presentFile,
     projects: (userId: string) => publicApi.memberProjects(userId),
@@ -205,6 +251,7 @@ export function createOperations({
         categories: params.statusCategories as IssueTrigger[] | undefined,
         assignee: params.assignee,
         q: params.q,
+        sprint: params.sprint,
         externalKey: params.externalKey,
         createdAfter: params.createdAfter,
         createdBefore: params.createdBefore,
@@ -301,6 +348,72 @@ export function createOperations({
         expectedUpdatedAt,
       }, "bot");
       return publicApi.issue(userId, target.id);
+    },
+
+    /**
+     * Sprints of a project with their progress: the active one first, then
+     * planned ones, then closed ones from the latest. `state` narrows the list;
+     * `open` is planned and active together.
+     */
+    async listSprints(userId: string, projectRef: string, options: { state?: z.infer<typeof sprintStateFilter> | undefined; limit?: number | undefined } = {}) {
+      const p = await publicApi.resolveProject(userId, projectRef);
+      const [all, progress] = await Promise.all([publicApi.sprints(userId, p.id), sprints.progress(userId, p.id)]);
+      const wanted = all.filter((s) => !options.state || (options.state === "open" ? s.state !== "closed" : s.state === options.state));
+      return {
+        sprints: wanted.slice(0, options.limit ?? 50).map((s) => ({ ...publicApi.presentSprint(s), issues: progress.get(s.id) ?? emptyProgress })),
+        total: wanted.length,
+      };
+    },
+
+    /** One sprint with its progress and, once it has started, its burndown. */
+    async getSprint(userId: string, projectRef: string, ref: string) {
+      const { p, sprint } = await sprintIn(userId, projectRef, ref);
+      const scope = { projectId: p.id, id: sprint.id };
+      const [current, burndown] = await Promise.all([sprints.get(userId, scope), sprints.burndown(userId, scope)]);
+      return { ...publicApi.presentSprint(current), issues: current.issues, burndown };
+    },
+
+    async createSprint(userId: string, projectRef: string, input: z.infer<typeof createSprintInput>) {
+      const p = await publicApi.resolveProject(userId, projectRef);
+      const created = await sprints.save(userId, {
+        projectId: p.id, name: input.name, goal: input.goal,
+        startAt: sprintInstant(input.startAt, "start"), endAt: sprintInstant(input.endAt, "end"),
+      });
+      return { ...publicApi.presentSprint(created), issues: emptyProgress };
+    },
+
+    async updateSprint(userId: string, projectRef: string, ref: string, input: z.infer<typeof updateSprintInput>) {
+      const { p, sprint } = await sprintIn(userId, projectRef, ref);
+      const saved = await sprints.save(userId, {
+        projectId: p.id, id: sprint.id, name: input.name ?? sprint.name, goal: input.goal,
+        startAt: sprintInstant(input.startAt, "start"), endAt: sprintInstant(input.endAt, "end"),
+      });
+      return { ...publicApi.presentSprint(saved), issues: (await sprints.get(userId, { projectId: p.id, id: saved.id })).issues };
+    },
+
+    async startSprint(userId: string, projectRef: string, ref: string) {
+      const { p, sprint } = await sprintIn(userId, projectRef, ref);
+      const started = await sprints.start(userId, { projectId: p.id, id: sprint.id }, "bot");
+      return { ...publicApi.presentSprint(started), issues: (await sprints.get(userId, { projectId: p.id, id: started.id })).issues };
+    },
+
+    /** Closes the active sprint; with `moveUnfinishedTo`, its unfinished issues are also added to that planned sprint. */
+    async closeSprint(userId: string, projectRef: string, ref: string, input: z.infer<typeof closeSprintInput>) {
+      const { p, sprint } = await sprintIn(userId, projectRef, ref);
+      const target = input.moveUnfinishedTo ? await publicApi.resolveSprint(userId, p.id, input.moveUnfinishedTo) : null;
+      const closed = await sprints.close(userId, { projectId: p.id, id: sprint.id, moveOpenTo: target?.id ?? null }, "bot");
+      return {
+        ...publicApi.presentSprint(closed.sprint),
+        issues: (await sprints.get(userId, { projectId: p.id, id: sprint.id })).issues,
+        carriedOver: { count: closed.moved, to: target && closed.moved ? { id: target.id, name: target.name } : null },
+      };
+    },
+
+    /** Deletes a sprint. Its issues stay; they are only taken out of it. */
+    async deleteSprint(userId: string, projectRef: string, ref: string) {
+      const { p, sprint } = await sprintIn(userId, projectRef, ref);
+      await sprints.remove(userId, { projectId: p.id, id: sprint.id }, "bot");
+      return { deleted: { id: sprint.id, name: sprint.name } };
     },
 
     async listComments(userId: string, ref: string, options: { parentId?: string | undefined; cursor?: string | undefined }) {

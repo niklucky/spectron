@@ -86,6 +86,14 @@ export type JiraMetadata = {
   issueTypes: { id: string; name: string }[];
 };
 
+/** Mapping targets that are not project fields: Jira labels become tags, Jira's Sprint field becomes sprints. */
+export const jiraTagsTarget = "issue:tags";
+export const jiraSprintsTarget = "issue:sprints";
+export const isJiraListTarget = (value: unknown) => value === jiraTagsTarget || value === jiraSprintsTarget;
+/** Jira Software's Sprint field, whatever its id is on a site. */
+export const isJiraSprintField = (field: { schema?: { custom?: string } } | undefined) =>
+  field?.schema?.custom === "com.pyxis.greenhopper.jira:gh-sprint";
+
 /** Pending field mapping, replaced by a project field ID during the next import. */
 export const createJiraFieldOnImport = "jira:create-field";
 

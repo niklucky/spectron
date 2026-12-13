@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
-import { issueAttention, projectFileURL, type IssueSettings } from "@spectron/shared";
+import { issueAttention, projectFileURL, type IssueSettings, type Sprint } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
 import { IssueOptionButton } from "../task/issue-option-button";
+import { SprintDot } from "../task/issue-sprints";
 import type { TaskListItem } from "../task/types";
 
 const chip = "inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-2 hairline";
@@ -22,11 +23,13 @@ function dueLabel(value: string, now: Date): string {
  * One issue on the board. The first image attachment becomes the cover; the
  * rest is the key, the title and one quiet line of properties. Type and
  * priority are bare icons (type before the key, priority first in the
- * properties) that change on click; only tags are boxed.
+ * properties) that change on click; only tags are boxed. The sprint the issue
+ * is planned in is a dot and a name after the tags.
  */
 export function BoardCard({
   item,
   settings,
+  sprint,
   selected = false,
   closed = false,
   dragging = false,
@@ -39,6 +42,8 @@ export function BoardCard({
 }: {
   item: TaskListItem;
   settings: IssueSettings | undefined;
+  /** The sprint to mark the card with: the one the issue is planned in now. Left out where every card would say the same. */
+  sprint?: Pick<Sprint, "name" | "state"> | undefined;
   selected?: boolean | undefined;
   /** In a finished or cancelled column: dates stop warning. */
   closed?: boolean | undefined;
@@ -76,7 +81,7 @@ export function BoardCard({
   const attention = item.readState ? issueAttention(item.readState) : "read";
   const files = item.attachmentCount ?? 0;
   const editable = !!onUpdate && !!settings && !item.deletedAt;
-  const hasMeta = !!priority || tags.length > 0 || files > 0 || !!item.finishAt;
+  const hasMeta = !!priority || tags.length > 0 || files > 0 || !!item.finishAt || !!sprint;
   // Without a properties row an empty priority waits on the key line instead, so the card does not grow.
   const priorityOnKeyLine = editable && !hasMeta;
   const card = useRef<HTMLDivElement>(null);
@@ -97,6 +102,7 @@ export function BoardCard({
     type && `Type ${type.name}`,
     priority && `Priority ${priority.name}`,
     tags.length > 0 && `Tags ${tags.map((tag) => tag.name).join(", ")}`,
+    sprint && `${sprint.state === "active" ? "In the current sprint" : "Planned for the sprint"} ${sprint.name}`,
     item.finishAt && `Due ${dueLabel(item.finishAt, now)}${overdue ? ", overdue" : ""}`,
     files > 0 && `${files} ${files === 1 ? "attachment" : "attachments"}`,
   ].filter(Boolean).join(". ");
@@ -276,6 +282,15 @@ export function BoardCard({
             ))}
             {tags.length > 2 && (
               <span className={chip} title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
+            )}
+            {sprint && (
+              <span
+                className={cn("inline-flex h-5 max-w-[11rem] min-w-0 items-center gap-1.5 px-0.5 text-xs", sprint.state === "active" ? "text-ink-2" : "text-ink-3")}
+                title={`${sprint.state === "active" ? "Current sprint" : "Planned sprint"}: ${sprint.name}`}
+              >
+                <SprintDot state={sprint.state} className="size-1.5" />
+                <span className="truncate">{sprint.name}</span>
+              </span>
             )}
             {(files > 0 || item.finishAt) && (
               <span className="ml-auto flex shrink-0 items-center gap-2 pl-1 text-xs text-ink-3 tabular-nums">

@@ -1,6 +1,6 @@
 # Spectron CLI
 
-`spectron` works with issues from the terminal. It is a thin client over the [REST API](api.md), so it follows the same rules: issues are addressed by Spectron key (`SP-12`), people by `me`, email or member id, and statuses, priorities, types and tags by name.
+`spectron` works with issues from the terminal. It is a thin client over the [REST API](api.md), so it follows the same rules: issues are addressed by Spectron key (`SP-12`), people by `me`, email or member id, and statuses, priorities, types, tags and sprints by name.
 
 Agents that speak MCP can use the [MCP server](mcp.md) instead. The CLI suits agents that work through a shell (Claude Code, Codex and others), scripts and CI.
 
@@ -115,7 +115,14 @@ The URL and token are saved to `~/.config/spectron/config.json`, readable only b
 |---|---|
 | `auth login` / `status` / `logout` | Sign in, show the account, forget the token (`whoami` = `auth status`) |
 | `project list` | Projects you belong to |
-| `project view SP` | Statuses, priorities, types, tags, custom fields and members |
+| `project view SP` | Statuses, priorities, types, tags, sprints, custom fields and members |
+| `sprint list SP [--state open]` | Sprints with their dates and progress |
+| `sprint view SP [sprint]` | Progress and burndown; the active sprint when none is named |
+| `sprint create SP Week 51 …` | Create a planned sprint |
+| `sprint edit SP Week 51 …` | Rename it, or change its goal or dates |
+| `sprint start SP Week 51` | Start a planned sprint |
+| `sprint close SP [--move-to "Week 52"]` | Close the active sprint, optionally carrying unfinished issues over |
+| `sprint delete SP Week 51 --yes` | Delete a sprint; its issues stay |
 | `issue list` | Search with filters and sorting |
 | `issue view SP-12 [--comments]` | Fields, links, description, optionally comments |
 | `issue create -p SP -t "Title" …` | Create an issue |
@@ -143,24 +150,40 @@ spectron issue list -a me -c opened,in_progress --sort due
 spectron issue list -p SP --updated-after 2026-11-23
 spectron issue list -p SP --resolved-after 2026-11-23 --resolved-before 2026-11-30
 spectron issue list -s "In review" -q login --sort -created -L 200
+spectron issue list -p SP --sprint active -c opened,in_progress
 ```
 
-Filters: `-p/--project`, `-s/--status`, `-c/--category` (`opened`, `in_progress`, `blocked`, `cancelled`, `finished`), `-a/--assignee` (`me`, `none`, email, id), `-q/--search` (title), and `--created-`, `--updated-`, `--resolved-`, `--due-` and `--start-` each with `-after` (inclusive) or `-before` (exclusive). `--sort` takes `created`, `updated`, `due`, `start` or `key`, with `-` for descending (default `-updated`). `-L/--limit` (default 50) fetches as many pages as needed. When more match, the text output says so and `--json` returns `nextCursor` for `--cursor`.
+Filters: `-p/--project`, `-s/--status`, `-c/--category` (`opened`, `in_progress`, `blocked`, `cancelled`, `finished`), `-a/--assignee` (`me`, `none`, email, id), `--sprint` (`active`, `none` for work in no planned or active sprint, or a sprint's name or id), `-q/--search` (title), and `--created-`, `--updated-`, `--resolved-`, `--due-` and `--start-` each with `-after` (inclusive) or `-before` (exclusive). `--sort` takes `created`, `updated`, `due`, `start` or `key`, with `-` for descending (default `-updated`). `-L/--limit` (default 50) fetches as many pages as needed. When more match, the text output says so and `--json` returns `nextCursor` for `--cursor`.
 
 ### Creating and editing
 
-Shared field options: `-t/--title`, `-d/--description` or `--description-file <file|->`, `-s/--status`, `--priority`, `--type`, `-a/--assignee`, `--parent SP-1`, `--tag` (repeat), `--start`, `--due` (dates like `2026-12-10`), and `--estimate` (`2h30m`, `90m`, or seconds).
+Shared field options: `-t/--title`, `-d/--description` or `--description-file <file|->`, `-s/--status`, `--priority`, `--type`, `-a/--assignee`, `--parent SP-1`, `--tag` (repeat), `--sprint` (repeat; a name, an id or `active`), `--start`, `--due` (dates like `2026-12-10`), and `--estimate` (`2h30m`, `90m`, or seconds).
 
 ```sh
 spectron issue create -p SP -t "Fix login redirect" --type Bug --priority High -a me --due 2026-12-05 --attach trace.log
 git log -1 --format=%B | spectron issue create -p SP -t "Follow up" --description-file -
 
 spectron issue edit SP-12 --add-tag backend --remove-tag triage
+spectron issue edit SP-12 --add-sprint active
 spectron issue edit SP-12 --clear due --clear assignee
 spectron issue edit SP-12 -t "New title" --expected-updated-at 2026-11-27T10:15:00.000Z
 ```
 
-On `edit`, `--tag` replaces all tags and `--add-tag`/`--remove-tag` adjust them. `--clear` empties `description`, `priority`, `type`, `assignee`, `parent`, `tags`, `start`, `due` or `estimate`. Adding or removing tags reads the issue first and refuses (`conflict`) if someone changed it in between. `--expected-updated-at` does the same for any edit.
+On `edit`, `--tag` replaces all tags and `--add-tag`/`--remove-tag` adjust them; `--sprint`, `--add-sprint` and `--remove-sprint` work the same way for sprints, and an issue can be in several. `--clear` empties `description`, `priority`, `type`, `assignee`, `parent`, `tags`, `sprints`, `start`, `due` or `estimate`. Adding or removing tags or sprints reads the issue first and refuses (`conflict`) if someone changed it in between. `--expected-updated-at` does the same for any edit.
+
+### Sprints
+
+```sh
+spectron sprint create SP Week 51 --goal "Sprint reports" --start 2026-12-14 --end 2026-12-18
+spectron issue edit SP-12 --add-sprint "Week 51"
+spectron sprint start SP Week 51
+spectron sprint view SP
+spectron sprint close SP --move-to "Week 52"
+```
+
+A sprint is named after the project key by its name, its id or `active`; a name with spaces needs no quotes there. `sprint view` and `sprint close` take the active sprint when none is named. `--start` and `--end` take a date (the whole day, UTC) or a date-time. `sprint edit` also takes `-n/--name` and `--clear goal`, `--clear start` or `--clear end`. `sprint list` takes `--state` (`planned`, `active`, `closed`, or `open` for planned and active) and `-L/--limit`.
+
+`sprint view` prints the progress and a burndown: the issues still open at the end of each day next to the ideal pace. A project runs one sprint at a time, so `sprint start` is refused while another one is active. `sprint close` keeps the sprint's issues in it as its record; `--move-to` also adds the unfinished ones to a planned sprint. `sprint delete` asks for confirmation, or takes `--yes`.
 
 ### Comments and mentions
 

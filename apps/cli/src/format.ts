@@ -24,6 +24,7 @@ export type Issue = {
   author: Person | null;
   parent: { id: string; key: string } | null;
   tags?: string[];
+  sprints?: (Named & { state: string })[];
   fields?: Record<string, unknown>;
   links?: IssueLink[];
   startAt: string | null;
@@ -51,8 +52,26 @@ export type ProjectDetail = Project & {
   priorities: Named[];
   types: Named[];
   tags: Named[];
+  sprints?: (Named & { state: string; startAt: string | null; endAt: string | null })[];
   fields: (Named & { type: string })[];
   members: Person[];
+};
+
+export type Sprint = Named & {
+  state: string;
+  goal: string;
+  startAt: string | null;
+  endAt: string | null;
+  completedAt: string | null;
+  issues: { total: number; done: number; open: number; cancelled: number };
+};
+export type SprintDetail = Sprint & {
+  burndown: {
+    startScope: number;
+    added: number;
+    approximate: boolean;
+    days: { date: string; remaining: number | null; ideal: number | null }[];
+  } | null;
 };
 
 export const day = (value: string | null | undefined) => (value ? value.slice(0, 10) : "");
@@ -130,6 +149,7 @@ export function issueDetail(issue: Issue) {
       ["Parent", issue.parent?.key],
       ["Tags", issue.tags?.join(", ")],
     ]),
+    facts([["Sprints", issue.sprints?.map((s) => (s.state === "closed" ? s.name : `${s.name} (${s.state})`)).join(", ")]]),
     facts([
       ["Start", day(issue.startAt)],
       ["Due", day(issue.dueAt)],
@@ -193,6 +213,61 @@ export function fileTable(files: StoredFile[], width?: number) {
   );
 }
 
+const sprintDone = (s: Sprint) => (s.issues.total ? `${s.issues.done}/${s.issues.total}` : "");
+export function sprintTable(sprints: Sprint[], width?: number) {
+  return table(
+    ["STATE", "START", "END", "DONE", "NAME"],
+    sprints.map((s) => [s.state, day(s.startAt), day(s.endAt), sprintDone(s), s.name]),
+    width,
+  );
+}
+
+/** One line for the outcome of a sprint command: `Week 50 · active · 2026-12-07 – 2026-12-11 · 3/7 done`. */
+export function sprintLine(s: Sprint) {
+  return [
+    s.name,
+    s.state,
+    s.startAt || s.endAt ? `${day(s.startAt) || "…"} – ${day(s.endAt) || "…"}` : "",
+    s.issues.total ? `${sprintDone(s)} done` : "no issues",
+  ].filter(Boolean).join(" · ");
+}
+
+export function sprintDetail(s: SprintDetail) {
+  const { issues, burndown } = s;
+  const lines = [
+    sprintLine(s),
+    ...(s.goal ? [`Goal: ${s.goal}`] : []),
+    ...(issues.total ? [`Issues: ${issues.done} done, ${issues.open} open${issues.cancelled ? `, ${issues.cancelled} cancelled` : ""}`] : []),
+    ...(s.completedAt ? [`Closed: ${day(s.completedAt)}`] : []),
+  ];
+  if (burndown?.days.length) {
+    const known = burndown.days.filter((d) => d.remaining !== null);
+    const peak = Math.max(burndown.startScope, ...known.map((d) => d.remaining!), 1);
+    const bar = (value: number) => "█".repeat(Math.round((value / peak) * 24));
+    lines.push(
+      "",
+      `Burndown: ${burndown.startScope} open at the start${burndown.added ? `, ${burndown.added} added later` : ""}`,
+      table(
+        ["DAY", "OPEN", "IDEAL", ""],
+        known.map((d) => [d.date, String(d.remaining), d.ideal === null ? "" : String(d.ideal), bar(d.remaining!)]),
+      ),
+      ...(burndown.approximate ? ["Some completion times weren't recorded; the last update stands in for them."] : []),
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Open sprints by name with their dates; closed ones only counted, as a project can have hundreds. */
+function sprintLines(sprints: NonNullable<ProjectDetail["sprints"]>) {
+  if (!sprints.length) return [];
+  const open = sprints.filter((s) => s.state !== "closed");
+  const closed = sprints.length - open.length;
+  const period = (s: (typeof sprints)[number]) => (s.startAt || s.endAt ? ` ${day(s.startAt) || "…"} – ${day(s.endAt) || "…"}` : "");
+  return [
+    `Sprints: ${[...open.map((s) => `${s.name} (${s.state}${period(s)})`), ...(closed ? [`${closed} closed`] : [])].join(", ")}`,
+  ];
+}
+
 export function projectDetail(p: ProjectDetail) {
   const list = (label: string, items: string[]) => (items.length ? [`${label}: ${items.join(", ")}`] : []);
   return [
@@ -204,6 +279,7 @@ export function projectDetail(p: ProjectDetail) {
     ...list("Priorities", p.priorities.map((x) => x.name)),
     ...list("Types", p.types.map((x) => x.name)),
     ...list("Tags", p.tags.map((x) => x.name)),
+    ...sprintLines(p.sprints ?? []),
     ...list("Custom fields", p.fields.map((f) => `${f.name} (${f.type})`)),
     ...(p.members.length ? ["", "Members:", ...p.members.map((m) => `  ${personLabel(m)}  ${m.id}`)] : []),
   ].join("\n");

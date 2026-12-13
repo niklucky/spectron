@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IssueSettings, IssueState } from "@spectron/shared";
-import { createIssueClassificationFilter } from "../src/lib/issue-classification-filter";
+import { createIssueClassificationFilter, createSprintFilter } from "../src/lib/issue-classification-filter";
 
 function option(projectId: string, id: string) {
   return { id, projectId, name: id, position: 0, color: null, isDefault: false, deletedAt: null };
@@ -69,4 +69,27 @@ test("Without Flow settings, explicit type and state selections still restrict t
   assert.ok(matches(first));
   assert.ok(!matches({ ...first, issueTypeId: null }));
   assert.ok(!matches({ ...first, stateId: "done", statusTrigger: "finished" }));
+});
+
+test("The sprint filter treats closed sprints as history", () => {
+  const sprint = (id: string, state: "planned" | "active" | "closed", deletedAt: string | null = null) =>
+    ({ id, projectId: "first", name: id, goal: "", state, startAt: null, endAt: null, completedAt: null, externalId: null, deletedAt });
+  const withSprints: Record<string, IssueSettings> = {
+    ...settings,
+    first: { ...settings.first!, sprints: [sprint("now", "active"), sprint("next", "planned"), sprint("old", "closed"), sprint("gone", "active", "2026-12-01T00:00:00.000Z")] },
+  };
+  const issues = [
+    { id: "running", sprintIds: ["old", "now"] },
+    { id: "queued", sprintIds: ["next"] },
+    { id: "left-over", sprintIds: ["old"] },
+    { id: "in-deleted", sprintIds: ["gone"] },
+    { id: "never", sprintIds: [] },
+    { id: "legacy" },
+  ];
+  const matching = (value: string | undefined) => issues.filter(createSprintFilter(value, withSprints)).map((issue) => issue.id);
+  assert.equal(matching(undefined).length, issues.length);
+  assert.deepEqual(matching("active"), ["running"]);
+  assert.deepEqual(matching("none"), ["left-over", "in-deleted", "never", "legacy"]);
+  assert.deepEqual(matching("old"), ["running", "left-over"]);
+  assert.deepEqual(matching("unknown"), []);
 });

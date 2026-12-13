@@ -292,6 +292,52 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.deepEqual(edited.tags, ["agents", "backend"]);
   edited = await json<Issue>(["issue", "edit", "SP-1", "--clear", "tags"]);
   assert.deepEqual(edited.tags, []);
+  // Sprints: by name or `active`; an issue can be in several.
+  type Planned = Issue & { sprints: { name: string; state: string }[] };
+  const running = await trpc<{ id: string }>("sprints.save", owner, { projectId: p.id, name: "Week 50", startAt: "2026-12-07T00:00:00.000Z", endAt: "2026-12-11T23:59:59.000Z" });
+  await trpc("sprints.save", owner, { projectId: p.id, name: "Week 51" });
+  await trpc("sprints.start", owner, { projectId: p.id, id: running.id });
+  let planned = await json<Planned>(["issue", "edit", "SP-1", "--sprint", "active", "--sprint", "week 51"]);
+  assert.deepEqual(planned.sprints.map((sprint) => [sprint.name, sprint.state]), [["Week 50", "active"], ["Week 51", "planned"]]);
+  assert.match(await ok(["issue", "view", "SP-1"]), /Sprints:\s+Week 50 \(active\), Week 51/);
+  assert.match(await ok(["project", "view", "SP"]), /Week 50/);
+  assert.deepEqual((await json<{ issues: Issue[] }>(["issue", "list", "-p", "SP", "--sprint", "active"])).issues.map((i) => i.key), ["SP-1"]);
+  assert.equal((await json<{ issues: Issue[] }>(["issue", "list", "-p", "SP", "--sprint", "none"])).issues.some((i) => i.key === "SP-1"), false);
+  planned = await json<Planned>(["issue", "edit", "SP-1", "--remove-sprint", "Week 50"]);
+  assert.deepEqual(planned.sprints.map((sprint) => sprint.name), ["Week 51"]);
+  planned = await json<Planned>(["issue", "edit", "SP-1", "--add-sprint", "active"]);
+  assert.deepEqual(planned.sprints.map((sprint) => sprint.name), ["Week 50", "Week 51"]);
+  assert.match((await cli(["issue", "edit", "SP-1", "--add-sprint", "Week 99"])).err, /Unknown sprint "Week 99"/);
+  assert.equal((await cli(["issue", "edit", "SP-1", "--sprint", "x", "--add-sprint", "y"])).code, 2);
+  planned = await json<Planned>(["issue", "edit", "SP-1", "--clear", "sprints"]);
+  assert.deepEqual(planned.sprints, []);
+  // Sprints themselves: planned, run and closed from the command line. A name with spaces needs no quotes.
+  type CliSprint = { id: string; name: string; state: string; goal: string; startAt: string | null; endAt: string | null; issues: { total: number; done: number; open: number } };
+  const made = await json<CliSprint>(["sprint", "create", "SP", "Week", "52", "--goal", "Reports", "--start", "2026-12-21", "--end", "2026-12-25"]);
+  assert.deepEqual([made.name, made.state, made.goal, made.startAt, made.endAt], ["Week 52", "planned", "Reports", "2026-12-21T00:00:00.000Z", "2026-12-25T23:59:59.000Z"]);
+  assert.match(await ok(["sprint", "create", "SP", "Later"]), /^Created Later · planned · no issues/);
+  assert.match(await ok(["sprint", "list", "SP"]), /active\s+2026-12-07\s+2026-12-11\s+Week 50\n[\s\S]*planned\s+2026-12-21\s+2026-12-25\s+Week 52/);
+  assert.deepEqual((await json<{ sprints: CliSprint[]; total: number }>(["sprint", "list", "SP", "--state", "planned"])).sprints.map((item) => item.name), ["Week 52", "Later", "Week 51"]);
+  const renamed = await json<CliSprint>(["sprint", "edit", "SP", "Week", "52", "--name", "Week 52b", "--clear", "goal", "--end", "2026-12-24"]);
+  assert.deepEqual([renamed.name, renamed.goal, renamed.startAt, renamed.endAt], ["Week 52b", "", "2026-12-21T00:00:00.000Z", "2026-12-24T23:59:59.000Z"]);
+  assert.equal((await cli(["sprint", "edit", "SP", "Week 52b"])).code, 2);
+  assert.equal((await cli(["sprint", "edit", "SP", "Week 52b", "--clear", "name"])).code, 2);
+  await json<Planned>(["issue", "edit", "SP-1", "--sprint", "active"]);
+  // No sprint named: the active one.
+  const viewed = await ok(["sprint", "view", "SP"]);
+  assert.match(viewed, /^Week 50 · active · 2026-12-07 – 2026-12-11 · 0\/1 done\nIssues: 0 done, 1 open/);
+  assert.match(viewed, /Burndown: /);
+  assert.equal((await json<CliSprint & { burndown: { days: unknown[] } | null }>(["sprint", "view", "SP", "Week", "51"])).burndown, null);
+  assert.match((await cli(["sprint", "start", "SP", "Week 51"])).err, /Close “Week 50” before starting another sprint/);
+  assert.match((await cli(["sprint", "view", "SP", "Week 99"])).err, /Week 99/);
+  const closedOut = await ok(["sprint", "close", "SP", "--move-to", "Week 51"]);
+  assert.match(closedOut, /^Closed Week 50 · closed · 2026-12-07 – 2026-12-11 · 0\/1 done\n1 unfinished issue added to Week 51\./);
+  assert.match(await ok(["sprint", "start", "SP", "Week", "51"]), /^Started Week 51 · active · /);
+  assert.equal((await cli(["sprint", "delete", "SP", "Later"])).code, 2);
+  assert.match(await ok(["sprint", "delete", "SP", "Later", "--yes"]), /^Deleted Later\./);
+  assert.deepEqual((await json<{ sprints: CliSprint[] }>(["sprint", "list", "SP"])).sprints.map((item) => [item.name, item.state]), [["Week 51", "active"], ["Week 52b", "planned"], ["Week 50", "closed"]]);
+  planned = await json<Planned>(["issue", "edit", "SP-1", "--clear", "sprints"]);
+  assert.deepEqual(planned.sprints, []);
   assert.equal((await cli(["issue", "edit", "SP-1"])).code, 2);
   assert.equal((await cli(["issue", "edit", "SP-1", "--clear", "title"])).code, 2);
   // Inherited property names are not fields, and nothing is written.

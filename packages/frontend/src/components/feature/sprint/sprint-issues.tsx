@@ -1,0 +1,132 @@
+import type { DragEvent } from "react";
+import type { IssueSettings } from "@spectron/shared";
+import { Avatar } from "../../ui/avatar";
+import { Icon } from "../../ui/icon";
+import { OptionMark } from "../../ui/option";
+import { StatusDot } from "../../ui/status";
+import { cn } from "../../ui/cn";
+import { estimateLabel, type SprintAssignee, type SprintIssue } from "./sprint-model";
+
+/** The drag payload: an issue's id, as on the board. */
+export const issueDragType = "application/x-spectron-issue";
+
+/**
+ * Issues as a list: one line each, the way a planning list reads. Priority,
+ * key and status open the line, the title takes the room, and tags, estimate
+ * and assignee close it. Keys share a width so titles line up.
+ *
+ * A line opens its issue. With `onDragStart` it can also be dragged to another
+ * list.
+ */
+export function SprintIssueList({
+  issues,
+  settings,
+  selectedId,
+  draggingId,
+  pending,
+  onOpen,
+  onDragStart,
+  onDragEnd,
+}: {
+  issues: SprintIssue[];
+  settings: IssueSettings | undefined;
+  selectedId: string;
+  draggingId: string | null;
+  /** Issues whose move is being saved: they wait before they can move again. */
+  pending: ReadonlySet<string>;
+  onOpen: (id: string) => void;
+  onDragStart?: ((issue: SprintIssue, event: DragEvent<HTMLLIElement>) => void) | undefined;
+  onDragEnd?: (() => void) | undefined;
+}) {
+  const keyWidth = issues.reduce((width, issue) => Math.max(width, issue.key.length), 0);
+  return (
+    <ul className="@container m-0 list-none p-0">
+      {issues.map((issue) => {
+        const state = settings?.states.find((item) => item.id === issue.stateId);
+        const priority = settings?.priorities.find((item) => item.id === issue.priorityId);
+        const tags = (issue.tagIds ?? []).map((id) => settings?.tags?.find((tag) => tag.id === id)).filter((tag) => !!tag);
+        const closed = state?.trigger === "finished" || state?.trigger === "cancelled";
+        const movable = !!onDragStart && !pending.has(issue.id);
+        return (
+          <li
+            key={issue.id}
+            data-sprint-issue
+            draggable={movable}
+            onDragStart={(event) => onDragStart?.(issue, event)}
+            onDragEnd={onDragEnd}
+            onClick={() => onOpen(issue.id)}
+            className={cn(
+              "group/row flex h-9 cursor-pointer items-center gap-2.5 px-3 text-sm select-none",
+              "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:outline-offset-[-2px] has-[[data-row-open]:focus-visible]:outline-accent",
+              selectedId === issue.id ? "bg-surface-2" : "hover:bg-[color-mix(in_srgb,var(--sp-surface-2)_70%,transparent)]",
+              draggingId === issue.id && "opacity-40",
+            )}
+          >
+            <span className="flex w-3.5 shrink-0 justify-center" title={priority ? `Priority: ${priority.name}` : "No priority"}>
+              {priority && <OptionMark kind="priority" option={priority} />}
+            </span>
+            <span className="mono shrink-0 text-xs text-ink-3" style={{ width: `${keyWidth}ch` }}>{issue.key}</span>
+            <span className="flex w-3.5 shrink-0 justify-center" title={state?.name}>
+              <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={10} />
+            </span>
+            <button
+              type="button"
+              data-row-open
+              aria-current={selectedId === issue.id || undefined}
+              aria-label={`${issue.key} ${issue.title}`}
+              aria-description={[state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpen(issue.id);
+              }}
+              className={cn("min-w-0 flex-1 cursor-pointer truncate text-left focus-visible:outline-none", closed ? "text-ink-3" : "text-ink")}
+            >
+              {issue.title}
+            </button>
+            {tags.slice(0, 2).map((tag) => (
+              <span key={tag.id} className="inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline @max-[640px]:hidden" title={`Tag: ${tag.name}`}>
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
+                <span className="truncate">{tag.name}</span>
+              </span>
+            ))}
+            {tags.length > 2 && (
+              <span className="shrink-0 text-xs text-ink-3 @max-[640px]:hidden" title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
+            )}
+            <span className="w-12 shrink-0 text-right text-xs text-ink-3 tabular-nums @max-[420px]:hidden" title={issue.estimateTime ? "Estimate" : undefined}>
+              {issue.estimateTime ? estimateLabel(issue.estimateTime) : ""}
+            </span>
+            {issue.assignee ? (
+              <Avatar name={issue.assignee.name} image={issue.assignee.image} size="sm" title={`Assignee: ${issue.assignee.name}`} />
+            ) : (
+              <span className="inline-grid size-5 shrink-0 place-items-center rounded-full text-ink-3 shadow-[inset_0_0_0_1px_var(--sp-line-2)]" title="Unassigned">
+                <Icon name="user" size={11} />
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** The first people of a sprint as overlapping avatars, and how many more there are. */
+export function AssigneeStack({ people, shown = 2, className = "" }: { people: SprintAssignee[]; shown?: number; className?: string }) {
+  if (!people.length) return null;
+  const rest = people.length - shown;
+  const names = people.map((person) => `${person.name} (${person.issues})`).join(", ");
+  return (
+    <span role="img" aria-label={`Assignees: ${names}`} title={names} className={cn("flex shrink-0 items-center", className)}>
+      {people.slice(0, shown).map((person, index) => (
+        // Named once on the group; each avatar would repeat it.
+        <span key={person.id} aria-hidden="true" className={cn("flex rounded-full shadow-[0_0_0_1.5px_var(--sp-surface)]", index > 0 && "-ml-1.5")}>
+          <Avatar name={person.name} image={person.image} size="sm" title="" />
+        </span>
+      ))}
+      {rest > 0 && (
+        <span aria-hidden="true" className="relative -ml-1.5 inline-grid h-5 min-w-5 place-items-center rounded-full bg-surface-3 px-1 text-[9.5px] font-semibold text-ink-2 shadow-[0_0_0_1.5px_var(--sp-surface)] tabular-nums">
+          +{rest}
+        </span>
+      )}
+    </span>
+  );
+}

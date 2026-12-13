@@ -27,6 +27,9 @@ import {
   isPendingJiraField,
   jiraProjectFieldType,
   commentText,
+  isJiraListTarget,
+  jiraSprintsTarget,
+  parseJiraSprints,
   type JiraConfigInput,
   type JiraMappings,
   type JiraMappingChanges,
@@ -35,6 +38,7 @@ import {
 import { importBuiltIn, exportBuiltIn } from "./jira-fields";
 import { issueAccess, IssueInputError, IssueConflictError, issueTagIds, nextOptionPosition, setIssueTags } from "../issues";
 import { validateFieldValues } from "../fields";
+import { importJiraSprints } from "../sprints";
 import type { FileService } from "../files";
 import {
   JiraClient,
@@ -139,7 +143,9 @@ function remoteIssue(row: JiraIssue, mappings: JiraMappings) {
     assignee: f.assignee?.accountId ?? null,
     ...Object.fromEntries(
       Object.keys(mappings.fields)
-        .filter((id) => mappings.fields[id] && !isPendingJiraField(mappings.fields[id]))
+        // Sprints are kept out: closing a sprint in Jira rewrites the field on every issue
+        // in it, which must not read as a Jira edit that conflicts with local ones.
+        .filter((id) => mappings.fields[id] && !isPendingJiraField(mappings.fields[id]) && mappings.fields[id] !== jiraSprintsTarget)
         .map((id) => [id, f[id] ?? null]),
     ),
   };
@@ -636,7 +642,7 @@ export function createJiraService(
       };
       const fieldValues: FieldValues = { ...existing?.fieldValues };
       for (const [external, localId] of Object.entries(c.mappings.fields)) {
-        if (!localId || localId === "issue:tags") continue;
+        if (!localId || isJiraListTarget(localId)) continue;
         const native = builtInIssueField(localId);
         if (native) {
           const converted = importBuiltIn(localId, remote.fields[external]);
@@ -712,12 +718,31 @@ export function createJiraService(
       if (values.description.length > ISSUE_DESCRIPTION_MAX_LENGTH)
         throw new IssueInputError(`Jira description has ${values.description.length} characters; Spectron allows ${ISSUE_DESCRIPTION_MAX_LENGTH.toLocaleString("en-US")}.`);
       const snapshot = remoteIssue(remote, c.mappings);
+      // Jira owns the membership of its sprints, so they follow Jira even when
+      // the rest of the issue waits on a local edit. Without the field in the
+      // response, an issue in no sprint can't be told from an incomplete one.
+      const sprintField = Object.keys(c.mappings.fields).find(id => c.mappings.fields[id] === jiraSprintsTarget);
+      const remoteSprints = sprintField && sprintField in remote.fields ? parseJiraSprints(remote.fields[sprintField]) : undefined;
+      if (remoteSprints === null)
+        throw new IssueInputError(`Jira field ${sprintField} is not a sprint list. Map another field to Sprints or ignore it.`);
+      const syncSprints = async (issueId: string) => remoteSprints ? importJiraSprints(tx, c.projectId, issueId, remoteSprints) : undefined;
+      const recordSprints = async (issueId: string, change: Awaited<ReturnType<typeof syncSprints>>) => {
+        if (change?.changed)
+          await tx.insert(s.issueHistory).values({
+            issueId, actorUserId: userId, action: "updated",
+            changes: { sprintIds: { before: change.before, after: change.after } },
+          });
+      };
       if (
         existing &&
         !options.overwriteLocal &&
         !shouldImport(rec, localIssue(existing, oldTagIds), snapshot)
-      )
+      ) {
+        const change = await syncSprints(existing.id);
+        await recordSprints(existing.id, change);
+        if (change?.changed) await webhooks?.issueSprintsChanged(tx, { type: "system" }, existing, change.before, change.after);
         return existing;
+      }
       let row: typeof s.issue.$inferSelect;
       if (existing) {
         const contentUnchanged =
@@ -763,16 +788,21 @@ export function createJiraService(
           .returning()) as [typeof s.issue.$inferSelect];
       }
       await setIssueTags(tx, c.projectId, row.id, tagIds);
+      const sprints = await syncSprints(row.id);
       if (!existing || stable(localIssue(existing, oldTagIds)) !== stable(localIssue(row, tagIds)))
         await tx.insert(s.issueHistory).values({
           issueId: row.id,
           actorUserId: userId,
           action: existing ? "updated" : "created",
-          changes: historyChanges(
-            existing ? localIssue(existing, oldTagIds) : {},
-            localIssue(row, tagIds),
-          ),
+          changes: {
+            ...historyChanges(
+              existing ? localIssue(existing, oldTagIds) : {},
+              localIssue(row, tagIds),
+            ),
+            ...(sprints?.changed ? { sprintIds: { before: existing ? sprints.before : null, after: sprints.after } } : {}),
+          },
         });
+      else await recordSprints(row.id, sprints);
       await remember(
         tx,
         c,
@@ -783,6 +813,8 @@ export function createJiraService(
         snapshot,
       );
       await webhooks?.issueChanged(tx, { type: "system" }, row, existing);
+      // A new issue's sprints are in its issue.created snapshot.
+      if (existing && sprints?.changed) await webhooks?.issueSprintsChanged(tx, { type: "system" }, row, sprints.before, sprints.after);
       return row;
     });
   }
@@ -1359,7 +1391,7 @@ export function createJiraService(
               if (kind === "fields" && (id === null || isPendingJiraField(id))) continue;
               if (typeof id !== "string" || !id)
                 throw new IssueInputError("Invalid mapping.");
-              if (kind === "fields" && (builtInIssueField(id) || id === "issue:tags")) continue;
+              if (kind === "fields" && (builtInIssueField(id) || isJiraListTarget(id))) continue;
               if (kind === "users") {
                 const [m] = await tx
                   .select()
@@ -1433,7 +1465,7 @@ export function createJiraService(
               "Map either Original estimate or Time tracking, not both.",
             );
           for (const [externalId, id] of Object.entries(mappings.fields))
-            if (id && !isPendingJiraField(id) && id !== "issue:tags" && !builtInIssueField(id))
+            if (id && !isPendingJiraField(id) && !isJiraListTarget(id) && !builtInIssueField(id))
               await tx
                 .update(s.projectField)
                 .set({ externalId })
@@ -1776,7 +1808,7 @@ export function createJiraService(
         let writableFields: Set<string> | undefined;
         const previousValues = (before.fieldValues ?? {}) as FieldValues;
         for (const [external, localId] of Object.entries(c.mappings.fields)) {
-          if (localId === "issue:tags" || isPendingJiraField(localId)) continue;
+          if (isJiraListTarget(localId) || isPendingJiraField(localId)) continue;
           const native = localId ? builtInIssueField(localId) : undefined;
           if (native) {
             const value = local[native.key];

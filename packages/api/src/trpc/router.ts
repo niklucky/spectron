@@ -1,5 +1,5 @@
 import { agentCommands } from '@spectron/shared';
-import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
+import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SPRINTS_MAX, SPRINT_GOAL_MAX_LENGTH, SPRINT_NAME_MAX_LENGTH } from "@spectron/shared";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -137,6 +137,7 @@ const invitationToken = z
   .strict();
 const issueScope = z.object({ projectId: applicationId }).strict();
 const issueRef = issueScope.extend({ id: applicationId });
+const sprintDate = z.iso.datetime({ offset: true }).nullable();
 const sentrySettings = issueScope.extend({
   baseUrl: z.string().trim().max(200),
   organization: z.string().trim().min(1).max(64),
@@ -159,6 +160,7 @@ const issueFields = z
     priorityId: applicationId.nullable(),
     issueTypeId: applicationId.nullable(),
     tagIds: z.array(applicationId).max(100),
+    sprintIds: z.array(applicationId).max(ISSUE_SPRINTS_MAX),
   })
   .strict();
 const optionRef = issueScope.extend({
@@ -428,6 +430,25 @@ export const appRouter = t.router({
         }),
       )
       .mutation(({ ctx, input }) => ctx.fields.save(ctx.userId, input)),
+  }),
+  sprints: t.router({
+    save: authenticated
+      .input(
+        issueScope.extend({
+          id: applicationId.optional(),
+          name: z.string().trim().min(1).max(SPRINT_NAME_MAX_LENGTH),
+          goal: z.string().max(SPRINT_GOAL_MAX_LENGTH).optional(),
+          startAt: sprintDate.optional(),
+          endAt: sprintDate.optional(),
+        }),
+      )
+      .mutation(({ ctx, input }) => ctx.sprints.save(ctx.userId, input)),
+    start: authenticated.input(issueRef).mutation(({ ctx, input }) => ctx.sprints.start(ctx.userId, input)),
+    close: authenticated
+      .input(issueRef.extend({ moveOpenTo: applicationId.nullable().optional() }))
+      .mutation(({ ctx, input }) => ctx.sprints.close(ctx.userId, input)),
+    remove: authenticated.input(issueRef).mutation(({ ctx, input }) => ctx.sprints.remove(ctx.userId, input)),
+    burndown: authenticated.input(issueRef).query(({ ctx, input }) => ctx.sprints.burndown(ctx.userId, input)),
   }),
   jira: t.router({
     test: authenticated.input(issueScope.extend({ config: jiraConfig })).mutation(({ ctx, input }) => ctx.jira.test(ctx.userId, input.projectId, input.config)),

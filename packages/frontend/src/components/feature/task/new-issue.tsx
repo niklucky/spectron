@@ -76,6 +76,7 @@ export function NewIssue({
   issues,
   stateId,
   stateName,
+  sprintId,
   fileActions,
   initialFiles,
   loadMembers,
@@ -96,6 +97,8 @@ export function NewIssue({
   stateId?: string | null | undefined;
   /** That state's name, when it isn't the project default. */
   stateName?: string | undefined;
+  /** The sprint the issue joins, when it was started from a board that shows only the current sprint. */
+  sprintId?: string | undefined;
   fileActions: Pick<IssueFileActions, "upload" | "limits">;
   initialFiles?: File[] | undefined;
   loadMembers: (projectId: string) => Promise<ProjectMemberSummary[]>;
@@ -124,7 +127,9 @@ export function NewIssue({
   const lock = useRef(false);
   // The Chat view shows the text and the files, not what else the form set; the question says so when such fields would go too.
   const held = formDraft.current;
-  const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft, stateId && destination.id === project ? stateId : "");
+  // Only this project's board knows the sprint; a draft moved to another project starts without it.
+  const sprint = sprintId && destination.id === project ? (settings[project]?.sprints ?? []).find((item) => item.id === sprintId && !item.deletedAt && item.state !== "closed") : undefined;
+  const carried = view === "chat" && !!held && held.projectId === destination.id && draftHasFields(held.draft, stateId && destination.id === project ? stateId : "", sprint?.id);
   // Anything typed or attached is a draft: the Chat view asks before leaving it, as the form does for its own.
   const drafted = view === "chat" && (carried || !!message.trim() || files.files.length > 0);
   const [confirming, setConfirming] = useState(false);
@@ -230,6 +235,8 @@ export function NewIssue({
         onProjectChange={setProjectId}
         files={files}
         stateName={stateName}
+        // A form that was opened may have taken the issue out of the sprint.
+        sprintName={sprint && (held?.projectId !== destination.id || !!held.draft.fields.sprintIds?.includes(sprint.id)) ? sprint.name : undefined}
         switcher={switcher}
         question={
           asking ? (
@@ -249,7 +256,8 @@ export function NewIssue({
             // Its text too: the message made from the form is not read as a first message, which would
             // put the title into the description a second time.
             const kept = formDraft.current?.projectId === destination.id ? formDraft.current : null;
-            const fields = kept ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : {};
+            // A form that was opened decides the sprints itself, the board's one included; a plain message takes the board's.
+            const fields = kept ? draftSetFields(kept.draft, settings[destination.id] ?? noSettings) : sprint ? { sprintIds: [sprint.id] } : {};
             const { title, description } = kept ? textOf(text, kept) : firstDraftFields(text);
             const prepared = await files.prepare(destination.id, description, onProgress);
             onProgress("Creating issue…");
@@ -266,7 +274,7 @@ export function NewIssue({
       settings={settings[destination.id] ?? noSettings}
       issues={issues}
       members={members}
-      seed={fromColumn ? { stateId } : undefined}
+      seed={fromColumn || sprint ? { ...(fromColumn ? { stateId } : {}), ...(sprint ? { sprintIds: [sprint.id] } : {}) } : undefined}
       draft={formStart}
       heading={
         <>
