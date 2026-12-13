@@ -220,7 +220,8 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
       </div>
       {error && <p role="alert" className="shrink-0 px-3.5 py-2 text-xs text-bad hairline-b">{error}</p>}
       {/* The list scrolls under the search box: a project can have dozens of epics. */}
-      <div ref={list} id={id} role="listbox" aria-label={searching ? "Matching issues" : "Suggested issues"} aria-busy={saving} className="flex max-h-[26rem] min-h-0 flex-col overflow-y-auto p-1.5 [&>*]:shrink-0">
+      {/* Not a Tab stop of its own, which a scrolling box otherwise is: the keys are handled in the search box. */}
+      <div ref={list} tabIndex={-1} id={id} role="listbox" aria-label={searching ? "Matching issues" : "Suggested issues"} aria-busy={saving} className="flex max-h-[26rem] min-h-0 flex-col overflow-y-auto p-1.5 [&>*]:shrink-0">
         {groups.map(({ group, rows }, groupIndex) => {
           const label = groupLabel[group];
           const options = rows.map(({ match: { issue: candidate, snippet }, index }) => {
@@ -235,6 +236,8 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
               aria-selected={index === current}
               aria-checked={selected}
               aria-disabled={saving}
+              // The type and the state are icons: said here for those who do not see them.
+              aria-description={[settings.issueTypes?.find(t => t.id === candidate.issueTypeId)?.name, state?.name].filter(Boolean).join(", ") || undefined}
               className={cn(option, snippet ? "flex-col justify-center gap-0.5 py-1.5" : "h-9 items-center")}
               onMouseMove={() => { if (index !== current) setActive(candidate.id); }}
               // Keep focus in the search box, so the keyboard still works if the save fails.
