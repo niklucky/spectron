@@ -138,13 +138,17 @@ const DAY = 86_400_000;
 
 /**
  * Open issues per day over a sprint: from its start to its planned end, or to
- * when it was closed (now, while it runs) if that is later. Days are UTC. A
+ * when it was closed (now, while it runs) if that is later. Days are UTC
+ * unless `utcOffsetMinutes` (minutes east of UTC) names the reader's time
+ * zone, so the chart's days are the days they see the sprint's dates in. A
  * sprint that hasn't started has no burndown.
  */
+export const SPRINT_UTC_OFFSET_MAX = 14 * 60;
 export function sprintBurndown(
   sprint: Pick<Sprint, "state" | "startAt" | "endAt" | "completedAt">,
   issues: SprintBurndownIssue[],
   now: Date = new Date(),
+  utcOffsetMinutes = 0,
 ): Omit<SprintBurndown, "approximate"> | null {
   const start = time(sprint.startAt);
   if (sprint.state === "planned" || start === null) return null;
@@ -152,7 +156,9 @@ export function sprintBurndown(
   // What is known ends when the sprint was closed, or now.
   const known = sprint.state === "closed" ? time(sprint.completedAt) ?? plannedEnd ?? now.getTime() : now.getTime();
   const last = Math.max(known, plannedEnd ?? known, start);
-  const day = (value: number) => Math.floor(value / DAY);
+  const offset = utcOffsetMinutes * 60_000;
+  // Days by the reader's clock: the number of the day an instant falls in, and the instant a day ends.
+  const day = (value: number) => Math.floor((value + offset) / DAY);
   const count = Math.min(day(last) - day(start) + 1, SPRINT_BURNDOWN_MAX_DAYS);
   const joined = issues.map((issue) => ({ at: time(issue.addedAt) ?? -Infinity, closed: time(issue.closedAt) ?? Infinity }));
   // An issue planned in before the sprint started, or within its first minute, is part of the starting scope.
@@ -165,9 +171,9 @@ export function sprintBurndown(
       : Math.round(startScope * Math.max(0, 1 - (at - start) / (plannedEnd - start)) * 10) / 10;
   const days: SprintBurndownDay[] = [];
   for (let index = 0; index < count; index++) {
-    const end = (day(start) + index + 1) * DAY;
+    const end = (day(start) + index + 1) * DAY - offset;
     days.push({
-      date: new Date(end - 1).toISOString().slice(0, 10),
+      date: new Date(end - 1 + offset).toISOString().slice(0, 10),
       // Today's point is where things stand now; a closed sprint's last day ends when it was closed.
       remaining: end - DAY > known ? null : remainingAt(Math.min(end, Math.max(known, start))),
       ideal: idealAt(Math.min(end, plannedEnd ?? end)),

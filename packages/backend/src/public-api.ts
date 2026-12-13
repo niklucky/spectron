@@ -571,8 +571,19 @@ export function createPublicApiService(db: Database, appURL: string) {
         if (lower(ref) === "active") where.push(inSprint(eq(sprint.state, "active")));
         // Closed sprints are history: an issue left over from one is not planned anywhere.
         else if (lower(ref) === "none") where.push(sql`not ${inSprint(inArray(sprint.state, ["planned", "active"]))}`);
-        // An unknown sprint matches nothing; it must not widen the search.
-        else where.push(inSprint(or(eq(sprint.id, ref), sql`lower(${sprint.name}) = ${lower(ref)}`)));
+        else {
+          // An id names that sprint alone. A name can repeat over the years, so in each project it
+          // names the sprint `pickSprint` would choose: an open one, else the latest closed one.
+          const named = await db.select().from(sprint).where(and(
+            inArray(sprint.projectId, scope.map((p) => p.id)), isNull(sprint.deletedAt),
+            or(eq(sprint.id, ref), sql`lower(${sprint.name}) = ${lower(ref)}`),
+          ));
+          const chosen = new Map<string, string>();
+          for (const row of named.map(sprintFromRow).sort(compareSprints))
+            if (row.id === ref || !chosen.has(row.projectId)) chosen.set(row.projectId, row.id);
+          // An unknown sprint matches nothing; it must not widen the search.
+          where.push(chosen.size ? inSprint(inArray(sprint.id, [...chosen.values()])) : sql`false`);
+        }
       }
       if (input.externalKey !== undefined)
         where.push(ilike(issue.externalKey, escapeLike(input.externalKey.trim())));

@@ -303,7 +303,8 @@ function Workspace({
       start: async (id) => { await done(trpc.sprints.start.mutate({ projectId, id })); },
       close: async (id, moveOpenTo) => (await done(trpc.sprints.close.mutate({ projectId, id, moveOpenTo }))).moved,
       remove: async (id) => { await done(trpc.sprints.remove.mutate({ projectId, id })); },
-      burndown: (id) => trpc.sprints.burndown.query({ projectId, id }),
+      // Days as this browser shows the sprint's dates.
+      burndown: (id) => trpc.sprints.burndown.query({ projectId, id, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
     };
   }, [workspace.project, workspace.refreshSnapshot]);
   const task = workspace.task;

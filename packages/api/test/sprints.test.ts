@@ -206,6 +206,15 @@ test("Sprints: plan, start, close with carry-over, and issues in several sprints
   assert.deepEqual(await search("sprint=Week%2051"), ["For next week"]);
   assert.deepEqual(await search(`sprint=${first.id}`), ["Done in time", "Runs late, still", "Dropped"]);
   assert.deepEqual(await search("sprint=No%20such%20sprint"), []);
+  // Names repeat over the years: a name means the open sprint, as it does everywhere else, not also an
+  // old closed one of the same name. Its id still names the old one.
+  const old = await call<Sprint>("sprints.save", owner, { projectId: p.id, name: "Week 51" });
+  await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Last year's work", sprints: [old.id] }, 201);
+  await pool.query("UPDATE sprints SET state = 'closed', completed_at = '2025-12-19T15:00:00Z' WHERE id = $1", [old.id]);
+  assert.deepEqual(await search("sprint=week%2051"), ["For next week"]);
+  assert.deepEqual(await search(`sprint=${old.id}`), ["Last year's work"]);
+  await call("sprints.remove", owner, { projectId: p.id, id: old.id });
+  await pool.query("UPDATE issues SET deleted_at = now() WHERE project_id = $1 AND title = 'Last year''s work'", [p.id]);
   const planned = await v1<PublicIssue>("PATCH", `/issues/${backlog.key}`, { sprints: ["active", second.id] });
   assert.deepEqual(planned.sprints.map((sprint) => sprint.name), ["Week 50 (Dec)", "Week 51"]);
   assert.deepEqual((await v1<PublicIssue>("GET", `/issues/${backlog.key}`)).sprints.map((sprint) => sprint.state), ["active", "planned"]);
@@ -232,7 +241,12 @@ test("Sprints: plan, start, close with carry-over, and issues in several sprints
   assert.deepEqual(sprintsOf(late.id), [first.id, second.id].sort());
   assert.deepEqual(sprintsOf(done.id), [first.id]);
   assert.deepEqual(sprintsOf(dropped.id), [first.id]);
-  assert.equal(after.find((issue) => issue.id === late.id)!.updatedAt, lateBefore.updatedAt, "carry-over is not an edit of the issue");
+  // The carried issue records the change and is a new version: a save based on its sprints as they
+  // were (an issue left open, a script that read it earlier) is refused instead of undoing the carry-over.
+  assert.notEqual(after.find((issue) => issue.id === late.id)!.updatedAt, lateBefore.updatedAt);
+  await refused("issues.update", owner, { projectId: p.id, id: late.id, expectedUpdatedAt: lateBefore.updatedAt, sprintIds: [first.id] }, /changed/);
+  const carriedHistory = (await pool.query("SELECT changes FROM issue_history WHERE issue_id = $1 ORDER BY created_at DESC LIMIT 1", [late.id])).rows[0].changes;
+  assert.deepEqual(carriedHistory, { sprintIds: { before: [first.id], after: [first.id, second.id].sort() } });
   assert.deepEqual(await call("sprints.close", owner, { projectId: p.id, id: first.id }), { sprint: closed.sprint, moved: 0 });
   await refused("sprints.start", owner, { projectId: p.id, id: first.id }, /This sprint is closed/);
   // Work left only in a closed sprint is no longer planned anywhere.
@@ -250,7 +264,10 @@ test("Sprints: plan, start, close with carry-over, and issues in several sprints
   assert.ok(removed.deletedAt, "a deleted sprint stays readable so history can name it");
   assert.deepEqual((await list()).find((issue) => issue.id === late.id)!.sprintIds, [first.id]);
   assert.deepEqual((await v1<{ sprints: { name: string }[] }>("GET", "/projects/SP")).sprints.map((sprint) => sprint.name), ["Week 50 (Dec)"]);
-  await refused("issues.update", owner, { projectId: p.id, id: late.id, expectedUpdatedAt: lateBefore.updatedAt, sprintIds: [second.id] });
+  // The issue recorded that it left the sprint, and a deleted sprint can't be given to an issue again.
+  const lateNow = (await list()).find((issue) => issue.id === late.id)!;
+  assert.notEqual(lateNow.updatedAt, after.find((issue) => issue.id === late.id)!.updatedAt);
+  await refused("issues.update", owner, { projectId: p.id, id: late.id, expectedUpdatedAt: lateNow.updatedAt, sprintIds: [second.id] });
   const changes = (await pool.query("SELECT changes FROM project_history WHERE entity_type = 'sprint' AND entity_id = $1 ORDER BY created_at", [first.id])).rows;
   assert.ok(changes.length >= 4, "creating, renaming, starting and closing a sprint are in the project's history");
   assert.equal(JSON.stringify(changes.at(-1)).includes("carriedOver"), true);
@@ -378,8 +395,10 @@ test("Sprints from Jira: the stored JSON becomes sprints, and imports keep them 
   const before = rows.get("Stale")!;
   await jira.import("owner", p.id, "100");
   rows = await byTitle();
-  // Jira still lists sprint 2 as running for this issue, so its state follows Jira again.
-  assert.equal(week("Week 2", (await issues.settings("owner", p.id)).sprints!).state, "active");
+  // This payload still lists sprint 2 as running. A sprint never moves backwards on an import, so one
+  // closed here (or by a fresher payload) stays closed and keeps when it was closed.
+  const kept = week("Week 2", (await issues.settings("owner", p.id)).sprints!);
+  assert.deepEqual([kept.state, kept.completedAt], ["closed", "2026-11-13T15:00:00.000Z"]);
   assert.deepEqual(rows.get("Stale")!.sprintIds, before.sprintIds);
 
   // Sprints made here live next to Jira's: an import replaces only what Jira owns.
@@ -479,6 +498,16 @@ test("Burndown: what was left at the end of each day, against a straight line to
   assert.deepEqual(late.days.map((day) => day.date), ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]);
   assert.deepEqual(late.days.map((day) => day.remaining), [3, 3, 2, 2, 2, 2, 2]);
   assert.deepEqual(late.days.slice(-3).map((day) => day.ideal), [0, 0, 0]);
+  // A sprint planned by Moscow days (UTC+3) is drawn by Moscow days when the reader's offset is given: Monday to
+  // Friday, with Tuesday's finish at 01:00 local counted on Tuesday. By UTC days it would start on Sunday.
+  const moscow = sprint({ startAt: "2026-12-06T21:00:00.000Z", endAt: "2026-12-11T20:59:59.000Z" });
+  const local = [{ addedAt: null, closedAt: "2026-12-07T22:00:00.000Z" }, { addedAt: null, closedAt: null }];
+  const evening = new Date("2026-12-08T15:00:00.000Z");
+  assert.deepEqual(
+    sprintBurndown(moscow, local, evening, 180)!.days.map((day) => [day.date, day.remaining]),
+    [["2026-12-07", 2], ["2026-12-08", 1], ["2026-12-09", null], ["2026-12-10", null], ["2026-12-11", null]],
+  );
+  assert.equal(sprintBurndown(moscow, local, evening)!.days[0]!.date, "2026-12-06");
   // A sprint that has not started has nothing to draw.
   assert.equal(sprintBurndown(sprint({ state: "planned" }), issues, now), null);
   assert.equal(sprintBurndown(sprint({ startAt: null }), issues, now), null);

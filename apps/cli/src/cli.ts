@@ -668,7 +668,13 @@ const commands: Command[] = [
       if (ctx.json) return ctx.data(closed);
       ctx.out(`Closed ${sprintLine(closed)}`);
       if (closed.carriedOver.to) ctx.out(`${closed.carriedOver.count} unfinished ${closed.carriedOver.count === 1 ? "issue" : "issues"} added to ${closed.carriedOver.to.name}.`);
-      else if (closed.issues.open) ctx.note(`${closed.issues.open} unfinished ${closed.issues.open === 1 ? "issue is" : "issues are"} in no open sprint now.`);
+      // They may already be planned elsewhere, so this says only what was done here.
+      else if (closed.issues.open) {
+        const count = `${closed.issues.open} unfinished ${closed.issues.open === 1 ? "issue" : "issues"}`;
+        ctx.note(moveTo
+          ? `${count}: already in ${moveTo}, nothing to add.`
+          : `${count} not carried over. Those left unplanned: spectron issue list -p ${ctx.args[0]} --sprint none`);
+      }
     },
   },
   {

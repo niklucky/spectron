@@ -12,13 +12,14 @@ import {
   type SprintBurndown,
   type SprintInput,
   type SprintProgress,
+  type SprintState,
 } from "@spectron/shared";
 import { historyChanges } from "./history-changes";
 import { issueAccess, IssueInputError } from "./issues";
 import { ProjectAccessError } from "./projects";
 import { domainWebhookActor, type WebhookActorType, type WebhookEmitter } from "./webhooks/emitter";
 
-const { sprint, issueSprint, issue, issueState, projectHistory } = schema;
+const { sprint, issueSprint, issue, issueHistory, issueState, projectHistory } = schema;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Row = typeof sprint.$inferSelect;
 
@@ -82,11 +83,34 @@ export async function setIssueSprints(tx: Tx, projectId: string, issueId: string
     await tx.insert(issueSprint).values(added.map((sprintId) => ({ projectId, issueId, sprintId, addedAt })));
 }
 
+const sprintStateRank: Record<SprintState, number> = { planned: 0, active: 1, closed: 2 };
+
+/**
+ * Records a change of an issue's sprints that was not a save of the issue: a
+ * carry-over, a deleted sprint, an import. The issue gets a history entry and
+ * a new `updatedAt`, so a save based on its sprints as they were is refused
+ * as a conflict instead of undoing the change. Returns the issue as it is now.
+ */
+export async function recordIssueSprints(
+  tx: Tx, actorUserId: string, row: typeof issue.$inferSelect, before: string[], after: string[],
+): Promise<typeof issue.$inferSelect> {
+  const [updated] = await tx.update(issue)
+    .set({ updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)) })
+    .where(eq(issue.id, row.id)).returning();
+  await tx.insert(issueHistory).values({
+    issueId: row.id, actorUserId, action: "updated", createdAt: updated!.updatedAt,
+    changes: { sprintIds: { before: [...before].sort(), after: [...after].sort() } },
+  });
+  return updated!;
+}
+
 /**
  * Brings an imported issue's Jira sprints in line with Jira: creates or
  * updates each sprint by its Jira id, then replaces the issue's membership of
  * Jira sprints. Sprints made in Spectron are left alone, and so is a Jira
- * sprint that was deleted here. Returns the issue's sprints before and after.
+ * sprint that was deleted here. A sprint never moves backwards: one started
+ * or closed here stays so while Jira still lists it as earlier, since sprints
+ * are not sent to Jira. Returns the issue's sprints before and after.
  */
 export async function importJiraSprints(tx: Tx, projectId: string, issueId: string, remote: JiraSprint[]) {
   const before = await issueSprintIds(tx, issueId);
@@ -106,6 +130,11 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
     };
     const existing = known.find((row) => row.externalId === item.id);
     if (existing?.deletedAt) continue;
+    if (existing && sprintStateRank[existing.state] > sprintStateRank[values.state]) {
+      values.state = existing.state;
+      values.startAt ??= existing.startAt;
+      values.completedAt = existing.completedAt;
+    }
     if (!existing) {
       const [created] = await tx.insert(sprint).values({ projectId, externalId: item.id, ...values }).returning({ id: sprint.id });
       wanted.push(created!.id);
@@ -232,8 +261,8 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
     /**
      * Closes the active sprint. Its issues stay in it for the record. With
      * `moveOpenTo`, the issues that are not finished or cancelled are also added
-     * to that sprint, which is how they read as carried over. The move is one
-     * project change, not an edit of each issue: it doesn't mark them unread.
+     * to that sprint, which is how they read as carried over. Each carried issue
+     * records that its sprints changed, as any other change of them would.
      */
     async close(
       userId: string,
@@ -251,7 +280,7 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
         let carried: (typeof issue.$inferSelect)[] = [];
         if (input.moveOpenTo) {
           target = input.moveOpenTo === before.id ? undefined : await find(tx, input.projectId, input.moveOpenTo).catch(() => undefined);
-          if (!target || target.state === "closed") throw new IssueInputError("Move unfinished issues to a planned sprint.");
+          if (!target || target.state !== "planned") throw new IssueInputError("Move unfinished issues to a planned sprint.");
           const open = await tx.select({ id: issue.id, issue }).from(issueSprint)
             .innerJoin(issue, eq(issue.id, issueSprint.issueId))
             .innerJoin(issueState, eq(issueState.id, issue.stateId))
@@ -273,7 +302,9 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
         // Told once the sprint is closed, so each carried issue names its sprints as they now are.
         for (const item of carried) {
           const after = await issueSprintIds(tx, item.id);
-          await webhooks?.issueSprintsChanged(tx, actor, item, after.filter((id) => id !== target!.id), after);
+          const previous = after.filter((id) => id !== target!.id);
+          const changed = await recordIssueSprints(tx, userId, item, previous, after);
+          await webhooks?.issueSprintsChanged(tx, actor, changed, previous, after);
         }
         await record(tx, userId, before, row!, moved ? { carriedOver: moved, carriedOverTo: input.moveOpenTo } : {});
         await webhooks?.sprintChanged(tx, actor, "sprint.closed", row!, await sprintProgress(tx, row!.id), moved && target ? { count: moved, to: target } : undefined);
@@ -281,7 +312,7 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
       });
     },
 
-    /** Deletes a sprint and takes its issues out of it. The issues themselves are not touched. */
+    /** Deletes a sprint and takes its issues out of it. Each issue records that its sprints changed; nothing else of it is touched. */
     async remove(userId: string, input: { projectId: string; id: string }, actorType: WebhookActorType = "user") {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, input.projectId, true);
@@ -291,9 +322,10 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
         await tx.delete(issueSprint).where(eq(issueSprint.sprintId, before.id));
         // Told after the issues left the sprint and before it is marked deleted: the event names what is
         // left on each issue, and can still name the sprint that went.
-        for (const member of webhooks ? members : []) {
+        for (const member of members) {
           const ids = await issueSprintIds(tx, member.issue.id);
-          await webhooks!.issueSprintsChanged(tx, domainWebhookActor(userId, actorType), member.issue, [...ids, before.id], ids);
+          const changed = await recordIssueSprints(tx, userId, member.issue, [...ids, before.id], ids);
+          await webhooks?.issueSprintsChanged(tx, domainWebhookActor(userId, actorType), changed, [...ids, before.id], ids);
         }
         const [row] = await tx.update(sprint).set({ deletedAt: new Date() }).where(eq(sprint.id, before.id)).returning();
         await record(tx, userId, before, row!);
@@ -321,8 +353,9 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
      * Open issues per day over the sprint; null before it starts. Issues taken
      * out of the sprint leave no trace, and a completion time that was never
      * recorded (older imports, cancelled issues) is taken from the last update.
+     * Days are UTC unless `utcOffsetMinutes` gives the reader's time zone.
      */
-    async burndown(userId: string, input: { projectId: string; id: string }, now = new Date()): Promise<SprintBurndown | null> {
+    async burndown(userId: string, input: { projectId: string; id: string; utcOffsetMinutes?: number | undefined }, now = new Date()): Promise<SprintBurndown | null> {
       return db.transaction(async (tx) => {
         await issueAccess(tx, userId, input.projectId);
         const row = await find(tx, input.projectId, input.id);
@@ -336,7 +369,7 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
         const result = sprintBurndown(presentSprint(row), rows.map((item) => ({
           addedAt: item.addedAt?.toISOString() ?? null,
           closedAt: closed(item) ? (item.trigger === "finished" && item.resolvedAt ? item.resolvedAt : item.updatedAt).toISOString() : null,
-        })), now);
+        })), now, input.utcOffsetMinutes ?? 0);
         return result && { ...result, approximate: rows.some((item) => closed(item) && !(item.trigger === "finished" && item.resolvedAt)) };
       });
     },

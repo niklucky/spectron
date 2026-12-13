@@ -1,5 +1,5 @@
 import { agentCommands } from '@spectron/shared';
-import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SPRINTS_MAX, SPRINT_GOAL_MAX_LENGTH, SPRINT_NAME_MAX_LENGTH } from "@spectron/shared";
+import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SPRINTS_MAX, SPRINT_GOAL_MAX_LENGTH, SPRINT_NAME_MAX_LENGTH, SPRINT_UTC_OFFSET_MAX } from "@spectron/shared";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -448,7 +448,7 @@ export const appRouter = t.router({
       .input(issueRef.extend({ moveOpenTo: applicationId.nullable().optional() }))
       .mutation(({ ctx, input }) => ctx.sprints.close(ctx.userId, input)),
     remove: authenticated.input(issueRef).mutation(({ ctx, input }) => ctx.sprints.remove(ctx.userId, input)),
-    burndown: authenticated.input(issueRef).query(({ ctx, input }) => ctx.sprints.burndown(ctx.userId, input)),
+    burndown: authenticated.input(issueRef.extend({ utcOffsetMinutes: z.number().int().min(-SPRINT_UTC_OFFSET_MAX).max(SPRINT_UTC_OFFSET_MAX).optional() })).query(({ ctx, input }) => ctx.sprints.burndown(ctx.userId, input)),
   }),
   jira: t.router({
     test: authenticated.input(issueScope.extend({ config: jiraConfig })).mutation(({ ctx, input }) => ctx.jira.test(ctx.userId, input.projectId, input.config)),

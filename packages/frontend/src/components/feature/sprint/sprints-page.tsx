@@ -137,6 +137,11 @@ export function SprintsPage({
     () => new Map([...bySprint].map(([id, list]) => [id, sprintStats(list, triggerOf)])),
     [bySprint, triggerOf],
   );
+  // What each sprint's burndown was drawn from, as saved: an issue being moved changes it only once the move is stored.
+  const saved = useMemo(
+    () => new Map([...issuesBySprint(issues)].map(([id, list]) => [id, list.map((issue) => `${issue.id}:${issue.stateId}`).sort().join(",")])),
+    [issues],
+  );
   const unplanned = useMemo(() => sortUnplanned(unplannedIssues(current, live, triggerOf), settings), [current, live, triggerOf, settings]);
   const unplannedStats = useMemo(() => sprintStats(unplanned, triggerOf), [unplanned, triggerOf]);
   const text = query.trim().toLowerCase();
@@ -290,7 +295,7 @@ export function SprintsPage({
             )}
             {sprint.state !== "planned" && (
               <div className="px-3 pt-1 pb-3 @min-[640px]/sprints:pl-[52px]">
-                <SprintBurndownPanel sprint={sprint} version={burndownVersion(sprint, numbers)} load={actions.burndown} />
+                <SprintBurndownPanel sprint={sprint} version={burndownVersion(sprint, saved.get(sprint.id))} load={actions.burndown} />
               </div>
             )}
             {list.length ? (
@@ -523,9 +528,8 @@ function WithoutEstimate({ issues, onOpen, compact = false, className = "" }: {
   );
 }
 
-/** Changes whenever the sprint's burndown could: its dates, or how many of its issues are open or done. */
-const burndownVersion = (sprint: Sprint, stats?: Progress) =>
-  [sprint.startAt, sprint.endAt, sprint.completedAt, stats?.total, stats?.done, stats?.open].join("|");
+/** Changes whenever the sprint's burndown could: its dates, which issues are in it, or the status of one of them. */
+const burndownVersion = (sprint: Sprint, issues = "") => [sprint.state, sprint.startAt, sprint.endAt, sprint.completedAt, issues].join("|");
 
 /** "12 / 20" with a thin bar; a closed sprint shows what was finished in it. */
 function SprintProgress({ stats, closed }: { stats: Progress; closed: boolean }) {

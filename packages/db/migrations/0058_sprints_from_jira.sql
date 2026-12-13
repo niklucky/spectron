@@ -11,11 +11,12 @@
 -- A JSON field counts only when every item of every list in it is a Jira sprint.
 -- The same sprint can read differently on issues imported at different times
 -- (still active on one, closed on another): the furthest state wins, then the
--- issue updated last. Running it again changes nothing.
+-- issue updated last. States are read in any case, as the import reads them.
+-- Running it again changes nothing.
 WITH listed AS (
   SELECT i.project_id, i.id AS issue_id, i.updated_at, f.id AS field_id, f.external_id AS jira_field, item.value AS sprint
   FROM issues AS i
-  JOIN project_fields AS f ON f.project_id = i.project_id AND f.type = 'json' AND f.external_id IS NOT NULL
+  JOIN project_fields AS f ON f.project_id = i.project_id AND f.type = 'json' AND f.external_id IS NOT NULL AND f.deleted_at IS NULL
   CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(i.field_values -> f.id) = 'array' THEN i.field_values -> f.id ELSE '[]'::jsonb END
   ) AS item(value)
@@ -28,7 +29,7 @@ sprint_fields AS (
     jsonb_typeof(sprint) = 'object'
     AND jsonb_typeof(sprint -> 'id') = 'number'
     AND jsonb_typeof(sprint -> 'name') = 'string' AND btrim(sprint ->> 'name') <> ''
-    AND sprint ->> 'state' IN ('future', 'active', 'closed')
+    AND lower(sprint ->> 'state') IN ('future', 'active', 'closed')
     AND sprint ? 'boardId'
   )
 ),
@@ -38,7 +39,7 @@ ranked AS (
   FROM listed AS l
   JOIN sprint_fields AS f ON f.project_id = l.project_id AND f.field_id = l.field_id
   ORDER BY l.project_id, l.sprint ->> 'id',
-    array_position(ARRAY['future', 'active', 'closed'], l.sprint ->> 'state') DESC,
+    array_position(ARRAY['future', 'active', 'closed'], lower(l.sprint ->> 'state')) DESC,
     l.updated_at DESC
 ),
 created AS (
@@ -49,10 +50,10 @@ created AS (
     external_id,
     left(btrim(sprint ->> 'name'), 120),
     left(btrim(coalesce(sprint ->> 'goal', '')), 2000),
-    CASE sprint ->> 'state' WHEN 'future' THEN 'planned' ELSE sprint ->> 'state' END,
+    CASE lower(sprint ->> 'state') WHEN 'future' THEN 'planned' ELSE lower(sprint ->> 'state') END,
     CASE WHEN sprint ->> 'startDate' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}' THEN (sprint ->> 'startDate')::timestamptz END,
     CASE WHEN sprint ->> 'endDate' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}' THEN (sprint ->> 'endDate')::timestamptz END,
-    CASE WHEN sprint ->> 'state' = 'closed' AND sprint ->> 'completeDate' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}'
+    CASE WHEN lower(sprint ->> 'state') = 'closed' AND sprint ->> 'completeDate' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}'
       THEN (sprint ->> 'completeDate')::timestamptz END
   FROM ranked
   ON CONFLICT (project_id, external_id) WHERE external_id IS NOT NULL DO NOTHING

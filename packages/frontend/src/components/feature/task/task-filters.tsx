@@ -222,6 +222,8 @@ export function TaskFiltersSelect({
                 <option value="active">Active sprint</option>
                 <option value="none">No sprint</option>
                 {value.sprint && !["active", "none"].includes(value.sprint) && !sprints.some((sprint) => sprint.id === value.sprint) && <option value={value.sprint}>Removed sprint</option>}
+                {/* "Active sprint" follows whichever sprint runs; one opened from the Sprints tab, or started while picked, is named. */}
+                {sprints.filter((sprint) => sprint.state === "active" && sprint.id === value.sprint).map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}
                 {sprints.some((sprint) => sprint.state === "planned") && <optgroup label="Planned">{sprints.filter((sprint) => sprint.state === "planned").map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}</optgroup>}
                 {sprints.some((sprint) => sprint.state === "closed") && <optgroup label="Closed">{sprints.filter((sprint) => sprint.state === "closed").map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}</optgroup>}
               </select>

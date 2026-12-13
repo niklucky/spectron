@@ -18,7 +18,7 @@ Pick sprints in the issue panel or when creating an issue. The issue filter has 
 
 ## Sprints from Jira
 
-Sprints that came with Jira imports are now real sprints: the existing data was converted, and each issue is in every sprint it went through in Jira. In the Jira field mappings, map Jira’s Sprint field to **Sprints** to keep them current on each import.
+Sprints that came with Jira imports are now real sprints: the existing data was converted, and each issue is in every sprint it went through in Jira. In the Jira field mappings, map Jira’s Sprint field to **Sprints** to keep them current on each import. A sprint you start or close in Spectron stays started or closed; its name and dates follow Jira.
 
 ## Sprints for agents: API, MCP and CLI
 

@@ -38,7 +38,7 @@ import {
 import { importBuiltIn, exportBuiltIn } from "./jira-fields";
 import { issueAccess, IssueInputError, IssueConflictError, issueTagIds, nextOptionPosition, setIssueTags } from "../issues";
 import { validateFieldValues } from "../fields";
-import { importJiraSprints } from "../sprints";
+import { importJiraSprints, recordIssueSprints } from "../sprints";
 import type { FileService } from "../files";
 import {
   JiraClient,
@@ -726,22 +726,19 @@ export function createJiraService(
       if (remoteSprints === null)
         throw new IssueInputError(`Jira field ${sprintField} is not a sprint list. Map another field to Sprints or ignore it.`);
       const syncSprints = async (issueId: string) => remoteSprints ? importJiraSprints(tx, c.projectId, issueId, remoteSprints) : undefined;
-      const recordSprints = async (issueId: string, change: Awaited<ReturnType<typeof syncSprints>>) => {
-        if (change?.changed)
-          await tx.insert(s.issueHistory).values({
-            issueId, actorUserId: userId, action: "updated",
-            changes: { sprintIds: { before: change.before, after: change.after } },
-          });
-      };
+      // A change of sprints alone is still a change of the issue: it is recorded and versions the issue,
+      // so a save based on the sprints as they were is refused instead of undoing the import.
+      const recordSprints = async (current: typeof s.issue.$inferSelect, change: Awaited<ReturnType<typeof syncSprints>>) =>
+        change?.changed ? recordIssueSprints(tx, userId, current, change.before, change.after) : current;
       if (
         existing &&
         !options.overwriteLocal &&
         !shouldImport(rec, localIssue(existing, oldTagIds), snapshot)
       ) {
         const change = await syncSprints(existing.id);
-        await recordSprints(existing.id, change);
-        if (change?.changed) await webhooks?.issueSprintsChanged(tx, { type: "system" }, existing, change.before, change.after);
-        return existing;
+        const current = await recordSprints(existing, change);
+        if (change?.changed) await webhooks?.issueSprintsChanged(tx, { type: "system" }, current, change.before, change.after);
+        return current;
       }
       let row: typeof s.issue.$inferSelect;
       if (existing) {
@@ -802,7 +799,7 @@ export function createJiraService(
             ...(sprints?.changed ? { sprintIds: { before: existing ? sprints.before : null, after: sprints.after } } : {}),
           },
         });
-      else await recordSprints(row.id, sprints);
+      else row = await recordSprints(row, sprints);
       await remember(
         tx,
         c,

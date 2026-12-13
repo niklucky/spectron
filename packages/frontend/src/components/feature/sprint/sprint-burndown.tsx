@@ -161,7 +161,12 @@ export function SprintBurndownPanel({ sprint, version, load }: {
   if (!state) return <p role="status" className="py-6 text-center text-sm text-ink-3">Loading the burndown…</p>;
   if ("error" in state) return <p role="alert" className="py-6 text-center text-sm text-bad">{state.error}</p>;
   const { data } = state;
-  if (!data) return <p className="py-6 text-center text-sm text-ink-3">The burndown starts when the sprint starts.</p>;
+  if (!data)
+    return (
+      <p className="py-6 text-center text-sm text-ink-3">
+        {sprint.state === "planned" ? "The burndown starts when the sprint starts." : "This sprint has no start date. Set one to see its burndown."}
+      </p>
+    );
   if (!data.startScope && !data.added) return <p className="py-6 text-center text-sm text-ink-3">No issues in this sprint yet.</p>;
   const notes = [
     data.added ? `${issues(data.added)} added after the start.` : "",
