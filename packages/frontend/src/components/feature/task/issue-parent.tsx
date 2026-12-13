@@ -5,7 +5,7 @@ import { Icon } from "../../ui/icon";
 import { OptionMark } from "../../ui/option";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
-import { parentMatches, type ChildIssue } from "./parent-model";
+import { parentMatches, type ChildIssue, type ParentMatch } from "./parent-model";
 
 /** Row key of "Remove parent"; issue ids are never empty. */
 const REMOVE = "";
@@ -131,6 +131,7 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
 }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   // The active row by key, so live updates to the list can't move it onto
   // another row. null, or a key no longer listed: the first match is active.
@@ -150,10 +151,22 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
   const suggestedTypes = new Set(matches.filter(m => m.group === "suggested").map(m => m.issue.issueTypeId ?? ""));
   const onlyType = suggestedTypes.size === 1 ? settings.issueTypes?.find(t => t.id === [...suggestedTypes][0]) : undefined;
   const groupLabel = { suggested: onlyType?.name ?? "Suggested", recent: "Recent", match: "" };
+  // Consecutive matches of one kind; each row keeps its place in the whole list.
+  const groups: { group: ParentMatch["group"]; rows: { match: ParentMatch; index: number }[] }[] = [];
+  matches.forEach((match, index) => {
+    const last = groups[groups.length - 1];
+    if (last?.group === match.group) last.rows.push({ match, index });
+    else groups.push({ group: match.group, rows: [{ match, index }] });
+  });
   // "Remove parent" is the last row while the issue has one.
   const keys = [...matches.map(m => m.issue.id), ...(issue.parentId ? [REMOVE] : [])];
   const activeIndex = active === null ? -1 : keys.indexOf(active);
   const current = activeIndex >= 0 ? activeIndex : matches.length ? 0 : -1;
+  // A new query is a new list: it starts at its top, where the active row is. Declared
+  // before the effect below, which then brings a row chosen further down back into view.
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [query]);
   useEffect(() => {
     if (current >= 0) document.getElementById(`${id}-${current}`)?.scrollIntoView({ block: "nearest" });
   }, [id, current]);
@@ -198,16 +211,16 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
       </div>
       {error && <p role="alert" className="shrink-0 px-3.5 py-2 text-xs text-bad hairline-b">{error}</p>}
       {/* The list scrolls under the search box: a project can have dozens of epics. */}
-      <div id={id} role="listbox" aria-label={searching ? "Matching issues" : "Suggested issues"} aria-busy={saving} className="flex max-h-[26rem] min-h-0 flex-col overflow-y-auto p-1.5 [&>*]:shrink-0">
-        {matches.map(({ issue: candidate, group, snippet }, index) => {
+      <div ref={list} id={id} role="listbox" aria-label={searching ? "Matching issues" : "Suggested issues"} aria-busy={saving} className="flex max-h-[26rem] min-h-0 flex-col overflow-y-auto p-1.5 [&>*]:shrink-0">
+        {groups.map(({ group, rows }, groupIndex) => {
+          const label = groupLabel[group];
+          const options = rows.map(({ match: { issue: candidate, snippet }, index }) => {
           const state = settings.states.find(s => s.id === candidate.stateId);
           const selected = candidate.id === issue.parentId;
           const done = state?.trigger === "finished" || state?.trigger === "cancelled";
-          const heading = group !== matches[index - 1]?.group && groupLabel[group];
           return (
-            <Fragment key={candidate.id}>
-            {heading && <div role="presentation" className={cn("label-caps px-2.5 pb-1.5", index ? "pt-2.5" : "pt-1")}>{heading}</div>}
             <div
+              key={candidate.id}
               id={`${id}-${index}`}
               role="option"
               aria-selected={index === current}
@@ -233,8 +246,15 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
               </span>
               {snippet && <span className="truncate pl-[calc(0.875rem+0.625rem+4.5rem+0.625rem)] text-xs text-ink-3">{snippet}</span>}
             </div>
-            </Fragment>
           );
+          });
+          // A named group, so a screen reader says which list an option is in as the arrows reach it.
+          return label ? (
+            <div key={group} role="group" aria-labelledby={`${id}-${group}`} className="flex flex-col">
+              <div id={`${id}-${group}`} role="presentation" className={cn("label-caps px-2.5 pb-1.5", groupIndex ? "pt-2.5" : "pt-1")}>{label}</div>
+              {options}
+            </div>
+          ) : <Fragment key={group}>{options}</Fragment>;
         })}
         {!matches.length && (
           <p className="px-2.5 py-6 text-center text-sm text-ink-3">

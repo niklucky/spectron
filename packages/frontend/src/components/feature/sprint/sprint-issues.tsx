@@ -1,4 +1,4 @@
-import type { DragEvent } from "react";
+import type { CSSProperties, DragEvent } from "react";
 import type { IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
@@ -54,6 +54,8 @@ export function SprintIssueList({
         const closed = state?.trigger === "finished" || state?.trigger === "cancelled";
         const movable = !!onDragStart && !pending.has(issue.id);
         const parent = issue.parentId ? parents?.get(issue.parentId) : undefined;
+        // A parent takes the room of a tag: the tags of its line leave earlier, so the title keeps its place.
+        const tagsHidden = parent ? "@max-[760px]:hidden" : "@max-[640px]:hidden";
         return (
           <li
             key={issue.id}
@@ -64,6 +66,8 @@ export function SprintIssueList({
             onClick={() => onOpen(issue.id)}
             className={cn(
               "group/row flex h-9 cursor-pointer items-center gap-2.5 px-3 text-sm select-none",
+              // A narrow line (a phone, or beside an open issue) puts the parent on a line of its own under the title.
+              "@max-[520px]:h-auto @max-[520px]:min-h-9 @max-[520px]:flex-wrap @max-[520px]:gap-y-0.5 @max-[520px]:py-1.5",
               "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:outline-offset-[-2px] has-[[data-row-open]:focus-visible]:outline-accent",
               selectedId === issue.id ? "bg-surface-2" : "hover:bg-[color-mix(in_srgb,var(--sp-surface-2)_70%,transparent)]",
               draggingId === issue.id && "opacity-40",
@@ -86,12 +90,14 @@ export function SprintIssueList({
                 event.stopPropagation();
                 onOpen(issue.id);
               }}
-              className={cn("min-w-0 flex-initial cursor-pointer truncate text-left focus-visible:outline-none", closed ? "text-ink-3" : "text-ink")}
+              // On a wrapping line the title starts from nothing and grows, or its full width would push it to a line of its own.
+              className={cn("min-w-0 flex-initial cursor-pointer truncate text-left focus-visible:outline-none @max-[520px]:flex-1", closed ? "text-ink-3" : "text-ink")}
             >
               {issue.title}
             </button>
             {parent && (
-              // Follows the title, as far as the line has room: the key alone on a narrow one.
+              // Follows the title and gives way to it: its own title shortens first, down to the key, and on a
+              // line under 760px only the key is left. A narrower line still has it whole, on a second line.
               <button
                 type="button"
                 aria-label={`Open parent ${parent.key} ${parent.title}`}
@@ -100,23 +106,29 @@ export function SprintIssueList({
                   event.stopPropagation();
                   onOpen(parent.id);
                 }}
-                className="group/parent flex max-w-[17rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-sm text-xs text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent @max-[520px]:hidden"
+                // Room for the arrow, the type and the key, and the start of the title.
+                style={{ "--parent-min": `calc(${parent.key.length}ch + 3.75rem)` } as CSSProperties}
+                className={cn(
+                  "group/parent flex max-w-[17rem] min-w-[var(--parent-min)] shrink-[999] cursor-pointer items-center gap-1.5 overflow-hidden rounded-sm text-xs text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                  "@max-[760px]:min-w-0 @max-[760px]:shrink-0",
+                  "@max-[520px]:order-last @max-[520px]:max-w-none @max-[520px]:basis-full @max-[520px]:pl-6",
+                )}
               >
                 <Icon name="chevron-right" size={10} className="shrink-0 text-ink-faint" />
                 <IssueTypeMark issue={parent} settings={settings} size={12} />
                 <span className="mono shrink-0">{parent.key}</span>
-                <span className="truncate group-hover/parent:text-ink group-hover/parent:underline @max-[760px]:hidden">{parent.title}</span>
+                <span className="truncate group-hover/parent:text-ink group-hover/parent:underline @max-[760px]:hidden @max-[520px]:inline">{parent.title}</span>
               </button>
             )}
-            <span className="flex-1" />
+            <span className="flex-1 @max-[520px]:hidden" />
             {tags.slice(0, 2).map((tag) => (
-              <span key={tag.id} className="inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline @max-[640px]:hidden" title={`Tag: ${tag.name}`}>
+              <span key={tag.id} className={cn("inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline", tagsHidden)} title={`Tag: ${tag.name}`}>
                 <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
                 <span className="truncate">{tag.name}</span>
               </span>
             ))}
             {tags.length > 2 && (
-              <span className="shrink-0 text-xs text-ink-3 @max-[640px]:hidden" title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
+              <span className={cn("shrink-0 text-xs text-ink-3", tagsHidden)} title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
             )}
             <span className="w-12 shrink-0 text-right text-xs text-ink-3 tabular-nums @max-[420px]:hidden" title={issue.estimateTime ? "Estimate" : undefined}>
               {issue.estimateTime ? estimateLabel(issue.estimateTime) : ""}

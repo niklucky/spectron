@@ -694,7 +694,7 @@ const demoSprintIssues = [
   sub(280, sprintIssue("Filter issues by sprint", "s3", ["w50"], 2, 1, "p2", ["g1"])),
   sub(280, sprintIssue("Burndown chart", "s2", ["w50"], 1, 0, "p3", ["g1"])),
   sub(281, sprintIssue("Sprint endpoints for agents", "s2", ["w50"], 4, 0, "p2", ["g2"])),
-  sub(280, sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2")),
+  sub(280, sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2", ["g1", "g2", "g3"])),
   sub(281, sprintIssue("Sprint events in webhooks", "s1", ["w49", "w50"], 4, 0, "p1", ["g2"])),
   sub(282, sprintIssue("Sprint reports", "s1", ["w51"], 1, 16, "p2")),
   sub(282, sprintIssue("Velocity across sprints", "s1", ["w51"], 2, 8, "p1")),
