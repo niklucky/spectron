@@ -454,7 +454,7 @@ export function SprintsPage({
             const moved = await actions.close(closing.id, moveOpenTo);
             setClosing(null);
             const target = planned.find((sprint) => sprint.id === moveOpenTo);
-            onNotice(moved && target ? `Sprint closed. ${moved} ${moved === 1 ? "issue" : "issues"} moved to ${target.name}.` : "Sprint closed.");
+            onNotice(moved && target ? `Sprint closed. ${moved} ${moved === 1 ? "issue" : "issues"} added to ${target.name}.` : "Sprint closed.");
           }}
         />
       )}

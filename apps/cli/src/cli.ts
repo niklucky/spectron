@@ -673,7 +673,7 @@ const commands: Command[] = [
         const count = `${closed.issues.open} unfinished ${closed.issues.open === 1 ? "issue" : "issues"}`;
         ctx.note(moveTo
           ? `${count}: already in ${moveTo}, nothing to add.`
-          : `${count} not carried over. Those left unplanned: spectron issue list -p ${ctx.args[0]} --sprint none`);
+          : `${count} not carried over.`);
       }
     },
   },
