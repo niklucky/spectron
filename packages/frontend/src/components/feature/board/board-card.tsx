@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { issueAttention, projectFileURL, type IssueSettings, type Sprint } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { cn } from "../../ui/cn";
 import { IssueOptionButton } from "../task/issue-option-button";
+import { IssueTypeMark, type ParentRef } from "../task/issue-parent";
 import { SprintDot } from "../task/issue-sprints";
 import type { TaskListItem } from "../task/types";
 
@@ -25,11 +26,17 @@ function dueLabel(value: string, now: Date): string {
  * priority are bare icons (type before the key, priority first in the
  * properties) that change on click; only tags are boxed. The sprint the issue
  * is planned in is a dot and a name after the tags.
+ *
+ * A sub-issue sits on a plate that names its parent: the parent's type, key
+ * and title on a line above the card, tinted with the type's color. The line
+ * opens the parent.
  */
 export function BoardCard({
   item,
   settings,
   sprint,
+  parent,
+  onOpenParent,
   selected = false,
   closed = false,
   dragging = false,
@@ -44,6 +51,10 @@ export function BoardCard({
   settings: IssueSettings | undefined;
   /** The sprint to mark the card with: the one the issue is planned in now. Left out where every card would say the same. */
   sprint?: Pick<Sprint, "name" | "state"> | undefined;
+  /** The issue this one is a sub-issue of: the card is drawn on a plate that names it. */
+  parent?: ParentRef | undefined;
+  /** Opens the parent from the plate; without it the plate only names the parent. */
+  onOpenParent?: (() => void) | undefined;
   selected?: boolean | undefined;
   /** In a finished or cancelled column: dates stop warning. */
   closed?: boolean | undefined;
@@ -73,6 +84,7 @@ export function BoardCard({
   useEffect(() => endHold, []);
   const priority = settings?.priorities.find((p) => p.id === item.priorityId);
   const type = settings?.issueTypes?.find((t) => t.id === item.issueTypeId);
+  const parentColor = parent?.issueTypeId ? settings?.issueTypes?.find((t) => t.id === parent.issueTypeId)?.color : null;
   const tags = (item.tagIds ?? [])
     .map((id) => settings?.tags?.find((tag) => tag.id === id))
     .filter((tag) => !!tag);
@@ -99,6 +111,7 @@ export function BoardCard({
     item.deletedAt && "Deleted",
     attention === "mention" ? "Unread mention" : attention === "unread" ? "Unread activity" : "",
     item.assignee ? `Assigned to ${item.assignee.name}` : "Unassigned",
+    parent && `Sub-issue of ${parent.key} ${parent.title}`,
     type && `Type ${type.name}`,
     priority && `Priority ${priority.name}`,
     tags.length > 0 && `Tags ${tags.map((tag) => tag.name).join(", ")}`,
@@ -175,15 +188,52 @@ export function BoardCard({
       }}
       onDragEnd={onDragEnd}
       className={cn(
-        "group/card flex cursor-pointer has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-accent flex-col overflow-hidden rounded-lg bg-surface text-left transition-[border-color,box-shadow,opacity] select-none dark:bg-surface-3",
+        "group/card flex cursor-pointer flex-col text-left transition-opacity select-none",
+        // The plate: a frame around the card, a shade of the parent's type.
+        // It reaches past the card on each side, so cards with and without one keep the same edges.
+        parent && "-mx-[3px] rounded-[11px] bg-[color-mix(in_srgb,var(--plate,var(--sp-ink))_11%,transparent)] px-[3px] pb-[3px]",
         // No system callout (copy, save image) under a held finger.
         onLongPress && "[-webkit-touch-callout:none]",
-        "border shadow-[0_1px_1px_rgb(var(--sp-shadow-rgb)/0.04)]",
-        selected ? "border-accent" : "border-line-soft hover:border-line-2",
         dragging && "opacity-40",
         item.deletedAt && "opacity-60",
       )}
+      style={parentColor ? ({ "--plate": parentColor } as CSSProperties) : undefined}
     >
+      {parent && (() => {
+        const name = (
+          <>
+            <IssueTypeMark issue={parent} settings={settings} size={12} />
+            <span className="mono shrink-0 text-ink-3">{parent.key}</span>
+            <span className="truncate font-medium text-ink-2 group-hover/parent:text-ink">{parent.title}</span>
+          </>
+        );
+        const line = "group/parent flex h-[26px] min-w-0 items-center gap-1.5 rounded-md px-3 text-left text-xs";
+        // Not a card control: the card can still be dragged, or held, by its plate.
+        return onOpenParent ? (
+          <button
+            type="button"
+            aria-label={`Open parent ${parent.key} ${parent.title}`}
+            title={`Parent: ${parent.key} ${parent.title}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenParent();
+            }}
+            className={cn(line, "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent")}
+          >
+            {name}
+          </button>
+        ) : (
+          <div className={line} title={`Parent: ${parent.key} ${parent.title}`}>{name}</div>
+        );
+      })()}
+      <div
+        className={cn(
+          "flex flex-col overflow-hidden rounded-lg bg-surface transition-[border-color,box-shadow] dark:bg-surface-3",
+          "has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-accent",
+          "border shadow-[0_1px_1px_rgb(var(--sp-shadow-rgb)/0.04)]",
+          selected ? "border-accent" : "border-line-soft group-hover/card:border-line-2",
+        )}
+      >
       {cover && (
         <img
           src={projectFileURL(item.projectId, cover.projectFileId)}
@@ -310,6 +360,7 @@ export function BoardCard({
             )}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

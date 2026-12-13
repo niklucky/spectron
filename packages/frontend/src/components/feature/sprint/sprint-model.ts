@@ -3,7 +3,7 @@ import { workdayHours, type IssueSettings, type IssueSummary, type IssueTrigger,
 /** What the Sprints tab shows of an issue. */
 export type SprintIssue = Pick<
   IssueSummary,
-  "id" | "projectId" | "key" | "number" | "title" | "stateId" | "priorityId" | "tagIds" | "sprintIds" | "assigneeId" | "assignee" | "estimateTime" | "updatedAt"
+  "id" | "projectId" | "parentId" | "issueTypeId" | "key" | "number" | "title" | "stateId" | "priorityId" | "tagIds" | "sprintIds" | "assigneeId" | "assignee" | "estimateTime" | "updatedAt"
 >;
 
 export type SprintAssignee = { id: string; name: string; image: string | null; issues: number };

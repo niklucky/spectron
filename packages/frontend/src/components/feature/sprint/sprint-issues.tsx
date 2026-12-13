@@ -5,6 +5,7 @@ import { Icon } from "../../ui/icon";
 import { OptionMark } from "../../ui/option";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
+import { IssueTypeMark, type ParentRef } from "../task/issue-parent";
 import { estimateLabel, type SprintAssignee, type SprintIssue } from "./sprint-model";
 
 /** The drag payload: an issue's id, as on the board. */
@@ -13,13 +14,16 @@ export const issueDragType = "application/x-spectron-issue";
 /**
  * Issues as a list: one line each, the way a planning list reads. Priority,
  * key and status open the line, the title takes the room, and tags, estimate
- * and assignee close it. Keys share a width so titles line up.
+ * and assignee close it. Keys share a width so titles line up. A sub-issue
+ * names its parent after the title, by type, key and title; a click on that
+ * opens the parent.
  *
  * A line opens its issue. With `onDragStart` it can also be dragged to another
  * list.
  */
 export function SprintIssueList({
   issues,
+  parents,
   settings,
   selectedId,
   draggingId,
@@ -29,6 +33,8 @@ export function SprintIssueList({
   onDragEnd,
 }: {
   issues: SprintIssue[];
+  /** The project's issues by id, to name a line's parent; the parent need not be in the list. */
+  parents?: ReadonlyMap<string, ParentRef> | undefined;
   settings: IssueSettings | undefined;
   selectedId: string;
   draggingId: string | null;
@@ -47,6 +53,7 @@ export function SprintIssueList({
         const tags = (issue.tagIds ?? []).map((id) => settings?.tags?.find((tag) => tag.id === id)).filter((tag) => !!tag);
         const closed = state?.trigger === "finished" || state?.trigger === "cancelled";
         const movable = !!onDragStart && !pending.has(issue.id);
+        const parent = issue.parentId ? parents?.get(issue.parentId) : undefined;
         return (
           <li
             key={issue.id}
@@ -74,15 +81,34 @@ export function SprintIssueList({
               data-row-open
               aria-current={selectedId === issue.id || undefined}
               aria-label={`${issue.key} ${issue.title}`}
-              aria-description={[state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
+              aria-description={[parent && `Sub-issue of ${parent.key} ${parent.title}`, state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
               onClick={(event) => {
                 event.stopPropagation();
                 onOpen(issue.id);
               }}
-              className={cn("min-w-0 flex-1 cursor-pointer truncate text-left focus-visible:outline-none", closed ? "text-ink-3" : "text-ink")}
+              className={cn("min-w-0 flex-initial cursor-pointer truncate text-left focus-visible:outline-none", closed ? "text-ink-3" : "text-ink")}
             >
               {issue.title}
             </button>
+            {parent && (
+              // Follows the title, as far as the line has room: the key alone on a narrow one.
+              <button
+                type="button"
+                aria-label={`Open parent ${parent.key} ${parent.title}`}
+                title={`Parent: ${parent.key} ${parent.title}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpen(parent.id);
+                }}
+                className="group/parent flex max-w-[17rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-sm text-xs text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent @max-[520px]:hidden"
+              >
+                <Icon name="chevron-right" size={10} className="shrink-0 text-ink-faint" />
+                <IssueTypeMark issue={parent} settings={settings} size={12} />
+                <span className="mono shrink-0">{parent.key}</span>
+                <span className="truncate group-hover/parent:text-ink group-hover/parent:underline @max-[760px]:hidden">{parent.title}</span>
+              </button>
+            )}
+            <span className="flex-1" />
             {tags.slice(0, 2).map((tag) => (
               <span key={tag.id} className="inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline @max-[640px]:hidden" title={`Tag: ${tag.name}`}>
                 <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
