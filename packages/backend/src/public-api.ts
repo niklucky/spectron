@@ -407,6 +407,8 @@ export function createPublicApiService(db: Database, appURL: string) {
   /**
    * A sprint by id, by `active`, or by name. Names can repeat over the years,
    * so an open sprint wins over closed ones and the latest closed one over older.
+   * Jira can run sprints in parallel, and an import keeps them so: `active` is
+   * then the one that started first.
    */
   function pickSprint(sprints: Sprint[], ref: string) {
     const live = sprints.filter((s) => !s.deletedAt);

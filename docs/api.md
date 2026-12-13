@@ -18,7 +18,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 - **Projects** are addressed by key (`SP`) or id.
 - **People** are addressed by member id, email, or `me`. `GET /projects/{project}` lists members.
 - **Statuses, priorities, types and tags** are addressed by name (case-insensitive) or id. Unknown names return `422` with the available names.
-- **Sprints** are addressed by name (case-insensitive), id, or `active` for the project's running sprint. When a name repeats, an open sprint wins over closed ones.
+- **Sprints** are addressed by name (case-insensitive), id, or `active` for the project's running sprint. When a name repeats, an open sprint wins over closed ones. A Jira import can leave two sprints running; `active` then names the one that started first, and a search with `sprint=active` returns the issues of both.
 - **Dates**: send ISO dates (`2026-12-10`) or date-times (`2026-12-10T09:00:00Z`). A date-only value means midnight UTC. Responses always use full ISO date-times.
 - **Date filters**: `…After` is inclusive (`>=`), `…Before` is exclusive (`<`).
 - **Errors**: `{ "error": { "code": "…", "message": "…" } }`. Codes are `400` for a malformed request, `401` for auth, `404` when something is not found or not visible to you, `409` for a conflict, `413` when a file is too large, and `422` for a rejected value.
