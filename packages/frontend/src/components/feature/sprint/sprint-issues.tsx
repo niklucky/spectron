@@ -1,10 +1,11 @@
-import type { DragEvent } from "react";
+import type { CSSProperties, DragEvent } from "react";
 import type { IssueSettings } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { OptionMark } from "../../ui/option";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
+import { IssueTypeMark, type ParentRef } from "../task/issue-parent";
 import { estimateLabel, type SprintAssignee, type SprintIssue } from "./sprint-model";
 
 /** The drag payload: an issue's id, as on the board. */
@@ -13,13 +14,16 @@ export const issueDragType = "application/x-spectron-issue";
 /**
  * Issues as a list: one line each, the way a planning list reads. Priority,
  * key and status open the line, the title takes the room, and tags, estimate
- * and assignee close it. Keys share a width so titles line up.
+ * and assignee close it. Keys share a width so titles line up. A sub-issue
+ * names its parent after the title, by type, key and title; a click on that
+ * opens the parent.
  *
  * A line opens its issue. With `onDragStart` it can also be dragged to another
  * list.
  */
 export function SprintIssueList({
   issues,
+  parents,
   settings,
   selectedId,
   draggingId,
@@ -29,6 +33,8 @@ export function SprintIssueList({
   onDragEnd,
 }: {
   issues: SprintIssue[];
+  /** The project's issues by id, to name a line's parent; the parent need not be in the list. */
+  parents?: ReadonlyMap<string, ParentRef> | undefined;
   settings: IssueSettings | undefined;
   selectedId: string;
   draggingId: string | null;
@@ -47,6 +53,7 @@ export function SprintIssueList({
         const tags = (issue.tagIds ?? []).map((id) => settings?.tags?.find((tag) => tag.id === id)).filter((tag) => !!tag);
         const closed = state?.trigger === "finished" || state?.trigger === "cancelled";
         const movable = !!onDragStart && !pending.has(issue.id);
+        const parent = issue.parentId ? parents?.get(issue.parentId) : undefined;
         return (
           <li
             key={issue.id}
@@ -57,6 +64,8 @@ export function SprintIssueList({
             onClick={() => onOpen(issue.id)}
             className={cn(
               "group/row flex h-9 cursor-pointer items-center gap-2.5 px-3 text-sm select-none",
+              // A narrow line (a phone, or beside an open issue) puts the parent on a line of its own under the title.
+              "@max-[520px]:h-auto @max-[520px]:min-h-9 @max-[520px]:flex-wrap @max-[520px]:gap-y-0.5 @max-[520px]:py-1.5",
               "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:outline-offset-[-2px] has-[[data-row-open]:focus-visible]:outline-accent",
               selectedId === issue.id ? "bg-surface-2" : "hover:bg-[color-mix(in_srgb,var(--sp-surface-2)_70%,transparent)]",
               draggingId === issue.id && "opacity-40",
@@ -74,23 +83,73 @@ export function SprintIssueList({
               data-row-open
               aria-current={selectedId === issue.id || undefined}
               aria-label={`${issue.key} ${issue.title}`}
-              aria-description={[state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
+              aria-description={[parent && `Sub-issue of ${parent.key} ${parent.title}`, state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
               onClick={(event) => {
                 event.stopPropagation();
                 onOpen(issue.id);
               }}
-              className={cn("min-w-0 flex-1 cursor-pointer truncate text-left focus-visible:outline-none", closed ? "text-ink-3" : "text-ink")}
+              // Its least width is left to its content (see the two measures below) down to 640px, where the tags
+              // are gone and it takes what is left. On a wrapping line it starts from nothing and grows, or its
+              // full width would push it to a line of its own.
+              className={cn("grid flex-initial shrink-[1000] cursor-pointer text-left focus-visible:outline-none @max-[640px]:min-w-0 @max-[520px]:flex-1", closed ? "text-ink-3" : "text-ink")}
             >
-              {issue.title}
+              {/*
+                What the title keeps when the line is short of room is six rem, or its own width when it is
+                shorter: a short title is never cut while a tag still shows. CSS has no such minimum, so two
+                unseen copies give the button its sizes and the copy that is read takes none of its own:
+                the first is no wider than six rem (the least width), the second may break anywhere (so it
+                asks for nothing at least, and for the whole title at most).
+              */}
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1 h-0 max-w-24 overflow-clip whitespace-nowrap @max-[640px]:hidden">{issue.title}</span>
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1 h-0 overflow-hidden break-all">{issue.title}</span>
+              <span className="col-start-1 row-start-1 w-0 min-w-full truncate">{issue.title}</span>
             </button>
-            {tags.slice(0, 2).map((tag) => (
-              <span key={tag.id} className="inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline @max-[640px]:hidden" title={`Tag: ${tag.name}`}>
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
-                <span className="truncate">{tag.name}</span>
+            {parent && (
+              // Follows the title and is the first to give way: its own title shortens, down to the key, before the
+              // issue's title does. On a line under 760px only the key is left. A narrower line still has it whole,
+              // on a second line.
+              <button
+                type="button"
+                aria-label={`Open parent ${parent.key} ${parent.title}`}
+                title={`Parent: ${parent.key} ${parent.title}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpen(parent.id);
+                }}
+                // Room for the arrow, the type and the key, and the start of the title.
+                style={{ "--parent-min": `calc(${parent.key.length}ch + 3.75rem)` } as CSSProperties}
+                className={cn(
+                  "group/parent flex max-w-[17rem] min-w-[var(--parent-min)] shrink-[1000000] cursor-pointer items-center gap-1.5 overflow-hidden rounded-sm text-xs text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                  "@max-[760px]:min-w-0 @max-[760px]:shrink-0",
+                  "@max-[520px]:order-last @max-[520px]:max-w-none @max-[520px]:basis-full @max-[520px]:pl-6",
+                )}
+              >
+                <Icon name="chevron-right" size={10} className="shrink-0 text-ink-faint" />
+                <IssueTypeMark issue={parent} settings={settings} size={12} />
+                <span className="mono shrink-0">{parent.key}</span>
+                <span className="truncate group-hover/parent:text-ink group-hover/parent:underline @max-[760px]:hidden @max-[520px]:inline">{parent.title}</span>
+              </button>
+            )}
+            <span className="flex-1 @max-[520px]:hidden" />
+            {tags.length > 0 && (
+              // Tags are the last to give way: only once the title is down to what it keeps. They wrap, and only
+              // the first line shows, so a tag that no longer fits drops out whole, the count before it; the empty
+              // first item, as tall as a tag, lets even the first tag go. The inner box is 6px wider than the tags need, which is
+              // more than they lose while the titles are still shortening: that alone costs no tag.
+              <span className="-ml-4 h-5 min-w-0 shrink overflow-hidden pr-1.5 @max-[640px]:hidden">
+                <span className="flex h-full w-[calc(100%+0.375rem)] flex-wrap justify-end">
+                  <span className="h-5 w-0" />
+                  {tags.slice(0, 2).map((tag) => (
+                    <span key={tag.id} className="ml-2.5 inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline" title={`Tag: ${tag.name}`}>
+                      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
+                      <span className="truncate">{tag.name}</span>
+                    </span>
+                  ))}
+                  {tags.length > 2 && (
+                    <span className="ml-2.5 inline-flex h-5 shrink-0 items-center text-xs text-ink-3" title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
+                  )}
+                </span>
               </span>
-            ))}
-            {tags.length > 2 && (
-              <span className="shrink-0 text-xs text-ink-3 @max-[640px]:hidden" title={tags.slice(2).map((tag) => tag.name).join(", ")}>+{tags.length - 2}</span>
             )}
             <span className="w-12 shrink-0 text-right text-xs text-ink-3 tabular-nums @max-[420px]:hidden" title={issue.estimateTime ? "Estimate" : undefined}>
               {issue.estimateTime ? estimateLabel(issue.estimateTime) : ""}

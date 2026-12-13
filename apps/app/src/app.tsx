@@ -903,6 +903,7 @@ function Workspace({
             <IssueBoard
               project={project}
               tasks={workspace.tasks}
+              issues={projectIssues}
               settings={workspace.settings[project.id]}
               doneLimit={project.boardDoneLimit}
               loading={workspace.loading}

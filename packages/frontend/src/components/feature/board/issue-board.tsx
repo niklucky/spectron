@@ -10,6 +10,7 @@ import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
 import { usePhone } from "../../../hooks/use-phone";
 import { sprintPeriod } from "../sprint/sprint-format";
+import type { ParentRef } from "../task/issue-parent";
 import { QuickSearch } from "../task/quick-search";
 import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
@@ -30,6 +31,8 @@ export type IssueBoardProps = {
   project: Project;
   /** The project's issues after search and filters, most recent activity first. */
   tasks: TaskListItem[];
+  /** Every issue of the project, whatever the filters hide: a card names its parent from here. */
+  issues?: ParentRef[] | undefined;
   settings: IssueSettings | undefined;
   /** How many issues a finished or cancelled column shows before "Show more". */
   doneLimit: number;
@@ -68,10 +71,14 @@ export type IssueBoardProps = {
  * A project that plans in sprints gets a switch: all issues, or only those of
  * the running sprint. Cards carry the sprint's name, except where the board
  * already shows that one sprint.
+ *
+ * A sub-issue's card sits on a plate that names its parent, also when the
+ * parent itself is filtered out or in another column.
  */
 export function IssueBoard({
   project,
   tasks,
+  issues,
   settings,
   doneLimit,
   loading = false,
@@ -142,6 +149,9 @@ export function IssueBoard({
     const sprint = currentSprint(openSprints, item.sprintIds);
     return sprint && sprint.id !== shownSprintId ? sprint : undefined;
   };
+
+  const parents = useMemo(() => new Map((issues ?? []).map((issue) => [issue.id, issue])), [issues]);
+  const parentOf = (item: TaskListItem) => (item.parentId ? parents.get(item.parentId) : undefined);
 
   const columns = useMemo(() => {
     const byState = new Map<string, TaskListItem[]>();
@@ -387,6 +397,7 @@ export function IssueBoard({
                     items={items}
                     settings={settings}
                     sprintOf={sprintOf}
+                    parentOf={parentOf}
                     limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
                     step={doneLimit}
                     selectedId={selectedId}
@@ -488,6 +499,7 @@ function BoardColumn({
   items,
   settings,
   sprintOf,
+  parentOf,
   limit,
   step,
   selectedId,
@@ -510,6 +522,8 @@ function BoardColumn({
   settings: IssueSettings | undefined;
   /** The sprint a card is marked with, if any. */
   sprintOf: (item: TaskListItem) => Sprint | undefined;
+  /** The issue a card is a sub-issue of, if any. */
+  parentOf: (item: TaskListItem) => ParentRef | undefined;
   limit: number;
   step: number;
   selectedId: string;
@@ -574,6 +588,8 @@ function BoardColumn({
             item={item}
             settings={settings}
             sprint={sprintOf(item)}
+            parent={parentOf(item)}
+            onOpenParent={() => onOpen(item.parentId!)}
             closed={closed}
             selected={selectedId === item.id}
             dragging={dragId === item.id}

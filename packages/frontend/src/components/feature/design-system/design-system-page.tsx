@@ -322,7 +322,7 @@ export function DesignSystemPage({
           <SortableTableDemo />
         </Section>
 
-        <Section id="parent" title="Parent issue" lead="The Parent property opens a search over the project's issues: recent ones first, then matches by key, title or description. The issue itself and its descendants are left out. Enter or a click saves.">
+        <Section id="parent" title="Parent issue" lead="The Parent property shows the parent by its type, key and title and opens a search over the project's issues. Before anything is typed it lists the likely parents (issues that already have sub-issues, others of their types, and the type named Epic), then the issues active last. Typing matches the key, title or description, likely parents first. The issue itself and its descendants are left out. Enter or a click saves.">
           <ParentPickerDemo />
         </Section>
 
@@ -339,9 +339,9 @@ export function DesignSystemPage({
           <GanttDemo />
         </Section>
 
-        <Section id="sprints" title="Sprints" lead="A project's iterations as a planning view: the running sprint, what is planned, the closed ones as history, and the open issues that are in no sprint. A sprint's row shows its people, its estimate and its progress; opened, it shows the burndown and its issues as a list, one line each. Issues are dragged between sprints and in from “No sprint”; on a page wider than 1500px those stand in a second column. One sprint runs at a time. Closing shows what was finished and can add the unfinished issues to the next sprint; an issue can be in several sprints, so carried-over work keeps its trail. On an issue, sprints are chips with a search to add another.">
+        <Section id="sprints" title="Sprints" lead="A project's iterations as a planning view: the running sprint, what is planned, the closed ones as history, and the open issues that are in no sprint. A sprint's row shows its people, its estimate and its progress; opened, it shows the burndown and its issues as a list, one line each; a sub-issue names its parent after the title, and a click on that opens the parent. Issues are dragged between sprints and in from “No sprint”; on a page wider than 1500px those stand in a second column. One sprint runs at a time. Closing shows what was finished and can add the unfinished issues to the next sprint; an issue can be in several sprints, so carried-over work keeps its trail. On an issue, sprints are chips with a search to add another.">
           <SprintsDemo />
-          <p className="mt-8 mb-3 max-w-[640px] text-sm text-ink-2">On the board a switch narrows the columns to the running sprint. Cards name the sprint an issue is planned in, the running one with a filled dot; with the switch on, the name would repeat on every card and is left out.</p>
+          <p className="mt-8 mb-3 max-w-[640px] text-sm text-ink-2">On the board a switch narrows the columns to the running sprint. Cards name the sprint an issue is planned in, the running one with a filled dot; with the switch on, the name would repeat on every card and is left out. A sub-issue's card sits on a plate that names its parent: type, key and title.</p>
           <SprintBoardDemo />
         </Section>
 
@@ -547,6 +547,11 @@ const demoSettings: IssueSettings = {
     { id: "s3", name: "Done", trigger: "finished", color: null },
   ],
   priorities: [],
+  issueTypes: [
+    { id: "t1", name: "Task", icon: "check-circle", color: "#3b82f6" },
+    { id: "t2", name: "Bug", icon: "bug", color: "#ef4444" },
+    { id: "t4", name: "Epic", icon: "layers", color: "#8e5cf0" },
+  ],
 } as unknown as IssueSettings;
 const demoIssue = (number: number, title: string, stateId: string, hoursAgo: number, extra: Partial<IssueSummary> = {}): IssueSummary => ({
   id: `d${number}`, projectId: "demo", parentId: null, number, key: `SPC-${number}`, title, description: "",
@@ -554,13 +559,16 @@ const demoIssue = (number: number, title: string, stateId: string, hoursAgo: num
   updatedAt: new Date(Date.UTC(2026, 11, 1, 12) - hoursAgo * 3600_000).toISOString(), deletedAt: null, ...extra,
 });
 const demoIssues = [
-  demoIssue(142, "Parent issues", "s2", 1),
-  demoIssue(138, "Issue links across projects", "s3", 3, { description: "Untyped Related links between Spectron issues, sent to Jira when export is on." }),
-  demoIssue(131, "Kanban board", "s2", 5),
-  demoIssue(127, "Magic link sign-in", "s3", 26, { description: "Login starts with a magic link; password one click away." }),
+  demoIssue(142, "Parent issues", "s2", 1, { issueTypeId: "t4" }),
+  demoIssue(138, "Issue links across projects", "s3", 3, { issueTypeId: "t1", description: "Untyped Related links between Spectron issues, sent to Jira when export is on." }),
+  demoIssue(131, "Kanban board", "s2", 5, { issueTypeId: "t4" }),
+  demoIssue(127, "Magic link sign-in", "s3", 26, { issueTypeId: "t1", description: "Login starts with a magic link; password one click away." }),
   demoIssue(120, "Command palette", "s3", 50),
-  demoIssue(118, "Board card covers", "s1", 70, { description: "Show the first image attachment as the card cover on the kanban board." }),
-  demoIssue(151, "Sub-issue list in the issue card", "s1", 0.5, { parentId: "d142" }),
+  demoIssue(118, "Board card covers", "s1", 70, { issueTypeId: "t1", parentId: "d131", description: "Show the first image attachment as the card cover on the kanban board." }),
+  demoIssue(104, "Sprints and planning", "s1", 90, { issueTypeId: "t4" }),
+  demoIssue(96, "Sign-in", "s3", 200, { issueTypeId: "t4" }),
+  demoIssue(153, "Parent picker loses focus after a failed save", "s2", 2, { issueTypeId: "t2" }),
+  demoIssue(151, "Sub-issue list in the issue card", "s1", 0.5, { issueTypeId: "t1", parentId: "d142" }),
 ];
 
 const ganttDay = (day: number) => new Date(Date.UTC(2026, 11, day)).toISOString();
@@ -673,23 +681,31 @@ const sprintIssue = (title: string, stateId: string, sprintIds: string[], who = 
     assigneeId: person?.id ?? null, assignee: person ? { name: person.name, image: null } : null,
   });
 };
+/** Epics the sample issues belong to; a story stands in for a parent of another type. */
+const demoEpics = [
+  demoIssue(280, "Sprints: plan, run and close iterations", "s2", 4, { issueTypeId: "t4", sprintIds: [] }),
+  demoIssue(281, "Sprints for agents", "s2", 6, { issueTypeId: "t4", sprintIds: [] }),
+  demoIssue(282, "Reports", "s1", 30, { issueTypeId: "t1", sprintIds: [] }),
+];
+const sub = (parent: number, issue: IssueSummary): IssueSummary => ({ ...issue, parentId: `d${parent}`, issueTypeId: "t1" });
 const demoSprintIssues = [
-  sprintIssue("Sprint picker on the issue", "s3", ["w50"], 2, 2, "p3", ["g1"]),
-  sprintIssue("Sprints from the Jira import", "s3", ["w50"], 3, 3, "p3", ["g3"]),
-  sprintIssue("Filter issues by sprint", "s3", ["w50"], 2, 1, "p2", ["g1"]),
-  sprintIssue("Burndown chart", "s2", ["w50"], 1, 0, "p3", ["g1"]),
-  sprintIssue("Sprint endpoints for agents", "s2", ["w50"], 4, 0, "p2", ["g2"]),
-  sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2"),
-  sprintIssue("Sprint events in webhooks", "s1", ["w49", "w50"], 4, 0, "p1", ["g2"]),
-  sprintIssue("Sprint reports", "s1", ["w51"], 1, 16, "p2"),
-  sprintIssue("Velocity across sprints", "s1", ["w51"], 2, 8, "p1"),
+  sub(280, sprintIssue("Sprint picker on the issue", "s3", ["w50"], 2, 2, "p3", ["g1"])),
+  sub(280, sprintIssue("Sprints from the Jira import", "s3", ["w50"], 3, 3, "p3", ["g3"])),
+  sub(280, sprintIssue("Filter issues by sprint", "s3", ["w50"], 2, 1, "p2", ["g1"])),
+  sub(280, sprintIssue("Burndown chart", "s2", ["w50"], 1, 0, "p3", ["g1"])),
+  sub(281, sprintIssue("Sprint endpoints for agents", "s2", ["w50"], 4, 0, "p2", ["g2"])),
+  sub(280, sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2", ["g1", "g2", "g3"])),
+  sub(281, sprintIssue("Sprint events in webhooks", "s1", ["w49", "w50"], 4, 0, "p1", ["g2"])),
+  sub(282, sprintIssue("Sprint reports", "s1", ["w51"], 1, 16, "p2")),
+  sub(282, sprintIssue("Velocity across sprints", "s1", ["w51"], 2, 8, "p1")),
   sprintIssue("Default sprint length", "s1", ["w51"], 0, 3),
-  sprintIssue("Estimates in the burndown", "s1", [], 0, 6, "p3", ["g1"]),
+  sub(282, sprintIssue("Estimates in the burndown", "s1", [], 0, 6, "p3", ["g1"])),
   sprintIssue("Dependency arrows on the Gantt chart", "s1", [], 2, 12, "p2", ["g1"]),
   sprintIssue("Wiki editor", "s2", [], 1, 20, "p2"),
-  sprintIssue("Rate limits for API tokens", "s1", [], 4, 4, "p2", ["g2"]),
+  sub(281, sprintIssue("Rate limits for API tokens", "s1", [], 4, 4, "p2", ["g2"])),
   sprintIssue("Import parents from Jira", "s1", [], 3, 0, "p1", ["g3"]),
   sprintIssue("Overview widgets", "s1", [], 0, 0),
+  ...demoEpics,
   ...[49, 48, 47, 46, 45, 44, 43, 42, 41, 40].flatMap((week) =>
     Array.from({ length: 6 + (week % 4) }, (_, index) =>
       sprintIssue(`Week ${week} work, part ${index + 1}`, index < 5 + (week % 3) ? "s3" : "s1", [`w${week}`], 1 + ((week + index) % 4), 2 + (index % 5), index < 5 + (week % 3) ? (index % 3 ? "p2" : "p3") : "p1"))),
@@ -789,13 +805,13 @@ function SprintsDemo() {
 const boardIssue = (number: number, title: string, stateId: string, sprintIds: string[], extra: Partial<IssueSummary> = {}) =>
   ({ ...demoIssue(number, title, stateId, number % 7, { sprintIds, ...extra }), project: "demo" }) as unknown as TaskListItem;
 const demoBoardIssues = [
-  boardIssue(201, "Sprint picker on the issue", "s3", ["w50"]),
-  boardIssue(202, "Sprints from the Jira import", "s3", ["w50"]),
-  boardIssue(203, "Close a sprint and carry work over", "s2", ["w49", "w50"]),
-  boardIssue(204, "Burndown chart", "s2", ["w50"]),
-  boardIssue(205, "Sprint switch on the board", "s1", ["w50"]),
-  boardIssue(206, "Sprint reports", "s1", ["w51"]),
-  boardIssue(207, "Velocity across sprints", "s1", ["w51"]),
+  boardIssue(201, "Sprint picker on the issue", "s3", ["w50"], { parentId: "d280", issueTypeId: "t1" }),
+  boardIssue(202, "Sprints from the Jira import", "s3", ["w50"], { parentId: "d280", issueTypeId: "t1" }),
+  boardIssue(203, "Close a sprint and carry work over", "s2", ["w49", "w50"], { parentId: "d280", issueTypeId: "t1" }),
+  boardIssue(204, "Burndown chart", "s2", ["w50"], { parentId: "d280", issueTypeId: "t2" }),
+  boardIssue(205, "Sprint switch on the board", "s1", ["w50"], { parentId: "d280" }),
+  boardIssue(206, "Sprint reports", "s1", ["w51"], { parentId: "d282", issueTypeId: "t1" }),
+  boardIssue(207, "Velocity across sprints", "s1", ["w51"], { parentId: "d282", issueTypeId: "t1" }),
   boardIssue(208, "Dependency arrows on the Gantt chart", "s1", []),
   boardIssue(209, "Wiki editor", "s2", []),
   boardIssue(210, "Paste attachments", "s3", ["w49"]),
@@ -817,6 +833,8 @@ function SprintBoardDemo() {
       <IssueBoard
         project={{ id: "demo", name: "Spectron", key: "SPC", initial: "S", logo: null, url: null, role: "owner" }}
         tasks={tasks}
+        // The parents are not on the board: a card names its parent all the same.
+        issues={[...issues, ...demoEpics]}
         settings={settings}
         doneLimit={10}
         selectedId=""

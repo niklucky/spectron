@@ -128,6 +128,8 @@ export function SprintsPage({
     [issues, moves],
   );
   const triggerOf = useMemo(() => triggersOf(settings), [settings]);
+  // A line names its parent, which may be in another sprint or in none.
+  const parents = useMemo(() => new Map(issues.map((issue) => [issue.id, issue])), [issues]);
   const bySprint = useMemo(() => {
     const lists = issuesBySprint(current);
     for (const [id, list] of lists) lists.set(id, sortSprintIssues(list, settings));
@@ -145,7 +147,12 @@ export function SprintsPage({
   const unplanned = useMemo(() => sortUnplanned(unplannedIssues(current, live, triggerOf), settings), [current, live, triggerOf, settings]);
   const unplannedStats = useMemo(() => sprintStats(unplanned, triggerOf), [unplanned, triggerOf]);
   const text = query.trim().toLowerCase();
-  const unplannedMatches = text ? unplanned.filter((issue) => `${issue.key} ${issue.title}`.toLowerCase().includes(text)) : unplanned;
+  // Typing an epic's key or title finds its sub-issues too.
+  const searched = (issue: SprintIssue) => {
+    const parent = issue.parentId ? parents.get(issue.parentId) : undefined;
+    return `${issue.key} ${issue.title} ${parent ? `${parent.key} ${parent.title}` : ""}`.toLowerCase();
+  };
+  const unplannedMatches = text ? unplanned.filter((issue) => searched(issue).includes(text)) : unplanned;
   const pending = useMemo(() => new Set(Object.keys(moves)), [moves]);
   const active = live.filter((sprint) => sprint.state === "active");
   const planned = live.filter((sprint) => sprint.state === "planned");
@@ -301,6 +308,7 @@ export function SprintsPage({
             {list.length ? (
               <SprintIssueList
                 issues={list}
+                parents={parents}
                 settings={settings}
                 selectedId={selectedId}
                 draggingId={drag?.id ?? null}
@@ -366,6 +374,7 @@ export function SprintsPage({
         {unplannedVisible.length ? (
           <SprintIssueList
             issues={unplannedVisible}
+            parents={parents}
             settings={settings}
             selectedId={selectedId}
             draggingId={drag?.id ?? null}

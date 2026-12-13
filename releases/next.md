@@ -28,6 +28,16 @@ Agents can run sprints themselves: create, edit, start and close them, with carr
 
 Every issue in a webhook payload now lists its sprints. Three new events tell receivers what changed: `issue.sprint_changed`, `sprint.started` and `sprint.closed`.
 
+## See which epic an issue belongs to
+
+On the board, the card of a sub-issue now sits on a plate that names its parent: the parent’s type icon, key and title, in the color of its type. In the Sprints tab each line names the parent after the issue’s title, and searching **No sprint** by an epic’s key or title finds its sub-issues. A click on the parent’s name opens it.
+
+![Board cards on plates that name their parent issue](next/parent-plate.png)
+
+## Pick a parent from the project’s epics
+
+The **Parent** field of an issue now lists the likely parents before you type: the project’s epics and any other issues that already have sub-issues, each with its type icon, then the issues that were active last. Typing still searches every issue by key, title or description.
+
 ## Smaller improvements
 
 - A day in a typed estimate or time log (`1d 2h 30m`) is now an 8-hour working day, not 24 hours.
