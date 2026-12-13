@@ -88,13 +88,21 @@ export function SprintIssueList({
                 event.stopPropagation();
                 onOpen(issue.id);
               }}
-              // What the title keeps when the line is short of room: about six rem, or its own width when it is
-              // shorter than that (estimated from its length). Under 640px the tags are gone and it takes what is left.
-              style={{ "--title-min": `min(${(issue.title.length * 0.45).toFixed(1)}em, 6rem)` } as CSSProperties}
-              // On a wrapping line the title starts from nothing and grows, or its full width would push it to a line of its own.
-              className={cn("min-w-[var(--title-min)] flex-initial shrink-[1000] cursor-pointer truncate text-left focus-visible:outline-none @max-[640px]:min-w-0 @max-[520px]:flex-1", closed ? "text-ink-3" : "text-ink")}
+              // Its least width is left to its content (see the two measures below) down to 640px, where the tags
+              // are gone and it takes what is left. On a wrapping line it starts from nothing and grows, or its
+              // full width would push it to a line of its own.
+              className={cn("grid flex-initial shrink-[1000] cursor-pointer text-left focus-visible:outline-none @max-[640px]:min-w-0 @max-[520px]:flex-1", closed ? "text-ink-3" : "text-ink")}
             >
-              {issue.title}
+              {/*
+                What the title keeps when the line is short of room is six rem, or its own width when it is
+                shorter: a short title is never cut while a tag still shows. CSS has no such minimum, so two
+                unseen copies give the button its sizes and the copy that is read takes none of its own:
+                the first is no wider than six rem (the least width), the second may break anywhere (so it
+                asks for nothing at least, and for the whole title at most).
+              */}
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1 h-0 max-w-24 overflow-clip whitespace-nowrap @max-[640px]:hidden">{issue.title}</span>
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1 h-0 overflow-hidden break-all">{issue.title}</span>
+              <span className="col-start-1 row-start-1 w-0 min-w-full truncate">{issue.title}</span>
             </button>
             {parent && (
               // Follows the title and is the first to give way: its own title shortens, down to the key, before the
@@ -126,11 +134,11 @@ export function SprintIssueList({
             {tags.length > 0 && (
               // Tags are the last to give way: only once the title is down to what it keeps. They wrap, and only
               // the first line shows, so a tag that no longer fits drops out whole, the count before it; the empty
-              // first item lets even the first tag go. The inner box is 6px wider than the tags need, which is
+              // first item, as tall as a tag, lets even the first tag go. The inner box is 6px wider than the tags need, which is
               // more than they lose while the titles are still shortening: that alone costs no tag.
               <span className="-ml-4 h-5 min-w-0 shrink overflow-hidden pr-1.5 @max-[640px]:hidden">
                 <span className="flex h-full w-[calc(100%+0.375rem)] flex-wrap justify-end">
-                  <span className="w-0" />
+                  <span className="h-5 w-0" />
                   {tags.slice(0, 2).map((tag) => (
                     <span key={tag.id} className="ml-2.5 inline-flex h-5 max-w-28 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-ink-2 hairline" title={`Tag: ${tag.name}`}>
                       <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: tag.color ?? "var(--sp-ink-3)" }} />
