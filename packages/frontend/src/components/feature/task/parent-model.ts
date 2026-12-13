@@ -61,8 +61,9 @@ const activity = (issue: IssueSummary) =>
 /**
  * Issues of the same project that can parent `issue`.
  *
- * With no query: the likely parents that are still open, then the most
- * recently active of the rest. With a query: every word must appear in the
+ * With no query: the likely parents that are still open (the most recently
+ * active of them, when there are too many to list), then the most recently
+ * active of the rest. With a query: every word must appear in the
  * key, title or description; key hits rank first, then title hits, then
  * description hits, and within each a likely parent comes before the others.
  * The most recently active is first wherever nothing else decides.
@@ -82,9 +83,11 @@ export function parentMatches(
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) {
     const closed = new Set((settings?.states ?? []).filter((state) => state.trigger === "finished" || state.trigger === "cancelled").map((state) => state.id));
-    const suggested = candidates.filter((i) => likely(i) && !closed.has(i.stateId)).slice(0, SUGGESTED);
-    const shown = new Set(suggested.map((i) => i.id));
-    const recent = candidates.filter((i) => !shown.has(i.id)).slice(0, RECENT);
+    const open = candidates.filter((i) => likely(i) && !closed.has(i.stateId));
+    const suggested = open.slice(0, SUGGESTED);
+    // Likely parents past the limit are found by typing; listed as "recent" they would crowd out the rest.
+    const likelyOpen = new Set(open.map((i) => i.id));
+    const recent = candidates.filter((i) => !likelyOpen.has(i.id)).slice(0, RECENT);
     return [
       ...suggested.map((i) => ({ issue: i, group: "suggested" as const, snippet: null })),
       ...recent.map((i) => ({ issue: i, group: "recent" as const, snippet: null })),

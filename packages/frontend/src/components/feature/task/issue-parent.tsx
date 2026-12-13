@@ -76,7 +76,8 @@ export function ParentIssuePicker({ issue, issues, settings, disabled, busy, onC
         triggerLabel={parent ? `Parent: ${parent.key} ${parent.title}. Change parent` : "Add parent issue"}
         disabled={disabled}
         width={400}
-        className="max-w-[calc(100vw-16px)] p-0"
+        // A column while open, so the search box stays and only the list scrolls, whatever room the panel gets.
+        className="max-w-[calc(100vw-16px)] p-0 open:flex open:flex-col"
         // The negative margin makes the row 6px narrower than the button may be.
         triggerClassName="-ml-1.5 flex h-6 min-w-0 max-w-[calc(100%+0.375rem)] items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-ink hover:not-disabled:bg-surface-2 aria-expanded:bg-surface-2 disabled:opacity-60"
         trigger={parent ? (
@@ -168,7 +169,15 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
     if (list.current) list.current.scrollTop = 0;
   }, [query]);
   useEffect(() => {
-    if (current >= 0) document.getElementById(`${id}-${current}`)?.scrollIntoView({ block: "nearest" });
+    // Only the list moves: scrollIntoView may also scroll what is behind the panel, and any scroll there closes it.
+    const box = list.current;
+    const row = current >= 0 ? document.getElementById(`${id}-${current}`) : null;
+    if (!box || !row) return;
+    const view = box.getBoundingClientRect(), at = row.getBoundingClientRect();
+    // The first row brings its group's name back with it.
+    if (current === 0) box.scrollTop = 0;
+    else if (at.top < view.top) box.scrollTop -= view.top - at.top;
+    else if (at.bottom > view.bottom) box.scrollTop += at.bottom - view.bottom;
   }, [id, current]);
   const searching = !!query.trim();
   const choose = async (index: number) => {
@@ -180,7 +189,7 @@ function ParentSearch({ issue, issues, settings, saving, error, onMount, onPick,
   };
   const option = "flex cursor-pointer gap-2.5 rounded-lg px-2.5 text-sm aria-selected:bg-surface-2 aria-disabled:cursor-default aria-disabled:opacity-60";
   return (
-    <div ref={root} className="flex max-h-[inherit] flex-col">
+    <div ref={root} className="flex min-h-0 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-2.5 px-3.5 hairline-b">
         <Icon name="search" size={15} className="shrink-0 text-ink-3" />
         <input

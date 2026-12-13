@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IssueSettings, IssueSummary } from "@spectron/shared";
-import { descendantsOf, likelyParents, parentMatches } from "../../../packages/frontend/src/components/feature/task/parent-model";
+import { SUGGESTED, descendantsOf, likelyParents, parentMatches } from "../../../packages/frontend/src/components/feature/task/parent-model";
 
 const settings = {
   states: [
@@ -60,6 +60,17 @@ test("before a search: open likely parents, then the most recent of the rest", (
   assert.deepEqual(matches.map((match) => `${match.group}:${match.issue.id}`), [
     "suggested:new-epic", "suggested:old-epic", "recent:t2", "recent:t1", "recent:done-epic",
   ]);
+});
+
+test("with more likely parents than fit, the recent ones are still other issues", () => {
+  const issues = [
+    issue("t1", "Task one", { issueTypeId: "task" }),
+    ...Array.from({ length: SUGGESTED + 3 }, (_, index) => issue(`e${index}`, `Epic ${index}`, { issueTypeId: "epic" })),
+    issue("t2", "Task two", { issueTypeId: "task" }),
+  ];
+  const matches = parentMatches(child, issues, settings, "");
+  assert.equal(matches.filter((match) => match.group === "suggested").length, SUGGESTED);
+  assert.deepEqual(ids(matches.filter((match) => match.group === "recent")), ["t2", "t1"]);
 });
 
 test("the issue and its descendants are never offered", () => {
