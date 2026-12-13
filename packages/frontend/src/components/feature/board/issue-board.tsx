@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import type { IssueSettings, IssueState, IssueTrigger } from "@spectron/shared";
+import { compareSprints, currentSprint, type IssueSettings, type IssueState, type IssueTrigger, type Sprint } from "@spectron/shared";
 import { IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { PageToolbar } from "../../ui/page-shell";
 import { PeekFrame } from "../../ui/peek";
+import { Segmented } from "../../ui/segmented";
 import { Sheet, SheetItem } from "../../ui/sheet";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
 import { usePhone } from "../../../hooks/use-phone";
+import { sprintPeriod } from "../sprint/sprint-format";
 import { QuickSearch } from "../task/quick-search";
 import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
@@ -62,6 +64,10 @@ export type IssueBoardProps = {
  * On a phone one column fills the screen. The states sit in the toolbar as
  * chips that follow the swipe and jump to a column; a card is moved by holding
  * a finger on it, which asks where it should go.
+ *
+ * A project that plans in sprints gets a switch: all issues, or only those of
+ * the running sprint. Cards carry the sprint's name, except where the board
+ * already shows that one sprint.
  */
 export function IssueBoard({
   project,
@@ -116,8 +122,26 @@ export function IssueBoard({
     filter.values.length > 0 ||
     !!filter.typeIds?.length ||
     filter.deleted ||
+    !!filter.sprint ||
     !!filter.dateFrom ||
     !!filter.dateTo;
+  const sprints = settings?.sprints;
+  const openSprints = useMemo(
+    () => (sprints ?? []).filter((sprint) => !sprint.deletedAt && sprint.state !== "closed").sort(compareSprints),
+    [sprints],
+  );
+  const running = openSprints.find((sprint) => sprint.state === "active");
+  const sprintOnly = filter.sprint === "active";
+  // Offered once the project plans in sprints, and for as long as the board is narrowed to one.
+  const hasScope = openSprints.length > 0 || sprintOnly;
+  const { sprint: _sprint, ...filterBesidesSprint } = filter;
+  const setSprintOnly = (on: boolean) => onFilterChange(on ? { ...filterBesidesSprint, sprint: "active" } : filterBesidesSprint);
+  // The one sprint every card on the board is in: naming it on each would only repeat it.
+  const shownSprintId = sprintOnly ? running?.id : openSprints.find((sprint) => sprint.id === filter.sprint)?.id;
+  const sprintOf = (item: TaskListItem) => {
+    const sprint = currentSprint(openSprints, item.sprintIds);
+    return sprint && sprint.id !== shownSprintId ? sprint : undefined;
+  };
 
   const columns = useMemo(() => {
     const byState = new Map<string, TaskListItem[]>();
@@ -223,8 +247,9 @@ export function IssueBoard({
       isFlow={false}
       emptyLabel="Filter"
       compact={compact}
-      value={filter}
-      onChange={onFilterChange}
+      // The switch already says "current sprint": the filters neither count it nor drop it, unless another sprint is picked there.
+      value={sprintOnly ? filterBesidesSprint : filter}
+      onChange={(next) => onFilterChange(sprintOnly && !next.sprint ? { ...next, sprint: "active" } : next)}
       projects={[project]}
       settings={settings ? { [project.id]: settings } : {}}
     />
@@ -234,6 +259,14 @@ export function IssueBoard({
       {phone ? (
         <div className="flex h-11 shrink-0 items-center gap-1 pl-2 hairline-b">
           {filters(true)}
+          {hasScope && (
+            <IconButton
+              icon="refresh"
+              label={sprintOnly ? "Show all issues" : "Show only the current sprint"}
+              active={sprintOnly}
+              onClick={() => setSprintOnly(!sprintOnly)}
+            />
+          )}
           {searchShown ? (
             <label className="mr-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-surface-2 pr-0.5 pl-2.5 text-ink-3">
               <Icon name="search" size={15} />
@@ -286,11 +319,33 @@ export function IssueBoard({
       ) : (
       <PageToolbar
         trailing={
-          <span className="px-1 text-sm text-ink-3 tabular-nums">
-            {shown} {shown === 1 ? "issue" : "issues"}
+          <span className="flex min-w-0 items-center gap-3 px-1 text-sm text-ink-3 tabular-nums">
+            {sprintOnly && running && (
+              <span className="min-w-0 truncate @max-[900px]/page:hidden">
+                <span className="text-ink-2">{running.name}</span>
+                {sprintPeriod(running) ? ` · ${sprintPeriod(running)}` : ""}
+              </span>
+            )}
+            <span className="shrink-0">
+              {shown} {shown === 1 ? "issue" : "issues"}
+            </span>
           </span>
         }
       >
+        {hasScope && (
+          <Segmented
+            label="Issues on the board"
+            size="sm"
+            className="mr-1"
+            // A sprint picked by name in the filters is neither of the two.
+            value={sprintOnly ? "sprint" : filter.sprint ? "other" : "all"}
+            onChange={(value) => setSprintOnly(value === "sprint")}
+            options={[
+              { value: "all", label: "All issues" },
+              { value: "sprint", label: "Current sprint", title: running ? [running.name, sprintPeriod(running)].filter(Boolean).join(" · ") : "No sprint is running" },
+            ]}
+          />
+        )}
         {filters(false)}
         <QuickSearch value={query} onChange={onQueryChange} label="Search issues on the board" />
       </PageToolbar>
@@ -331,6 +386,7 @@ export function IssueBoard({
                     state={state}
                     items={items}
                     settings={settings}
+                    sprintOf={sprintOf}
                     limit={closedTrigger(state.trigger) ? doneLimit + (revealed[state.id] ?? 0) : Infinity}
                     step={doneLimit}
                     selectedId={selectedId}
@@ -391,10 +447,16 @@ export function IssueBoard({
         )}
         {!loading && !error && filtered && !shown && columns.length > 0 && (
           <p className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-sm text-ink-3">
-            Nothing matches.{" "}
-            <button type="button" className="pointer-events-auto underline" onClick={onClearFilters}>
-              Clear filters
-            </button>
+            {sprintOnly && !running ? "No sprint is running." : "Nothing matches."}{" "}
+            {sprintOnly && !running ? (
+              <button type="button" className="pointer-events-auto underline" onClick={() => setSprintOnly(false)}>
+                Show all issues
+              </button>
+            ) : (
+              <button type="button" className="pointer-events-auto underline" onClick={onClearFilters}>
+                Clear filters
+              </button>
+            )}
           </p>
         )}
       </PeekFrame>
@@ -425,6 +487,7 @@ function BoardColumn({
   state,
   items,
   settings,
+  sprintOf,
   limit,
   step,
   selectedId,
@@ -445,6 +508,8 @@ function BoardColumn({
   state: IssueState;
   items: TaskListItem[];
   settings: IssueSettings | undefined;
+  /** The sprint a card is marked with, if any. */
+  sprintOf: (item: TaskListItem) => Sprint | undefined;
   limit: number;
   step: number;
   selectedId: string;
@@ -508,6 +573,7 @@ function BoardColumn({
             key={item.id}
             item={item}
             settings={settings}
+            sprint={sprintOf(item)}
             closed={closed}
             selected={selectedId === item.id}
             dragging={dragId === item.id}

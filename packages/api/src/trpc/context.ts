@@ -17,6 +17,7 @@ import type {
   ApiTokenService,
   OAuthAppService,
   SentryService,
+  SprintService,
 } from "@spectron/backend";
 
 export type Context = {
@@ -40,6 +41,7 @@ export type Context = {
   worklogs: WorklogService;
   activity: ActivityService;
   sentry: SentryService;
+  sprints: SprintService;
 };
 export async function createContext(
   auth: Auth,
@@ -63,6 +65,7 @@ export async function createContext(
   apiTokens: ApiTokenService,
   oauthApps: OAuthAppService,
   sentry: SentryService,
+  sprints: SprintService,
 ): Promise<Context> {
   const session = await auth.api.getSession({ headers: request.headers });
   return {
@@ -86,5 +89,6 @@ export async function createContext(
     activity,
     fields,
     jira,
+    sprints,
   };
 }

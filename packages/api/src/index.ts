@@ -17,6 +17,7 @@ import {
   createSentryService,
   createTrackerService,
   createFieldService,
+  createSprintService,
   createJiraService,
   createFileService,
   createCommentService,
@@ -101,6 +102,7 @@ export function createAPI(
   const tracker = createTrackerService(db, undefined, undefined, files, emitter);
   const issues = createIssueService(db, emitter);
   const fields = createFieldService(db);
+  const sprints = createSprintService(db, emitter);
   const jira = createJiraService(db, files, integrationSecret, emitter);
   const exports = createExportService(db, jira, tracker);
   const sentry = createSentryService(db, integrationSecret, undefined, emitter);
@@ -112,7 +114,7 @@ export function createAPI(
   const apiTokens = createApiTokenService(db);
   const oauthApps = createOAuthAppService(db);
   const publicApi = createPublicApiService(db, appURL);
-  const operations = createOperations({ publicApi, issues, comments, files, appURL });
+  const operations = createOperations({ publicApi, issues, sprints, comments, files, appURL });
   const api = new Hono<{ Bindings: HttpBindings }>();
   // File uploads stream to disk and enforce FILES_MAX_BYTES themselves. On
   // the issue attachments route only ?filename= requests carry file bytes; a
@@ -249,6 +251,7 @@ export function createAPI(
           apiTokens,
           oauthApps,
           sentry,
+          sprints,
         ),
     });
   });

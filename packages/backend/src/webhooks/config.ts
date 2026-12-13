@@ -1,5 +1,6 @@
 export const webhookEventTypes = [
-  "ping", "issue.created", "issue.priority_changed", "issue.assigned", "comment.created", "mention.created",
+  "ping", "issue.created", "issue.priority_changed", "issue.assigned", "issue.sprint_changed", "comment.created", "mention.created",
+  "sprint.started", "sprint.closed",
 ] as const;
 export type WebhookEventType = (typeof webhookEventTypes)[number];
 export const webhookSpecVersion = "1.0";

@@ -5,7 +5,7 @@ import { ExportSettings, type ExportActions } from "./export-settings";
 import { IntegrationEnabled } from "./integration-enabled";
 import { IntegrationSyncLog } from "./integration-sync-log";
 import { useEffect, useRef, useState } from "react";
-import { applyJiraMappingChanges, jiraImportActivity, builtInIssueFields, jiraProjectFieldType } from "@spectron/shared";
+import { applyJiraMappingChanges, jiraImportActivity, builtInIssueFields, jiraProjectFieldType, isJiraSprintField, jiraSprintsTarget } from "@spectron/shared";
 import type {
   JiraConfigInput,
   JiraConnection,
@@ -472,10 +472,13 @@ export function JiraSettings({
               {kind === "fields" && <Input type="search" aria-label="Filter Jira fields" placeholder="Filter by field name or ID…" value={fieldFilter} onChange={event => setFieldFilter(event.target.value)} />}
               <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
                 {kind === "users" && <Note>Map Jira users, including imported historical users, to project members. Unlinked users keep their imported attribution and have no login or project access.</Note>}
-                {kind === "fields" && <Note>Choose an existing field or create one on import for supported Jira types. Mapping labels to Tags replaces issue tags on import.</Note>}
+                {kind === "fields" && <Note>Choose an existing field or create one on import for supported Jira types. Mapping labels to Tags replaces issue tags on import. Mapping Jira’s Sprint field to Sprints brings in its sprints and keeps each issue in the ones Jira lists.</Note>}
                 <MappingList>{visibleRows.map(row => {
-                  const candidates = row.id === "labels" && kind === "fields" ? [{ id: "issue:tags", name: "Tags" }] : options;
                   const value = mappings[kind]?.[row.id] ?? "";
+                  // Jira's Sprint field can become sprints; a saved choice stays offered while Jira's options are unavailable.
+                  const sprintField = kind === "fields" && (isJiraSprintField(jiraFields.get(row.id)) || value === jiraSprintsTarget);
+                  const candidates = row.id === "labels" && kind === "fields" ? [{ id: "issue:tags", name: "Tags" }]
+                    : sprintField ? [{ id: jiraSprintsTarget, name: "Sprints" }, ...options] : options;
                   const rowOptions = optionsForValue(candidates, value);
                   const info = kind === "fields" ? fieldCreationInfo(row.id, jiraFields.get(row.id)) : undefined;
                   const createType = info?.createType;

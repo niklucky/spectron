@@ -1,0 +1,378 @@
+import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+import { schema, type Database } from "@spectron/db";
+import {
+  ISSUE_SPRINTS_MAX,
+  SPRINT_GOAL_MAX_LENGTH,
+  SPRINT_NAME_MAX_LENGTH,
+  compareSprints,
+  sprintBurndown,
+  validateSprintDates,
+  type JiraSprint,
+  type Sprint,
+  type SprintBurndown,
+  type SprintInput,
+  type SprintProgress,
+  type SprintState,
+} from "@spectron/shared";
+import { historyChanges } from "./history-changes";
+import { issueAccess, IssueInputError } from "./issues";
+import { ProjectAccessError } from "./projects";
+import { domainWebhookActor, type WebhookActorType, type WebhookEmitter } from "./webhooks/emitter";
+
+const { sprint, issueSprint, issue, issueHistory, issueState, projectHistory } = schema;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type Row = typeof sprint.$inferSelect;
+
+export const presentSprint = (row: Row): Sprint => ({
+  id: row.id,
+  projectId: row.projectId,
+  name: row.name,
+  goal: row.goal,
+  state: row.state,
+  startAt: row.startAt?.toISOString() ?? null,
+  endAt: row.endAt?.toISOString() ?? null,
+  completedAt: row.completedAt?.toISOString() ?? null,
+  externalId: row.externalId,
+  deletedAt: row.deletedAt?.toISOString() ?? null,
+});
+
+/** Every sprint of the project in listing order; deleted ones stay so history can name them. */
+export async function projectSprints(tx: Tx | Database, projectId: string): Promise<Sprint[]> {
+  const rows = await tx.select().from(sprint).where(eq(sprint.projectId, projectId));
+  return rows.map(presentSprint).sort(compareSprints);
+}
+
+export async function issueSprintIds(tx: Tx | Database, issueId: string): Promise<string[]> {
+  return (await tx.select({ id: issueSprint.sprintId }).from(issueSprint).where(eq(issueSprint.issueId, issueId)))
+    .map((row) => row.id)
+    .sort();
+}
+
+/** Each issue's sprints in the project, for listings. */
+export async function projectIssueSprints(tx: Tx | Database, projectId: string): Promise<Map<string, string[]>> {
+  const rows = await tx.select({ issueId: issueSprint.issueId, sprintId: issueSprint.sprintId })
+    .from(issueSprint).where(eq(issueSprint.projectId, projectId));
+  const byIssue = new Map<string, string[]>();
+  for (const row of rows) byIssue.set(row.issueId, [...(byIssue.get(row.issueId) ?? []), row.sprintId]);
+  for (const ids of byIssue.values()) ids.sort();
+  return byIssue;
+}
+
+/** Sprints an issue can be put in: any sprint of the project that isn't deleted, closed ones included. */
+export async function validateSprintIds(tx: Tx, projectId: string, ids: string[]) {
+  if (ids.length > ISSUE_SPRINTS_MAX || new Set(ids).size !== ids.length)
+    throw new IssueInputError(`Choose up to ${ISSUE_SPRINTS_MAX} distinct sprints.`);
+  if (!ids.length) return;
+  const found = await tx.select({ id: sprint.id }).from(sprint)
+    .where(and(eq(sprint.projectId, projectId), inArray(sprint.id, ids), isNull(sprint.deletedAt)));
+  if (found.length !== ids.length) throw new IssueInputError("Choose sprints from this project.");
+}
+
+/**
+ * Makes `ids` the issue's sprints. Rows that stay are not rewritten, so the
+ * time an issue joined a sprint is kept; `addedAt` is null for joins whose
+ * time is unknown (an import).
+ */
+export async function setIssueSprints(tx: Tx, projectId: string, issueId: string, ids: string[], addedAt: Date | null = new Date()) {
+  const current = await issueSprintIds(tx, issueId);
+  const removed = current.filter((id) => !ids.includes(id));
+  const added = [...new Set(ids)].filter((id) => !current.includes(id));
+  if (removed.length)
+    await tx.delete(issueSprint).where(and(eq(issueSprint.issueId, issueId), inArray(issueSprint.sprintId, removed)));
+  if (added.length)
+    await tx.insert(issueSprint).values(added.map((sprintId) => ({ projectId, issueId, sprintId, addedAt })));
+}
+
+const sprintStateRank: Record<SprintState, number> = { planned: 0, active: 1, closed: 2 };
+
+/**
+ * Records a change of an issue's sprints that was not a save of the issue: a
+ * carry-over, a deleted sprint, an import. The issue gets a history entry and
+ * a new `updatedAt`, so a save based on its sprints as they were is refused
+ * as a conflict instead of undoing the change. Returns the issue as it is now.
+ */
+export async function recordIssueSprints(
+  tx: Tx, actorUserId: string, row: typeof issue.$inferSelect, before: string[], after: string[],
+): Promise<typeof issue.$inferSelect> {
+  const [updated] = await tx.update(issue)
+    .set({ updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)) })
+    .where(eq(issue.id, row.id)).returning();
+  await tx.insert(issueHistory).values({
+    issueId: row.id, actorUserId, action: "updated", createdAt: updated!.updatedAt,
+    changes: { sprintIds: { before: [...before].sort(), after: [...after].sort() } },
+  });
+  return updated!;
+}
+
+/**
+ * Brings an imported issue's Jira sprints in line with Jira: creates or
+ * updates each sprint by its Jira id, then replaces the issue's membership of
+ * Jira sprints. Sprints made in Spectron are left alone, and so is a Jira
+ * sprint that was deleted here. A sprint never moves backwards: one started
+ * or closed here stays so while Jira still lists it as earlier, since sprints
+ * are not sent to Jira. Returns the issue's sprints before and after.
+ */
+export async function importJiraSprints(tx: Tx, projectId: string, issueId: string, remote: JiraSprint[]) {
+  const before = await issueSprintIds(tx, issueId);
+  const known = remote.length
+    ? await tx.select().from(sprint)
+        .where(and(eq(sprint.projectId, projectId), inArray(sprint.externalId, remote.map((item) => item.id))))
+    : [];
+  const wanted: string[] = [];
+  for (const item of remote) {
+    const values = {
+      name: item.name,
+      goal: item.goal,
+      state: item.state,
+      startAt: item.startAt ? new Date(item.startAt) : null,
+      endAt: item.endAt ? new Date(item.endAt) : null,
+      completedAt: item.completedAt ? new Date(item.completedAt) : null,
+    };
+    const existing = known.find((row) => row.externalId === item.id);
+    if (existing?.deletedAt) continue;
+    if (existing && sprintStateRank[existing.state] > sprintStateRank[values.state]) {
+      values.state = existing.state;
+      values.startAt ??= existing.startAt;
+      values.completedAt = existing.completedAt;
+    }
+    if (!existing) {
+      const [created] = await tx.insert(sprint).values({ projectId, externalId: item.id, ...values }).returning({ id: sprint.id });
+      wanted.push(created!.id);
+      continue;
+    }
+    const same = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+    if (existing.name !== values.name || existing.goal !== values.goal || existing.state !== values.state ||
+      !same(existing.startAt, values.startAt) || !same(existing.endAt, values.endAt) || !same(existing.completedAt, values.completedAt))
+      await tx.update(sprint).set(values).where(eq(sprint.id, existing.id));
+    wanted.push(existing.id);
+  }
+  const fromJira = before.length
+    ? (await tx.select({ id: sprint.id }).from(sprint)
+        .where(and(inArray(sprint.id, before), isNotNull(sprint.externalId)))).map((row) => row.id)
+    : [];
+  const after = [...new Set([...before.filter((id) => !fromJira.includes(id)), ...wanted])].sort();
+  if (after.join() !== before.join()) await setIssueSprints(tx, projectId, issueId, after, null);
+  return { before, after, changed: after.join() !== before.join() };
+}
+
+/** How many of the sprint's issues are done, open or cancelled. Deleted issues don't count. */
+export async function sprintProgress(tx: Tx | Database, sprintId: string): Promise<SprintProgress> {
+  const rows = await tx.select({ trigger: issueState.trigger }).from(issueSprint)
+    .innerJoin(issue, eq(issue.id, issueSprint.issueId))
+    .innerJoin(issueState, eq(issueState.id, issue.stateId))
+    .where(and(eq(issueSprint.sprintId, sprintId), isNull(issue.deletedAt)));
+  const count = (...triggers: string[]) => rows.filter((row) => triggers.includes(row.trigger)).length;
+  return { total: rows.length, done: count("finished"), open: count("opened", "in_progress", "blocked"), cancelled: count("cancelled") };
+}
+
+/** The same counts for every sprint of a project that has issues. */
+export async function projectSprintProgress(tx: Tx | Database, projectId: string): Promise<Map<string, SprintProgress>> {
+  const rows = await tx.select({ sprintId: issueSprint.sprintId, trigger: issueState.trigger }).from(issueSprint)
+    .innerJoin(issue, eq(issue.id, issueSprint.issueId))
+    .innerJoin(issueState, eq(issueState.id, issue.stateId))
+    .where(and(eq(issueSprint.projectId, projectId), isNull(issue.deletedAt)));
+  const bySprint = new Map<string, SprintProgress>();
+  for (const row of rows) {
+    const entry = bySprint.get(row.sprintId) ?? { total: 0, done: 0, open: 0, cancelled: 0 };
+    entry.total++;
+    if (row.trigger === "finished") entry.done++;
+    else if (row.trigger === "cancelled") entry.cancelled++;
+    else entry.open++;
+    bySprint.set(row.sprintId, entry);
+  }
+  return bySprint;
+}
+
+export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
+  async function find(tx: Tx, projectId: string, id: string) {
+    const [row] = await tx.select().from(sprint).where(and(eq(sprint.id, id), eq(sprint.projectId, projectId)));
+    if (!row || row.deletedAt) throw new ProjectAccessError("Sprint not found.");
+    return row;
+  }
+  async function record(tx: Tx, userId: string, before: Partial<Row>, after: Row, extra: Record<string, unknown> = {}) {
+    const snapshot = (row: Partial<Row>) => ({
+      name: row.name, goal: row.goal, state: row.state,
+      startAt: row.startAt?.toISOString() ?? null, endAt: row.endAt?.toISOString() ?? null,
+      completedAt: row.completedAt?.toISOString() ?? null, deletedAt: row.deletedAt?.toISOString() ?? null,
+    });
+    const changes = { ...historyChanges(before.id ? snapshot(before) : {}, snapshot(after)), ...historyChanges({}, extra) };
+    if (!Object.keys(changes).length) return;
+    await tx.insert(projectHistory).values({
+      projectId: after.projectId, actorUserId: userId, entityType: "sprint", entityId: after.id, changes,
+    });
+  }
+  return {
+    /** Creates a planned sprint, or edits one in any state. Dates left out stay as they are. */
+    async save(userId: string, input: SprintInput): Promise<Sprint> {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true);
+        const name = input.name.trim();
+        if (!name || name.length > SPRINT_NAME_MAX_LENGTH)
+          throw new IssueInputError(`Enter a sprint name of up to ${SPRINT_NAME_MAX_LENGTH} characters.`);
+        const goal = input.goal?.trim();
+        if (goal !== undefined && goal.length > SPRINT_GOAL_MAX_LENGTH)
+          throw new IssueInputError(`A sprint goal can have up to ${SPRINT_GOAL_MAX_LENGTH.toLocaleString("en-US")} characters.`);
+        const before = input.id ? await find(tx, input.projectId, input.id) : undefined;
+        const startAt = input.startAt === undefined ? before?.startAt?.toISOString() ?? null : input.startAt;
+        const endAt = input.endAt === undefined ? before?.endAt?.toISOString() ?? null : input.endAt;
+        try {
+          validateSprintDates(startAt, endAt);
+        } catch (cause) {
+          throw new IssueInputError((cause as Error).message);
+        }
+        const values = {
+          name,
+          ...(goal !== undefined ? { goal } : {}),
+          startAt: startAt ? new Date(startAt) : null,
+          endAt: endAt ? new Date(endAt) : null,
+        };
+        const [row] = before
+          ? await tx.update(sprint).set(values).where(eq(sprint.id, before.id)).returning()
+          : await tx.insert(sprint).values({ ...values, projectId: input.projectId }).returning();
+        await record(tx, userId, before ?? {}, row!);
+        return presentSprint(row!);
+      });
+    },
+
+    /** Starts a planned sprint. A project runs one sprint at a time. */
+    async start(userId: string, input: { projectId: string; id: string }, actorType: WebhookActorType = "user"): Promise<Sprint> {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true);
+        const before = await find(tx, input.projectId, input.id);
+        if (before.state === "active") return presentSprint(before);
+        if (before.state === "closed") throw new IssueInputError("This sprint is closed. Create a new sprint instead.");
+        const [running] = await tx.select({ name: sprint.name }).from(sprint).where(and(
+          eq(sprint.projectId, input.projectId), eq(sprint.state, "active"), isNull(sprint.deletedAt), ne(sprint.id, before.id),
+        ));
+        if (running) throw new IssueInputError(`Close “${running.name}” before starting another sprint.`);
+        const now = new Date();
+        const [row] = await tx.update(sprint)
+          // A start planned for later moves to now; one that has passed is kept.
+          .set({ state: "active", startAt: before.startAt && before.startAt <= now ? before.startAt : now })
+          .where(eq(sprint.id, before.id)).returning();
+        if (row!.endAt && row!.endAt < row!.startAt!)
+          throw new IssueInputError("This sprint's end date has passed. Change its dates, then start it.");
+        await record(tx, userId, before, row!);
+        await webhooks?.sprintChanged(tx, domainWebhookActor(userId, actorType), "sprint.started", row!, await sprintProgress(tx, row!.id));
+        return presentSprint(row!);
+      });
+    },
+
+    /**
+     * Closes the active sprint. Its issues stay in it for the record. With
+     * `moveOpenTo`, the issues that are not finished or cancelled are also added
+     * to that sprint, which is how they read as carried over. Each carried issue
+     * records that its sprints changed, as any other change of them would.
+     */
+    async close(
+      userId: string,
+      input: { projectId: string; id: string; moveOpenTo?: string | null | undefined },
+      actorType: WebhookActorType = "user",
+    ): Promise<{ sprint: Sprint; moved: number }> {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true);
+        const before = await find(tx, input.projectId, input.id);
+        if (before.state === "closed") return { sprint: presentSprint(before), moved: 0 };
+        if (before.state !== "active") throw new IssueInputError("Start the sprint before closing it.");
+        const actor = domainWebhookActor(userId, actorType);
+        let moved = 0;
+        let target: Row | undefined;
+        let carried: (typeof issue.$inferSelect)[] = [];
+        if (input.moveOpenTo) {
+          target = input.moveOpenTo === before.id ? undefined : await find(tx, input.projectId, input.moveOpenTo).catch(() => undefined);
+          if (!target || target.state !== "planned") throw new IssueInputError("Move unfinished issues to a planned sprint.");
+          const open = await tx.select({ id: issue.id, issue }).from(issueSprint)
+            .innerJoin(issue, eq(issue.id, issueSprint.issueId))
+            .innerJoin(issueState, eq(issueState.id, issue.stateId))
+            .where(and(
+              eq(issueSprint.sprintId, before.id), isNull(issue.deletedAt),
+              inArray(issueState.trigger, ["opened", "in_progress", "blocked"]),
+            ));
+          if (open.length) {
+            const targetId = target.id;
+            const added = await tx.insert(issueSprint)
+              .values(open.map((row) => ({ projectId: input.projectId, issueId: row.id, sprintId: targetId })))
+              .onConflictDoNothing().returning({ issueId: issueSprint.issueId });
+            moved = added.length;
+            carried = added.map(({ issueId }) => open.find((row) => row.id === issueId)!.issue);
+          }
+        }
+        const [row] = await tx.update(sprint).set({ state: "closed", completedAt: new Date() })
+          .where(eq(sprint.id, before.id)).returning();
+        // Told once the sprint is closed, so each carried issue names its sprints as they now are.
+        for (const item of carried) {
+          const after = await issueSprintIds(tx, item.id);
+          const previous = after.filter((id) => id !== target!.id);
+          const changed = await recordIssueSprints(tx, userId, item, previous, after);
+          await webhooks?.issueSprintsChanged(tx, actor, changed, previous, after);
+        }
+        await record(tx, userId, before, row!, moved ? { carriedOver: moved, carriedOverTo: input.moveOpenTo } : {});
+        await webhooks?.sprintChanged(tx, actor, "sprint.closed", row!, await sprintProgress(tx, row!.id), moved && target ? { count: moved, to: target } : undefined);
+        return { sprint: presentSprint(row!), moved };
+      });
+    },
+
+    /** Deletes a sprint and takes its issues out of it. Each issue records that its sprints changed; nothing else of it is touched. */
+    async remove(userId: string, input: { projectId: string; id: string }, actorType: WebhookActorType = "user") {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId, true);
+        const before = await find(tx, input.projectId, input.id);
+        const members = await tx.select({ issue }).from(issueSprint).innerJoin(issue, eq(issue.id, issueSprint.issueId))
+          .where(and(eq(issueSprint.sprintId, before.id), isNull(issue.deletedAt)));
+        await tx.delete(issueSprint).where(eq(issueSprint.sprintId, before.id));
+        // Told after the issues left the sprint and before it is marked deleted: the event names what is
+        // left on each issue, and can still name the sprint that went.
+        for (const member of members) {
+          const ids = await issueSprintIds(tx, member.issue.id);
+          const changed = await recordIssueSprints(tx, userId, member.issue, [...ids, before.id], ids);
+          await webhooks?.issueSprintsChanged(tx, domainWebhookActor(userId, actorType), changed, [...ids, before.id], ids);
+        }
+        const [row] = await tx.update(sprint).set({ deletedAt: new Date() }).where(eq(sprint.id, before.id)).returning();
+        await record(tx, userId, before, row!);
+      });
+    },
+
+    /** Progress of every sprint in the project that has issues. */
+    async progress(userId: string, projectId: string) {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, projectId);
+        return projectSprintProgress(tx, projectId);
+      });
+    },
+
+    /** One sprint with its progress. */
+    async get(userId: string, input: { projectId: string; id: string }): Promise<Sprint & { issues: SprintProgress }> {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId);
+        const row = await find(tx, input.projectId, input.id);
+        return { ...presentSprint(row), issues: await sprintProgress(tx, row.id) };
+      });
+    },
+
+    /**
+     * Open issues per day over the sprint; null before it starts. Issues taken
+     * out of the sprint leave no trace, and a completion time that was never
+     * recorded (older imports, cancelled issues) is taken from the last update.
+     * Days are UTC unless `utcOffsetMinutes` gives the reader's time zone.
+     */
+    async burndown(userId: string, input: { projectId: string; id: string; utcOffsetMinutes?: number | undefined }, now = new Date()): Promise<SprintBurndown | null> {
+      return db.transaction(async (tx) => {
+        await issueAccess(tx, userId, input.projectId);
+        const row = await find(tx, input.projectId, input.id);
+        const rows = await tx.select({
+          addedAt: issueSprint.addedAt, resolvedAt: issue.resolvedAt, updatedAt: issue.updatedAt, trigger: issueState.trigger,
+        }).from(issueSprint)
+          .innerJoin(issue, eq(issue.id, issueSprint.issueId))
+          .innerJoin(issueState, eq(issueState.id, issue.stateId))
+          .where(and(eq(issueSprint.sprintId, row.id), isNull(issue.deletedAt)));
+        const closed = (item: (typeof rows)[number]) => item.trigger === "finished" || item.trigger === "cancelled";
+        const result = sprintBurndown(presentSprint(row), rows.map((item) => ({
+          addedAt: item.addedAt?.toISOString() ?? null,
+          closedAt: closed(item) ? (item.trigger === "finished" && item.resolvedAt ? item.resolvedAt : item.updatedAt).toISOString() : null,
+        })), now, input.utcOffsetMinutes ?? 0);
+        return result && { ...result, approximate: rows.some((item) => closed(item) && !(item.trigger === "finished" && item.resolvedAt)) };
+      });
+    },
+  };
+}
+export type SprintService = ReturnType<typeof createSprintService>;

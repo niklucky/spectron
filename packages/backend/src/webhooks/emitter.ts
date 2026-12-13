@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
-import { issueWebURL } from "@spectron/shared";
+import { compareSprints, issueWebURL, type Sprint } from "@spectron/shared";
 import {
   buildWebhookEnvelope, extractWebhookMentions, matchesWebhook, serializeWebhook, statusCategory,
   webhookCommentBody, webhookExcerpt, webhookPeople, webhookPriority, webhookRelevance,
@@ -13,11 +13,21 @@ import type { WebhookConfig } from "./config";
 const {
   webhookEndpoint: endpoint, webhookSequence: sequence, webhookEvent: event, webhookDelivery: delivery,
   project, projectMember, issue, issueComment, issueState, issuePriority, issueTag, tag, user, externalIdentity,
+  sprint, issueSprint,
 } = schema;
 export type WebhookTx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type WebhookEndpoint = typeof endpoint.$inferSelect;
 type Issue = typeof issue.$inferSelect;
 type Comment = typeof issueComment.$inferSelect;
+type SprintRow = typeof sprint.$inferSelect;
+const iso = (value: Date | null) => value?.toISOString() ?? null;
+/** A sprint as issue snapshots list it. */
+const sprintRef = (row: Pick<SprintRow, "id" | "name" | "state">) => ({ id: row.id, name: row.name, state: row.state });
+const sprintOrder = (row: SprintRow): Sprint => ({
+  id: row.id, projectId: row.projectId, name: row.name, goal: row.goal, state: row.state, externalId: row.externalId,
+  startAt: iso(row.startAt), endAt: iso(row.endAt), completedAt: iso(row.completedAt), deletedAt: iso(row.deletedAt),
+});
+const bySprintOrder = (a: SprintRow, b: SprintRow) => compareSprints(sprintOrder(a), sprintOrder(b));
 type Actor = { type: "user" | "bot"; id: string } | { type: "system" };
 export type WebhookActorType = "user" | "bot" | "system";
 export const domainWebhookActor = (id: string, type: WebhookActorType): Actor => type === "system" ? { type } : { type, id };
@@ -100,6 +110,9 @@ export function createWebhookEmitter(config?: WebhookConfig) {
       return resolved ? people.byId.get(resolved) ?? { id: resolved, handle: null } : null;
     };
     const [state] = await tx.select({ name: issueState.name, trigger: issueState.trigger }).from(issueState).where(eq(issueState.id, row.stateId));
+    // The active sprint first, then planned ones, then closed ones from the latest.
+    const sprints = (await tx.select({ sprint }).from(issueSprint).innerJoin(sprint, eq(sprint.id, issueSprint.sprintId))
+      .where(and(eq(issueSprint.issueId, row.id), isNull(sprint.deletedAt)))).map(item => item.sprint).sort(bySprintOrder).map(sprintRef);
     const key = `${projectRow!.key}-${row.number}`;
     const html = issueWebURL(config!.appURL, row.projectId, row.id);
     const api = `${config!.appURL}/api/v1/issues/${encodeURIComponent(key)}`;
@@ -112,7 +125,7 @@ export function createWebhookEmitter(config?: WebhookConfig) {
       subject: { type: "issue" as const, id: row.id, key, title: row.title, url: html },
       assignee: person(row.assigneeId, row.externalAssigneeId),
       reporter: person(row.authorId, row.externalAuthorId),
-      short: { id: row.id, key, title: row.title, status: state!.name, resolved_at: row.resolvedAt?.toISOString() ?? null },
+      short: { id: row.id, key, title: row.title, status: state!.name, resolved_at: row.resolvedAt?.toISOString() ?? null, sprints },
       statusCategory: statusCategory[state!.trigger],
     };
   }
@@ -152,6 +165,18 @@ export function createWebhookEmitter(config?: WebhookConfig) {
     };
   }
 
+  /** The full issue snapshot that issue events carry in `data.issue`. */
+  async function issueSnapshot(tx: WebhookTx, ctx: Context, row: Issue, priority: Priority) {
+    const labels = await tx.select({ name: tag.name }).from(issueTag).innerJoin(tag, eq(tag.id, issueTag.tagId))
+      .where(eq(issueTag.issueId, row.id)).orderBy(tag.name);
+    return {
+      ...ctx.short, description: row.description, status_category: ctx.statusCategory, ...priority,
+      assignees: ctx.assignee ? [ctx.assignee] : [], labels: labels.map(label => label.name), reporter: ctx.reporter,
+      due_date: row.finishAt ? new Date(row.finishAt).toISOString() : null,
+      created_at: row.createdAt.toISOString(), updated_at: row.updatedAt.toISOString(),
+    };
+  }
+
   async function emit(tx: WebhookTx, targets: Awaited<ReturnType<typeof subscriptions>>, drafts: WebhookDraft[], at: Date) {
     for (const draft of drafts) {
       const ids = targets.filter(target => matchesWebhook(target, draft)).map(target => target.id);
@@ -175,14 +200,8 @@ export function createWebhookEmitter(config?: WebhookConfig) {
       const mentions = new Map([...fromDescription, ...fromTitle]);
       const mentionList = [...mentions.values()].map(({ person }) => person);
       const removed = before ? ctx.person(before.assigneeId, before.externalAssigneeId) : null;
-      const labels = await tx.select({ name: tag.name }).from(issueTag).innerJoin(tag, eq(tag.id, issueTag.tagId))
-        .where(eq(issueTag.issueId, next.id)).orderBy(tag.name);
-      const assignees = ctx.assignee ? [ctx.assignee] : [];
-      const snapshot = {
-        ...ctx.short, description: next.description, status_category: ctx.statusCategory, ...priority,
-        assignees, labels: labels.map(label => label.name), reporter: ctx.reporter, due_date: next.finishAt ? new Date(next.finishAt).toISOString() : null,
-        created_at: next.createdAt.toISOString(), updated_at: next.updatedAt.toISOString(),
-      };
+      const snapshot = await issueSnapshot(tx, ctx, next, priority);
+      const assignees = snapshot.assignees;
       const draft = (type: WebhookDraft["type"], data: WebhookDraft["data"], unassigned?: WebhookPerson | null): WebhookDraft => ({
         type, actor: ctx.actor, subject: ctx.subject, context: { project: ctx.project }, mentions: mentionList,
         relevance: webhookRelevance(mentionList, priority, ctx.assignee, ctx.reporter, unassigned),
@@ -216,6 +235,66 @@ export function createWebhookEmitter(config?: WebhookConfig) {
         drafts.push(mentionDraft(ctx, priority, title ? "issue_title" : "issue_description", match, title ? next.title : next.description, null));
       }
       await emit(tx, targets, drafts, new Date());
+    },
+
+    /**
+     * An issue was added to or taken out of sprints: `before` and `after` are
+     * its sprint ids around the change. Sprints deleted since are left out.
+     */
+    async issueSprintsChanged(tx: WebhookTx, actor: Actor, row: Issue, before: string[], after: string[]) {
+      if (!config) return;
+      const addedIds = after.filter(id => !before.includes(id));
+      const removedIds = before.filter(id => !after.includes(id));
+      if (!addedIds.length && !removedIds.length) return;
+      const targets = await subscriptions(tx, row.projectId);
+      if (!targets.length && !config.storeAllEvents) return;
+      const ctx = await context(tx, row, actor);
+      const options = await priorities(tx, row.priorityId);
+      const priority = webhookPriority(row.priorityId ? options.get(row.priorityId) : undefined);
+      const rows = await tx.select().from(sprint).where(and(inArray(sprint.id, [...addedIds, ...removedIds]), isNull(sprint.deletedAt)));
+      const refs = (ids: string[]) => rows.filter(item => ids.includes(item.id)).sort(bySprintOrder).map(sprintRef);
+      const snapshot = await issueSnapshot(tx, ctx, row, priority);
+      await emit(tx, targets, [{
+        type: "issue.sprint_changed", actor: ctx.actor, subject: ctx.subject, context: { project: ctx.project }, mentions: [],
+        relevance: webhookRelevance([], priority, ctx.assignee, ctx.reporter),
+        data: { issue: snapshot, added: refs(addedIds), removed: refs(removedIds), sprints: snapshot.sprints },
+        links: ctx.links,
+      }], new Date());
+    },
+
+    /**
+     * A sprint started or closed. `issues` counts what is in it at that moment;
+     * `carriedOver` is the unfinished work a closing sprint handed to another.
+     */
+    async sprintChanged(
+      tx: WebhookTx,
+      actor: Actor,
+      type: "sprint.started" | "sprint.closed",
+      row: SprintRow,
+      issues: { total: number; done: number; open: number; cancelled: number },
+      carriedOver?: { count: number; to: SprintRow } | undefined,
+    ) {
+      if (!config) return;
+      const targets = await subscriptions(tx, row.projectId);
+      if (!targets.length && !config.storeAllEvents) return;
+      const [projectRow] = await tx.select({ id: project.id, key: project.key, name: project.name })
+        .from(project).where(eq(project.id, row.projectId));
+      const html = `${config.appURL}/#project/${row.projectId}/sprints`;
+      await emit(tx, targets, [{
+        type, actor: await webhookActor(tx, actor),
+        subject: { type: "sprint", id: row.id, title: row.name, url: html },
+        context: { project: projectRow! }, mentions: [], relevance: webhookRelevance([], null),
+        data: {
+          sprint: {
+            ...sprintRef(row), goal: row.goal, start_at: iso(row.startAt), end_at: iso(row.endAt), completed_at: iso(row.completedAt),
+          },
+          issues,
+          ...(type === "sprint.closed" && {
+            carried_over: carriedOver ? { count: carriedOver.count, to: sprintRef(carriedOver.to) } : { count: 0, to: null },
+          }),
+        },
+        links: { html, api: `${config.appURL}/api/v1/projects/${encodeURIComponent(projectRow!.key)}/sprints/${row.id}` },
+      }], new Date());
     },
 
     async commentChanged(tx: WebhookTx, actor: Actor, next: Comment, before?: Comment) {

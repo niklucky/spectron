@@ -29,9 +29,13 @@ import {
 import { issueTriggers } from "@spectron/shared";
 import {
   ApiError,
+  closeSprintInput,
   createCommentInput,
   createIssueInput,
+  createSprintInput,
   id,
+  sprintStateFilter,
+  updateSprintFields,
   linkIssueInput,
   sortMessage,
   updateIssueFields,
@@ -51,6 +55,8 @@ const dateFilter = z
   .union([z.iso.date(), z.iso.datetime({ offset: true })])
   .optional()
   .describe("ISO date (2026-12-01, midnight UTC) or date-time.");
+const projectRef = z.string().min(1).max(64).describe("Project key (SP) or id.");
+const sprintRef = z.string().trim().min(1).max(255).describe('Sprint name or id, or "active" for the project\'s running sprint.');
 const issueRef = z
   .string()
   .min(1)
@@ -83,8 +89,10 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
     {
       instructions: [
         "Spectron is an issue tracker. Issues are addressed by their Spectron key (SP-12) or id.",
-        "Call get_project first to learn a project's statuses, priorities, types, tags and members.",
-        "Statuses, priorities, types and tags are given by name; people by email, member id or \"me\".",
+        "Call get_project first to learn a project's statuses, priorities, types, tags, sprints and members.",
+        "Statuses, priorities, types, tags and sprints are given by name; people by email, member id or \"me\".",
+        "An issue can be in several sprints: the one it is planned in and closed ones it was carried over from. search_issues with sprint \"active\" lists the current sprint's issues.",
+        "Plan iterations with create_sprint, start_sprint and close_sprint; list_sprints and get_sprint show progress and burndown.",
         "Mention people in comments as <@email> or <@member-id>.",
         "Changes are made as the signed-in person and appear in issue history.",
       ].join(" "),
@@ -107,8 +115,8 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
     "get_project",
     {
       description:
-        "A project's statuses (with categories), priorities, types, tags, custom fields and members. Use it to find valid names before creating or updating issues.",
-      inputSchema: z.object({ project: z.string().min(1).max(64).describe("Project key (SP) or id.") }),
+        "A project's statuses (with categories), priorities, types, tags, sprints (the active one first, then planned, then closed from the latest), custom fields and members. Use it to find valid names before creating or updating issues.",
+      inputSchema: z.object({ project: projectRef }),
       annotations: read,
     },
     ({ project }) => run(() => ops.project(me, project)),
@@ -126,6 +134,8 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
         externalKey: z.string().trim().min(1).max(255).optional()
           .describe("Exact integration issue key, case-insensitive (for example TPTIKETS-308)."),
         q: z.string().max(255).optional().describe("Case-insensitive title search."),
+        sprint: z.string().trim().min(1).max(255).optional()
+          .describe('"active" for the active sprint, "none" for issues in no planned or active sprint, or a sprint name or id from get_project.'),
         createdAfter: dateFilter,
         createdBefore: dateFilter,
         updatedAfter: dateFilter,
@@ -151,6 +161,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
           statusCategories: input.statusCategory,
           assignee: input.assignee,
           q: input.q,
+          sprint: input.sprint,
           externalKey: input.externalKey,
           createdAfter: date(input.createdAfter),
           createdBefore: date(input.createdBefore),
@@ -173,7 +184,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
     "get_issue",
     {
       description:
-        "An issue with its description, tags, custom fields and linked issues. Each link has the other issue (key, project, title, status), which can be in another of your projects, or, for a Jira issue that isn't imported, its Jira key; label is Jira's wording from this side (\"blocks\"), null for links made in Spectron.",
+        "An issue with its description, tags, sprints, custom fields and linked issues. Each link has the other issue (key, project, title, status), which can be in another of your projects, or, for a Jira issue that isn't imported, its Jira key; label is Jira's wording from this side (\"blocks\"), null for links made in Spectron.",
       inputSchema: z.object({ issue: issueRef }),
       annotations: read,
     },
@@ -183,7 +194,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
     "create_issue",
     {
       description:
-        "Create an issue. Use names for status, priority, type and tags, and an email, member id or \"me\" for assignee. dueAt/startAt take ISO dates. attachments takes file ids from upload_file.",
+        "Create an issue. Use names for status, priority, type, tags and sprints, and an email, member id or \"me\" for assignee. dueAt/startAt take ISO dates. attachments takes file ids from upload_file.",
       inputSchema: createIssueInput,
       annotations: write,
     },
@@ -203,6 +214,73 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
           throw new ApiError(400, "invalid_request", "Send at least one field to change.");
         return presentIssue(await ops.updateIssue(me, issue, fields));
       }),
+  );
+  server.registerTool(
+    "list_sprints",
+    {
+      description:
+        "A project's sprints with their dates, goal and progress (issues total, done, open, cancelled): the active one first, then planned ones, then closed ones from the latest. state narrows the list; \"open\" is planned and active together.",
+      inputSchema: z.object({
+        project: projectRef,
+        state: sprintStateFilter.optional(),
+        limit: z.number().int().min(1).max(500).default(50),
+      }),
+      annotations: read,
+    },
+    ({ project, ...options }) => run(() => ops.listSprints(me, project, options)),
+  );
+  server.registerTool(
+    "get_sprint",
+    {
+      description:
+        "One sprint with its progress and, once it has started, its burndown: open issues at the end of each day (UTC) next to the ideal pace. Use search_issues with the sprint for the issues themselves.",
+      inputSchema: z.object({ project: projectRef, sprint: sprintRef }),
+      annotations: read,
+    },
+    ({ project, sprint }) => run(() => ops.getSprint(me, project, sprint)),
+  );
+  server.registerTool(
+    "create_sprint",
+    {
+      description:
+        "Create a planned sprint. Add issues to it with update_issue (sprints), then start it with start_sprint.",
+      inputSchema: createSprintInput.extend({ project: projectRef }),
+      annotations: write,
+    },
+    ({ project, ...input }) => run(() => ops.createSprint(me, project, input)),
+  );
+  server.registerTool(
+    "update_sprint",
+    {
+      description: "Rename a sprint or change its goal or dates. Only the fields you send are written.",
+      inputSchema: updateSprintFields.extend({ project: projectRef, sprint: sprintRef }),
+      annotations: { ...write, idempotentHint: true },
+    },
+    ({ project, sprint, ...fields }) =>
+      run(async () => {
+        if (!Object.keys(fields).length) throw new ApiError(400, "invalid_request", "Send at least one field to change.");
+        return ops.updateSprint(me, project, sprint, fields);
+      }),
+  );
+  server.registerTool(
+    "start_sprint",
+    {
+      description:
+        "Start a planned sprint. A project runs one sprint at a time, so close the active one first. A start date in the future moves to now.",
+      inputSchema: z.object({ project: projectRef, sprint: sprintRef }),
+      annotations: { ...write, idempotentHint: true },
+    },
+    ({ project, sprint }) => run(() => ops.startSprint(me, project, sprint)),
+  );
+  server.registerTool(
+    "close_sprint",
+    {
+      description:
+        "Close the active sprint. Its issues stay in it as the record. With moveUnfinishedTo, the issues that aren't done or cancelled are also added to that planned sprint. Returns the final progress and how many were carried over.",
+      inputSchema: closeSprintInput.extend({ project: projectRef, sprint: sprintRef }),
+      annotations: { ...write, idempotentHint: true },
+    },
+    ({ project, sprint, ...input }) => run(() => ops.closeSprint(me, project, sprint, input)),
   );
   server.registerTool(
     "link_issues",

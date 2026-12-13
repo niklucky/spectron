@@ -3,6 +3,7 @@ import {
   issueTriggers,
   type CommentBody,
   type HistoryChanges,
+  type SprintState,
   aiProviders,
   aiEfforts,
 } from "@spectron/shared";
@@ -663,6 +664,51 @@ export const issueTag = pgTable("issue_tags", {
   primaryKey({ columns: [t.issueId, t.tagId] }),
   foreignKey({ columns: [t.projectId, t.issueId], foreignColumns: [issue.projectId, issue.id], name: "issue_tags_issue_fk" }).onDelete("cascade"),
   foreignKey({ columns: [t.projectId, t.tagId], foreignColumns: [tag.projectId, tag.id], name: "issue_tags_tag_fk" }).onDelete("restrict"),
+]);
+/**
+ * An iteration of a project's work. `externalId` is the Jira sprint id for
+ * sprints that came from an import; those stay editable here.
+ */
+export const sprint = pgTable(
+  "sprints",
+  {
+    ...external(),
+    id: text("id").$defaultFn(createId).primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    goal: text("goal").default("").notNull(),
+    state: text("state").$type<SprintState>().default("planned").notNull(),
+    startAt: timestamp("start_at", { withTimezone: true }),
+    endAt: timestamp("end_at", { withTimezone: true }),
+    /** When it was closed; the planned end stays in `endAt`. */
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    ...dates(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("sprints_project_id_unique").on(t.projectId, t.id),
+    uniqueIndex("sprints_project_external_unique").on(t.projectId, t.externalId).where(sql`${t.externalId} IS NOT NULL`),
+    index("sprints_project_state_idx").on(t.projectId, t.state),
+    check("sprints_state", sql`${t.state} IN ('planned', 'active', 'closed')`),
+  ],
+);
+/**
+ * An issue can be in several sprints: one it is planned in now, and the closed
+ * ones it was carried over from. `addedAt` is null when the time is unknown
+ * (sprints rebuilt from an import).
+ */
+export const issueSprint = pgTable("issue_sprints", {
+  projectId: text("project_id").notNull(),
+  issueId: text("issue_id").notNull(),
+  sprintId: text("sprint_id").notNull(),
+  addedAt: timestamp("added_at", { withTimezone: true }).defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.issueId, t.sprintId] }),
+  index("issue_sprints_sprint_idx").on(t.sprintId),
+  foreignKey({ columns: [t.projectId, t.issueId], foreignColumns: [issue.projectId, issue.id], name: "issue_sprints_issue_fk" }).onDelete("cascade"),
+  foreignKey({ columns: [t.projectId, t.sprintId], foreignColumns: [sprint.projectId, sprint.id], name: "issue_sprints_sprint_fk" }).onDelete("cascade"),
 ]);
 export const issueReadReceipt = pgTable(
   "issue_read_receipts",

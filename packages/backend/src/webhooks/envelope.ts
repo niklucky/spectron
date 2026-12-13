@@ -6,7 +6,7 @@ import { webhookId } from "./signature";
 export type WebhookPerson = { id: string; handle: string | null };
 export type WebhookMention = WebhookPerson & { type: "user" };
 export type WebhookActor = { type: "user" | "bot" | "system"; id: string | null; handle?: string | null; display_name?: string | null };
-type WebhookSubject = { type: "issue" | "comment" | "webhook_endpoint"; id: string; key?: string; title?: string; url?: string };
+type WebhookSubject = { type: "issue" | "comment" | "sprint" | "webhook_endpoint"; id: string; key?: string; title?: string; url?: string };
 type Project = { id: string; key: string; name: string };
 type Reason = "mentioned" | "assigned" | "unassigned" | "reporter" | "author_of_parent";
 export type WebhookRelevance = {

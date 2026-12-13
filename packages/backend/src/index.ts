@@ -42,6 +42,7 @@ export { createWorklogService, type WorklogService } from "./worklogs";
 
 export { createActivityService, type ActivityService } from "./activity";
 export { createFieldService, type FieldService } from "./fields";
+export { createSprintService, type SprintService } from "./sprints";
 export { createJiraService, type JiraService } from "./integrations/jira";
 export { JiraApiError } from "./integrations/jira-client";
 

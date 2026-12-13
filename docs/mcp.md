@@ -41,11 +41,17 @@ Apps you approved are listed under **AI connections & agents → API tokens → 
 |---|---|
 | `whoami` | You and your projects |
 | `list_projects` | Projects you belong to |
-| `get_project` | Statuses (with categories), priorities, types, tags, custom fields and members |
-| `search_issues` | Filter by project, status, status category, assignee, title, external issue key, and creation, update, completion, due and start dates. Supports sorting and cursors |
-| `get_issue` | Issue with description, tags, custom fields and linked issues |
+| `get_project` | Statuses (with categories), priorities, types, tags, sprints, custom fields and members |
+| `search_issues` | Filter by project, status, status category, assignee, sprint, title, external issue key, and creation, update, completion, due and start dates. Supports sorting and cursors |
+| `get_issue` | Issue with description, tags, sprints, custom fields and linked issues |
 | `create_issue` | Create an issue |
 | `update_issue` | Change fields, including status. `null` clears a field |
+| `list_sprints` | A project's sprints with dates, goal and progress. `state` narrows to `planned`, `active`, `closed` or `open` |
+| `get_sprint` | One sprint with its progress and burndown |
+| `create_sprint` | Create a planned sprint: name, and optionally goal and dates |
+| `update_sprint` | Rename a sprint, or change its goal or dates |
+| `start_sprint` | Start a planned sprint. One sprint runs at a time |
+| `close_sprint` | Close the active sprint. `moveUnfinishedTo` also adds its unfinished issues to a planned sprint |
 | `link_issues` | Link two issues by key, in one project or across your projects |
 | `unlink_issues` | Remove the link between two issues, given both keys. Links from Jira can only change in Jira |
 | `list_comments` | Comments, or one thread's replies |
@@ -59,6 +65,10 @@ To find an issue by its integration key, call `search_issues` with
 If multiple projects use the same external key, add a `project` filter.
 Issue responses expose the integration key as `externalKey`.
 `get_issue` accepts the Spectron key or id returned by the search.
+
+For this iteration's work, call `search_issues` with `{"sprint":"active"}`. `"none"` finds issues in no planned or active sprint, and a sprint's name or id finds that sprint's issues. Issue responses list `sprints` with their state, and `create_issue` and `update_issue` accept `sprints` (names, ids or `"active"`; an issue can be in several).
+
+To run an iteration: `create_sprint` with `{"project":"SP","name":"Week 51","startAt":"2026-12-14","endAt":"2026-12-18"}`, add issues with `update_issue` and `{"sprints":["Week 51"]}`, then `start_sprint`. `get_sprint` with `{"project":"SP","sprint":"active"}` returns its progress and `burndown`: the issues still open at the end of each day next to the ideal pace. `close_sprint` with `{"moveUnfinishedTo":"Week 52"}` carries the unfinished issues over. A sprint is named by its id, its name or `"active"`; dates without a time mean the whole day in UTC. Deleting a sprint is done in the app, the REST API or the CLI.
 
 Use `resolvedAfter` (inclusive) and `resolvedBefore` (exclusive) to report on completions. Issue responses include `resolvedAt`, which is null when the completion time is unknown or the issue is outside Done.
 

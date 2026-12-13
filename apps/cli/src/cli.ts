@@ -32,12 +32,17 @@ import {
   parseDuration,
   personLabel,
   projectDetail,
+  sprintDetail,
+  sprintLine,
+  sprintTable,
   table,
   type Comment,
   type Issue,
   type IssueLink,
   type Project,
   type ProjectDetail,
+  type Sprint,
+  type SprintDetail,
   type StoredFile,
 } from "./format.js";
 
@@ -213,6 +218,7 @@ const fieldOptions: Record<string, OptionSpec> = {
   assignee: { type: "string", short: "a", help: "me, an email or a member id" },
   parent: { type: "string", help: "Parent issue key, e.g. SP-1" },
   tag: { type: "string", multiple: true, help: "Tag name; repeat for several" },
+  sprint: { type: "string", multiple: true, help: "Sprint name, or active for the running one; repeat for several" },
   start: { type: "string", help: "Start date, e.g. 2026-12-01" },
   due: { type: "string", help: "Due date, e.g. 2026-12-10" },
   estimate: { type: "string", help: "Estimate, e.g. 2h30m, 90m, or seconds" },
@@ -243,6 +249,7 @@ async function issueFields(ctx: Context) {
     body.estimateSeconds = seconds;
   }
   if (ctx.values.tag !== undefined) body.tags = strings(ctx, "tag");
+  if (ctx.values.sprint !== undefined) body.sprints = strings(ctx, "sprint");
   return body;
 }
 
@@ -254,6 +261,7 @@ const CLEARABLE: Record<string, [string, unknown]> = {
   assignee: ["assignee", null],
   parent: ["parent", null],
   tags: ["tags", []],
+  sprints: ["sprints", []],
   start: ["startAt", null],
   due: ["dueAt", null],
   estimate: ["estimateSeconds", null],
@@ -454,6 +462,20 @@ const webhookCommands: Command[] = [
   },
 ];
 
+const sprintOptions: Record<string, OptionSpec> = {
+  goal: { type: "string", short: "g", help: "What the sprint should achieve" },
+  start: { type: "string", help: "Start: a date like 2026-12-07 or a date-time" },
+  end: { type: "string", help: "Planned end: a date like 2026-12-11 (the whole day) or a date-time" },
+};
+const sprintFieldsOf = (ctx: Context) => ({
+  ...(str(ctx, "goal") !== undefined ? { goal: str(ctx, "goal") } : {}),
+  ...(str(ctx, "start") !== undefined ? { startAt: str(ctx, "start") } : {}),
+  ...(str(ctx, "end") !== undefined ? { endAt: str(ctx, "end") } : {}),
+});
+/** `<project> [sprint...]`: a sprint's name may have spaces; none given means the active sprint. */
+const sprintPath = (ctx: Context) =>
+  `/projects/${path(ctx.args[0]!)}/sprints/${path(ctx.args.slice(1).join(" ") || "active")}`;
+
 const commands: Command[] = [
   {
     name: "auth login",
@@ -548,6 +570,130 @@ const commands: Command[] = [
     },
   },
   {
+    name: "sprint list",
+    args: "<project>",
+    group: "Sprints",
+    summary: "A project's sprints with their progress",
+    options: {
+      state: { type: "string", short: "s", help: "open (planned and active), planned, active or closed" },
+      limit: { type: "string", short: "L", help: "Most sprints to show (default 50)" },
+    },
+    async run(ctx) {
+      need(ctx, 1, "project key");
+      const result = await (await ctx.client()).json<{ sprints: Sprint[]; total: number }>(
+        "GET", `/projects/${path(ctx.args[0]!)}/sprints`, { query: { state: str(ctx, "state"), limit: str(ctx, "limit") } },
+      );
+      if (ctx.json) return ctx.data(result);
+      if (!result.sprints.length) return ctx.note("No sprints.");
+      ctx.out(sprintTable(result.sprints, ctx.width));
+      if (result.total > result.sprints.length) ctx.note(`${result.total - result.sprints.length} more; raise -L or narrow with --state.`);
+    },
+  },
+  {
+    name: "sprint view",
+    args: "<project> [sprint...]",
+    group: "Sprints",
+    summary: "A sprint's progress and burndown (default: the active sprint)",
+    async run(ctx) {
+      need(ctx, 1, "project key");
+      const detail = await (await ctx.client()).json<SprintDetail>("GET", sprintPath(ctx));
+      if (ctx.json) return ctx.data(detail);
+      ctx.out(sprintDetail(detail));
+    },
+  },
+  {
+    name: "sprint create",
+    args: "<project> <name...>",
+    group: "Sprints",
+    summary: "Create a planned sprint",
+    options: sprintOptions,
+    async run(ctx) {
+      need(ctx, 2, "project key and sprint name");
+      const [project, ...name] = ctx.args;
+      const created = await (await ctx.client()).json<Sprint>("POST", `/projects/${path(project!)}/sprints`, {
+        json: { name: name.join(" "), ...sprintFieldsOf(ctx) },
+      });
+      if (ctx.json) return ctx.data(created);
+      ctx.out(`Created ${sprintLine(created)}`);
+    },
+  },
+  {
+    name: "sprint edit",
+    args: "<project> <sprint...>",
+    group: "Sprints",
+    summary: "Rename a sprint or change its goal and dates",
+    options: {
+      name: { type: "string", short: "n", help: "New name" },
+      ...sprintOptions,
+      clear: { type: "string", multiple: true, help: "Empty a field: goal, start or end" },
+    },
+    async run(ctx) {
+      need(ctx, 2, "project key and sprint");
+      const cleared: Record<string, null | string> = {};
+      for (const field of strings(ctx, "clear")) {
+        if (!["goal", "start", "end"].includes(field)) throw new UsageError("--clear takes goal, start or end.");
+        cleared[field === "goal" ? "goal" : `${field}At`] = field === "goal" ? "" : null;
+      }
+      const json = { ...(str(ctx, "name") !== undefined ? { name: str(ctx, "name") } : {}), ...sprintFieldsOf(ctx), ...cleared };
+      if (!Object.keys(json).length) throw new UsageError("Nothing to change. See `spectron sprint edit --help`.");
+      const saved = await (await ctx.client()).json<Sprint>("PATCH", sprintPath(ctx), { json });
+      if (ctx.json) return ctx.data(saved);
+      ctx.out(sprintLine(saved));
+    },
+  },
+  {
+    name: "sprint start",
+    args: "<project> <sprint...>",
+    group: "Sprints",
+    summary: "Start a planned sprint",
+    async run(ctx) {
+      need(ctx, 2, "project key and sprint");
+      const started = await (await ctx.client()).json<Sprint>("POST", `${sprintPath(ctx)}/start`);
+      if (ctx.json) return ctx.data(started);
+      ctx.out(`Started ${sprintLine(started)}`);
+    },
+  },
+  {
+    name: "sprint close",
+    args: "<project> [sprint...]",
+    group: "Sprints",
+    summary: "Close the active sprint, optionally carrying unfinished issues over",
+    options: { "move-to": { type: "string", help: "A planned sprint the unfinished issues are also added to" } },
+    async run(ctx) {
+      need(ctx, 1, "project key");
+      const moveTo = str(ctx, "move-to");
+      const closed = await (await ctx.client()).json<Sprint & { carriedOver: { count: number; to: { name: string } | null } }>(
+        "POST", `${sprintPath(ctx)}/close`, { json: moveTo ? { moveUnfinishedTo: moveTo } : {} },
+      );
+      if (ctx.json) return ctx.data(closed);
+      ctx.out(`Closed ${sprintLine(closed)}`);
+      if (closed.carriedOver.to) ctx.out(`${closed.carriedOver.count} unfinished ${closed.carriedOver.count === 1 ? "issue" : "issues"} added to ${closed.carriedOver.to.name}.`);
+      // They may already be planned elsewhere, so this says only what was done here.
+      else if (closed.issues.open) {
+        const count = `${closed.issues.open} unfinished ${closed.issues.open === 1 ? "issue" : "issues"}`;
+        ctx.note(moveTo
+          ? `${count}: already in ${moveTo}, nothing to add.`
+          : `${count} not carried over.`);
+      }
+    },
+  },
+  {
+    name: "sprint delete",
+    args: "<project> <sprint...>",
+    group: "Sprints",
+    summary: "Delete a sprint; its issues stay in the project",
+    options: { yes: { type: "boolean", help: "Confirm the deletion" } },
+    async run(ctx) {
+      need(ctx, 2, "project key and sprint");
+      const target = sprintPath(ctx);
+      if (!flag(ctx, "yes") && (!ctx.io.stdin.isTTY || !/^y(es)?$/i.test(await prompt(ctx.io, "Delete this sprint? [y/N] "))))
+        throw new UsageError("Pass --yes to confirm deletion.");
+      const result = await (await ctx.client()).json<{ deleted: { name: string } }>("DELETE", target);
+      if (ctx.json) return ctx.data(result);
+      ctx.out(`Deleted ${result.deleted.name}.`);
+    },
+  },
+  {
     name: "issue list",
     group: "Issues",
     summary: "Search issues",
@@ -561,6 +707,7 @@ const commands: Command[] = [
       },
       assignee: { type: "string", short: "a", help: "me, none, an email or a member id" },
       search: { type: "string", short: "q", help: "Text in the title" },
+      sprint: { type: "string", help: "active, none (in no planned or active sprint), or a sprint name" },
       "created-after": { type: "string", help: "Created on or after (date or date-time)" },
       "created-before": { type: "string", help: "Created before" },
       "updated-after": { type: "string", help: "Updated on or after" },
@@ -584,6 +731,7 @@ const commands: Command[] = [
         statusCategory: str(ctx, "category"),
         assignee: str(ctx, "assignee"),
         q: str(ctx, "search"),
+        sprint: str(ctx, "sprint"),
         sort: str(ctx, "sort"),
       };
       for (const [option, param] of [
@@ -666,6 +814,9 @@ const commands: Command[] = [
       tag: { type: "string", multiple: true, help: "Replace all tags; repeat for several" },
       "add-tag": { type: "string", multiple: true, help: "Add a tag; repeat for several" },
       "remove-tag": { type: "string", multiple: true, help: "Remove a tag; repeat for several" },
+      sprint: { type: "string", multiple: true, help: "Replace all sprints; repeat for several" },
+      "add-sprint": { type: "string", multiple: true, help: "Add to a sprint (name, or active); repeat for several" },
+      "remove-sprint": { type: "string", multiple: true, help: "Take out of a sprint; repeat for several" },
       clear: {
         type: "string",
         multiple: true,
@@ -693,16 +844,31 @@ const commands: Command[] = [
       // Usage errors come before any request, so they exit 2 even when signed out.
       if (adjustTags && "tags" in body)
         throw new UsageError("Use --add-tag/--remove-tag or --tag/--clear tags, not both.");
-      if (!adjustTags && !Object.keys(body).some((key) => key !== "expectedUpdatedAt"))
+      const addSprints = strings(ctx, "add-sprint");
+      const removeSprints = strings(ctx, "remove-sprint");
+      const adjustSprints = addSprints.length > 0 || removeSprints.length > 0;
+      if (adjustSprints && "sprints" in body)
+        throw new UsageError("Use --add-sprint/--remove-sprint or --sprint/--clear sprints, not both.");
+      if (!adjustTags && !adjustSprints && !Object.keys(body).some((key) => key !== "expectedUpdatedAt"))
         throw new UsageError("Nothing to change. Pass at least one field; see `spectron issue edit --help`.");
       const client = await ctx.client();
-      if (adjustTags) {
+      if (adjustTags || adjustSprints) {
         const current = await client.json<Issue>("GET", `/issues/${path(ref)}`);
-        const lower = (tag: string) => tag.toLowerCase();
-        const removed = new Set(remove.map(lower));
-        const tags = (current.tags ?? []).filter((tag) => !removed.has(lower(tag)));
-        for (const tag of add) if (!tags.some((t) => lower(t) === lower(tag))) tags.push(tag);
-        body.tags = tags;
+        const lower = (name: string) => name.toLowerCase();
+        if (adjustTags) {
+          const removed = new Set(remove.map(lower));
+          const tags = (current.tags ?? []).filter((tag) => !removed.has(lower(tag)));
+          for (const tag of add) if (!tags.some((t) => lower(t) === lower(tag))) tags.push(tag);
+          body.tags = tags;
+        }
+        if (adjustSprints) {
+          // Sprints are kept by id: names can repeat, and the server reads `active` and names for the added ones.
+          const removed = new Set(removeSprints.map(lower));
+          const kept = (current.sprints ?? []).filter(
+            (sprint) => !removed.has(lower(sprint.name)) && !removed.has(lower(sprint.id)) && !(removed.has("active") && sprint.state === "active"),
+          );
+          body.sprints = [...kept.map((sprint) => sprint.id), ...addSprints];
+        }
         // Read-modify-write: refuse if someone changed the issue meanwhile.
         body.expectedUpdatedAt ??= current.updatedAt;
       }

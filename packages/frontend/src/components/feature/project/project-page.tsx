@@ -3,7 +3,7 @@ import { ProjectMark } from "./project-mark";
 import { EmptyState, PageBody, PageHeader, PageShell, PageTabs, PageTabsMenu, WidgetSlot, type PageTab } from "../../ui/page-shell";
 import type { Project } from "../task/types";
 
-export const projectSections = ["board", "issues", "settings", "overview", "wiki", "gantt"] as const;
+export const projectSections = ["board", "issues", "settings", "overview", "wiki", "gantt", "sprints"] as const;
 export type ProjectSection = (typeof projectSections)[number];
 export const isProjectSection = (value: string | undefined): value is ProjectSection =>
   projectSections.includes(value as ProjectSection);
@@ -15,6 +15,7 @@ export const projectTabs: PageTab<ProjectSection>[] = [
   { value: "board", label: "Board", icon: "board" },
   { value: "issues", label: "Issues", icon: "issues" },
   { value: "gantt", label: "Gantt", icon: "gantt" },
+  { value: "sprints", label: "Sprints", icon: "refresh" },
   { value: "settings", label: "Settings", icon: "settings" },
   { value: "overview", label: "Overview", icon: "overview", soon: true },
   { value: "wiki", label: "Wiki", icon: "book", soon: true },
@@ -22,7 +23,7 @@ export const projectTabs: PageTab<ProjectSection>[] = [
 
 /**
  * Project shell: breadcrumbs, section tabs, and the section body. Issues,
- * Board, Gantt and Settings are supplied by the app; the other sections start empty.
+ * Board, Gantt, Sprints and Settings are supplied by the app; the other sections start empty.
  */
 export function ProjectPage({
   project,
@@ -40,7 +41,7 @@ export function ProjectPage({
   headerLeading?: ReactNode;
   /** Header actions for the current section, e.g. search and new issue. */
   actions?: ReactNode;
-  /** Body of sections the app owns (issues, board, gantt, settings). */
+  /** Body of sections the app owns (issues, board, gantt, sprints, settings). */
   children?: ReactNode;
 }) {
   const current = projectTabs.find((tab) => tab.value === section)!;

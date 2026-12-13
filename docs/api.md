@@ -18,6 +18,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 - **Projects** are addressed by key (`SP`) or id.
 - **People** are addressed by member id, email, or `me`. `GET /projects/{project}` lists members.
 - **Statuses, priorities, types and tags** are addressed by name (case-insensitive) or id. Unknown names return `422` with the available names.
+- **Sprints** are addressed by name (case-insensitive), id, or `active` for the project's running sprint. When a name repeats, an open sprint wins over closed ones. A Jira import can leave two sprints running; `active` then names the one that started first, and a search with `sprint=active` returns the issues of both.
 - **Dates**: send ISO dates (`2026-12-10`) or date-times (`2026-12-10T09:00:00Z`). A date-only value means midnight UTC. Responses always use full ISO date-times.
 - **Date filters**: `…After` is inclusive (`>=`), `…Before` is exclusive (`<`).
 - **Errors**: `{ "error": { "code": "…", "message": "…" } }`. Codes are `400` for a malformed request, `401` for auth, `404` when something is not found or not visible to you, `409` for a conflict, `413` when a file is too large, and `422` for a rejected value.
@@ -29,10 +30,17 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 |---|---|---|
 | GET | `/me` | You, the token in use, and your projects |
 | GET | `/projects` | Projects you belong to |
-| GET | `/projects/{project}` | Statuses, priorities, types, tags, custom fields, members |
+| GET | `/projects/{project}` | Statuses, priorities, types, tags, sprints, custom fields, members |
+| GET | `/projects/{project}/sprints` | Sprints with their progress; `?state=planned\|active\|closed\|open`, `?limit=` |
+| POST | `/projects/{project}/sprints` | Create a planned sprint |
+| GET | `/projects/{project}/sprints/{sprint}` | One sprint with its progress and burndown |
+| PATCH | `/projects/{project}/sprints/{sprint}` | Rename it, or change its goal or dates |
+| POST | `/projects/{project}/sprints/{sprint}/start` | Start a planned sprint |
+| POST | `/projects/{project}/sprints/{sprint}/close` | Close the active sprint, optionally carrying unfinished issues over |
+| DELETE | `/projects/{project}/sprints/{sprint}` | Delete a sprint; its issues stay |
 | GET | `/issues` | Search issues (filters below) |
 | POST | `/issues` | Create an issue |
-| GET | `/issues/{issue}` | Issue with description, tags, custom fields and links |
+| GET | `/issues/{issue}` | Issue with description, tags, sprints, custom fields and links |
 | PATCH | `/issues/{issue}` | Update fields, including status |
 | GET | `/issues/{issue}/comments` | Top-level comments, or replies with `?parentId=` |
 | POST | `/issues/{issue}/comments` | Comment, with mentions and attachments |
@@ -55,6 +63,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 | `status` | `In progress,Blocked` | Status names or ids |
 | `statusCategory` | `opened,in_progress` | `opened`, `in_progress`, `blocked`, `cancelled`, `finished` |
 | `assignee` | `me`, `none`, email or id | |
+| `sprint` | `active`, `none`, name or id | `active`: in a running sprint. `none`: in no planned or active sprint (closed sprints are history). A name or id: in that sprint |
 | `q` | `login` | Case-insensitive title search |
 | `createdAfter` / `createdBefore` | `2026-11-01` | |
 | `updatedAfter` / `updatedBefore` | `2026-11-20T00:00:00Z` | |
@@ -81,6 +90,7 @@ Deleted issues are excluded.
   "assignee": "me",
   "parent": "SP-1",
   "tags": ["backend"],
+  "sprints": ["active"],
   "startAt": "2026-12-01",
   "dueAt": "2026-12-10",
   "estimateSeconds": 7200
@@ -88,6 +98,8 @@ Deleted issues are excluded.
 ```
 
 `parent` is looked up within the issue's own project, so a key prefix shared by several projects is not ambiguous here.
+
+`sprints` replaces the issue's sprints: an issue can be in several, for example the closed sprint it was carried over from and the one it is planned in now. Send `[]` to take it out of all of them. Sprints themselves are managed with the [sprint endpoints](#sprints).
 
 On create you can also send `"attachments": ["<fileId>", …]`, using ids from an upload.
 
@@ -107,6 +119,7 @@ Response shape (abridged):
   "author": { "id": "…", "name": "Bob", "email": "bob@example.com" },
   "parent": { "id": "…", "key": "SP-1" },
   "startAt": null, "dueAt": "2026-12-10T00:00:00.000Z", "estimateSeconds": null,
+  "sprints": [{ "id": "…", "name": "Week 50", "state": "active" }],
   "createdAt": "…", "updatedAt": "…", "resolvedAt": null, "deletedAt": null,
   "url": "https://…/#project/…/issues/…"
 }
@@ -114,7 +127,54 @@ Response shape (abridged):
 
 `GET /issues/{issue}` also returns `description`, `tags` (names), `fields` (custom fields by name) and `links` (below). Search results leave these out; read the issue for them.
 
+`sprints` lists the issue's sprints with `state` `active`, `planned` or `closed`: the active one first, then planned, then closed from the latest. `GET /projects/{project}` returns the project's sprints in the same order, with `goal`, `startAt`, `endAt` and `completedAt`.
+
 Imported people who have not joined Spectron yet appear with their external id and `"email": null`.
+
+### Sprints
+
+```json
+POST /projects/SP/sprints
+{ "name": "Week 51", "goal": "Sprint reports", "startAt": "2026-12-14", "endAt": "2026-12-18" }
+```
+
+Only `name` is required. A date without a time means the whole day in UTC: the sprint starts at `00:00:00` and ends at `23:59:59`. A date-time is kept as sent. `PATCH` takes the same fields and writes only those you send; `null` clears a date.
+
+`{sprint}` in a path is a sprint's id, its name, or `active`. A project runs one sprint at a time: `POST …/start` on a planned sprint is refused with `422` while another one is active. Add issues to a sprint with `sprints` on the issue, before or after it starts.
+
+```json
+POST /projects/SP/sprints/active/close
+{ "moveUnfinishedTo": "Week 51" }
+```
+
+Closing keeps every issue in the sprint, as its record. With `moveUnfinishedTo` (a planned sprint), issues that are not done or cancelled are also added to that sprint; the body can be left out to move nothing. The response is the closed sprint with `carriedOver: { "count": 2, "to": { "id": "…", "name": "Week 51" } }`.
+
+Sprints are returned as:
+
+```json
+{
+  "id": "…", "name": "Week 50", "state": "active", "goal": "Ship sprints",
+  "startAt": "2026-12-07T00:00:00.000Z", "endAt": "2026-12-11T23:59:59.000Z", "completedAt": null,
+  "issues": { "total": 7, "done": 3, "open": 4, "cancelled": 0 }
+}
+```
+
+`GET /projects/{project}/sprints` returns `{ "sprints": […], "total": n }`: the active sprint first, then planned ones, then closed ones from the latest. `state=open` is planned and active together.
+
+`GET /projects/{project}/sprints/{sprint}` adds `burndown`, or `null` for a sprint that has not started:
+
+```json
+"burndown": {
+  "startScope": 5, "added": 2, "approximate": false,
+  "days": [
+    { "date": "2026-12-07", "remaining": 5, "ideal": 4 },
+    { "date": "2026-12-08", "remaining": 6, "ideal": 3 },
+    { "date": "2026-12-11", "remaining": null, "ideal": 0 }
+  ]
+}
+```
+
+`remaining` is the number of issues still open at the end of that day (UTC), and `null` for days that have not come. `ideal` is a straight line from `startScope` to zero at the planned end, and `null` when the sprint has no end date. `startScope` is what was open when the sprint started; `added` counts issues that joined later. Done and cancelled issues both leave `remaining`. `approximate` is `true` when some issue has no recorded completion time (older imports, cancelled issues) and its last update was used instead. Issues removed from a sprint are not part of its history.
 
 ### Comments and mentions
 

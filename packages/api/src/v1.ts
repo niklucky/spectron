@@ -26,8 +26,12 @@ import { filePreviewKind } from "@spectron/shared";
 import { storedFileResponse } from "./files";
 import {
   ApiError,
+  closeSprintInput,
   createCommentInput,
   createIssueInput,
+  createSprintInput,
+  sprintStateFilter,
+  updateSprintInput,
   id,
   instant,
   linkIssueInput,
@@ -53,6 +57,7 @@ const searchQuery = z
     statusCategory: z.string().max(200).optional(),
     assignee: z.string().max(254).optional(),
     q: z.string().max(255).optional(),
+    sprint: z.string().max(255).optional(),
     createdAfter: instant.optional(),
     createdBefore: instant.optional(),
     updatedAfter: instant.optional(),
@@ -173,6 +178,42 @@ export function createV1Routes({
       cacheControl: "private, no-store",
     });
   });
+
+  v1.get("/projects/:project/sprints", async (c) => {
+    const query = z
+      .object({ state: sprintStateFilter.optional(), limit: z.coerce.number().int().min(1).max(500).default(50) })
+      .strict()
+      .parse(c.req.query());
+    return c.json(await ops.listSprints(me(c), c.req.param("project"), query));
+  });
+  v1.post("/projects/:project/sprints", async (c) =>
+    c.json(await ops.createSprint(me(c), c.req.param("project"), await json(c, createSprintInput)), 201),
+  );
+  v1.get("/projects/:project/sprints/:sprint", async (c) =>
+    c.json(await ops.getSprint(me(c), c.req.param("project"), c.req.param("sprint"))),
+  );
+  v1.patch("/projects/:project/sprints/:sprint", async (c) =>
+    c.json(await ops.updateSprint(me(c), c.req.param("project"), c.req.param("sprint"), await json(c, updateSprintInput))),
+  );
+  v1.post("/projects/:project/sprints/:sprint/start", async (c) =>
+    c.json(await ops.startSprint(me(c), c.req.param("project"), c.req.param("sprint"))),
+  );
+  v1.post("/projects/:project/sprints/:sprint/close", async (c) => {
+    // The body is optional: closing without moving anything needs none.
+    const text = await c.req.text();
+    let raw: unknown = {};
+    if (text.trim()) {
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new ApiError(400, "invalid_json", "Send a JSON request body, or none.");
+      }
+    }
+    return c.json(await ops.closeSprint(me(c), c.req.param("project"), c.req.param("sprint"), closeSprintInput.parse(raw)));
+  });
+  v1.delete("/projects/:project/sprints/:sprint", async (c) =>
+    c.json(await ops.deleteSprint(me(c), c.req.param("project"), c.req.param("sprint"))),
+  );
 
   v1.get("/issues", async (c) => {
     const query = searchQuery.parse(c.req.query());

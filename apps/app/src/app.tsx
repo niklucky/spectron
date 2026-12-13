@@ -53,6 +53,7 @@ import {
 } from "@spectron/frontend/components/feature/project";
 import { IssueBoard } from "@spectron/frontend/components/feature/board";
 import { IssueGantt } from "@spectron/frontend/components/feature/gantt";
+import { SprintsPage, type SprintActions } from "@spectron/frontend/components/feature/sprint";
 import { InvitationPage } from "./invitation-page";
 import {
   AuthPreview,
@@ -290,6 +291,22 @@ function Workspace({
     () => workspace.allIssues.filter((issue) => issue.projectId === workspace.project && !issue.deletedAt),
     [workspace.allIssues, workspace.project],
   );
+  const sprintActions = useMemo<SprintActions>(() => {
+    const projectId = workspace.project;
+    const done = async <T,>(result: Promise<T>) => {
+      const value = await result;
+      await workspace.refreshSnapshot();
+      return value;
+    };
+    return {
+      save: async (input) => { await done(trpc.sprints.save.mutate({ projectId, ...input })); },
+      start: async (id) => { await done(trpc.sprints.start.mutate({ projectId, id })); },
+      close: async (id, moveOpenTo) => (await done(trpc.sprints.close.mutate({ projectId, id, moveOpenTo }))).moved,
+      remove: async (id) => { await done(trpc.sprints.remove.mutate({ projectId, id })); },
+      // Days as this browser shows the sprint's dates.
+      burndown: (id) => trpc.sprints.burndown.query({ projectId, id, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
+    };
+  }, [workspace.project, workspace.refreshSnapshot]);
   const task = workspace.task;
   const live = useFlowEvents(workspace.refreshSnapshot, projectState.refresh);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -684,6 +701,12 @@ function Workspace({
       issues={workspace.allIssues}
       stateId={workspace.newIssueStateId}
       stateName={newIssueState && !newIssueState.isDefault ? newIssueState.name : undefined}
+      // Started on a board that shows only the current sprint: the issue joins it, or it would not appear there.
+      sprintId={
+        workspace.section === "board" && workspace.filter.sprint === "active"
+          ? workspace.settings[workspace.project]?.sprints?.find((sprint) => sprint.state === "active" && !sprint.deletedAt)?.id
+          : undefined
+      }
       fileActions={issueActions.files}
       initialFiles={initialFiles}
       loadMembers={issueActions.members}
@@ -860,7 +883,7 @@ function Workspace({
                 />
               )}
               {/* The board and the Gantt chart have their own search next to the filters. */}
-              {(workspace.section === "issues" || workspace.section === "board" || workspace.section === "gantt") && (
+              {(workspace.section === "issues" || workspace.section === "board" || workspace.section === "gantt" || workspace.section === "sprints") && (
                 <Button variant="primary" icon="plus" className="max-[700px]:hidden" onClick={workspace.startNewIssue}>New issue</Button>
               )}
             </>
@@ -925,6 +948,30 @@ function Workspace({
               onOpen={(id) => workspace.selectTask(id, project.id)}
               onSchedule={workspace.saveIssue}
               onError={workspace.showNotice}
+              onClosePeek={workspace.closePeek}
+              peek={
+                workspace.creatingIssue
+                  ? newIssueChat(workspace.closePeek)
+                  : issuePanel(workspace.closePeek) ?? undefined
+              }
+            />
+          ) : workspace.section === "sprints" ? (
+            <SprintsPage
+              key={project.id}
+              sprints={workspace.settings[project.id]?.sprints ?? []}
+              issues={projectIssues}
+              settings={workspace.settings[project.id]}
+              loading={workspace.loading}
+              actions={sprintActions}
+              selectedId={workspace.selectedId}
+              onOpen={(sprint) => workspace.showSprint(sprint.id)}
+              onOpenIssue={(id) => workspace.selectTask(id, project.id)}
+              onMoveIssue={(issue, sprintIds) => {
+                // The page holds a narrow view of the issue; the save needs the row itself.
+                const row = projectIssues.find((item) => item.id === issue.id);
+                return row ? workspace.saveIssue(row, { sprintIds }) : Promise.reject(new Error("This issue is no longer in the project."));
+              }}
+              onNotice={workspace.showNotice}
               onClosePeek={workspace.closePeek}
               peek={
                 workspace.creatingIssue

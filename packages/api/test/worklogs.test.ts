@@ -359,7 +359,8 @@ test("human duration input uses numeric groups, including mistyped separators", 
     ["30", 1800],
     ["1h30m", 5400],
     ["1n20m", 4800],
-    ["1d 2h 30m", 95400],
+    // A day is eight working hours.
+    ["1d 2h 30m", 37800],
     ["1h", 60],
     ["120", 7200],
     ["2h0m", 7200],
@@ -376,7 +377,7 @@ test("human duration input uses numeric groups, including mistyped separators", 
     "999999999999999999999999",
   ])
     assert.throws(() => parseHumanWorklogDuration(input), Error, input);
-  for (const seconds of [60, 1800, 3600, 5400, 86400, 95400])
+  for (const seconds of [60, 1800, 3600, 5400, 37800, 86400, 95400])
     assert.equal(
       parseHumanWorklogDuration(humanWorklogDurationInput(seconds)),
       seconds,

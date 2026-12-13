@@ -15,13 +15,17 @@ import { OptionStylePicker, type OptionStyle } from "../project/option-style-pic
 import { PriorityIcon, TypeIcon } from "../../ui/option";
 import { SortAnnouncer, SortHandle, useSortable } from "../../ui/sortable";
 import { Table, TableHead, Td, Th, Tr } from "../../ui/table";
-import { issueTypeIcons, priorityColors, priorityIcons } from "@spectron/shared";
+import { issueTypeIcons, priorityColors, priorityIcons, sprintBurndown } from "@spectron/shared";
 import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
 import { ParentIssuePicker } from "../task/issue-parent";
+import { IssueBoard } from "../board";
 import { IssueGantt } from "../gantt";
-import { defaultGanttFilters, type TaskFilters } from "../task/task-filters";
+import { SprintsPage } from "../sprint";
+import { IssueSprints } from "../task/issue-sprints";
+import { defaultGanttFilters, defaultTaskFilters, type TaskFilters } from "../task/task-filters";
+import type { TaskListItem } from "../task/types";
 import { matchesDatePeriod } from "../task/date-period";
 import { ReleaseNotesDialog, VersionSlot } from "../releases";
 import { TrackerSettingsDemo } from "./tracker-settings-demo";
@@ -31,7 +35,7 @@ import { IssueCardsDemo } from "./issue-cards-demo";
 import { Sidebar } from "../workspace/sidebar";
 import { AccountMenu } from "../account";
 import type { ReleaseNote } from "@spectron/shared";
-import type { IssueSettings, IssueSummary } from "@spectron/shared";
+import type { IssueSettings, IssueSummary, Sprint } from "@spectron/shared";
 import {
   DaySeparator,
   EventLine,
@@ -157,6 +161,7 @@ const nav: { id: string; label: string }[] = [
   { id: "parent", label: "Parent issue" },
   { id: "window", label: "Issue window" },
   { id: "gantt", label: "Gantt" },
+  { id: "sprints", label: "Sprints" },
   { id: "tracker", label: "Tracker settings" },
   { id: "jira", label: "Jira settings" },
   { id: "releases", label: "Release notes" },
@@ -332,6 +337,12 @@ export function DesignSystemPage({
 
         <Section id="gantt" title="Gantt" lead="Issues as a tree by parent, their dates as bars. A click on an empty lane gives the issue a week from that day; a bar moves by its body and resizes by either edge. Rows keep their order when dates change. A parent carries a thin line for the days its sub-issues cover.">
           <GanttDemo />
+        </Section>
+
+        <Section id="sprints" title="Sprints" lead="A project's iterations as a planning view: the running sprint, what is planned, the closed ones as history, and the open issues that are in no sprint. A sprint's row shows its people, its estimate and its progress; opened, it shows the burndown and its issues as a list, one line each. Issues are dragged between sprints and in from “No sprint”; on a page wider than 1500px those stand in a second column. One sprint runs at a time. Closing shows what was finished and can add the unfinished issues to the next sprint; an issue can be in several sprints, so carried-over work keeps its trail. On an issue, sprints are chips with a search to add another.">
+          <SprintsDemo />
+          <p className="mt-8 mb-3 max-w-[640px] text-sm text-ink-2">On the board a switch narrows the columns to the running sprint. Cards name the sprint an issue is planned in, the running one with a filled dot; with the switch on, the name would repeat on every card and is left out.</p>
+          <SprintBoardDemo />
         </Section>
 
         <Section id="tracker" title="Tracker settings" lead="An integration page is a column of settings sections: connect, map, sync, export, activity. A switch at the top turns the integration off without disconnecting it. Only the connection waits for Edit; the rest is always editable, Save appears once something changed, and each section reports its outcome beside its own controls. Mapping rows share one searchable picker with Jira. This demo runs on sample data and sends nothing.">
@@ -619,6 +630,208 @@ function GanttDemo() {
         />
       </div>
       <p role="status" className="min-h-4 text-xs text-ink-3">{message}</p>
+    </div>
+  );
+}
+
+const demoSprint = (id: string, name: string, state: Sprint["state"], start: number | null, end: number | null, goal = ""): Sprint => ({
+  id, projectId: "demo", name, goal, state, externalId: null, deletedAt: null,
+  startAt: start === null ? null : ganttDay(start),
+  // A sprint ends at the end of its last day.
+  endAt: end === null ? null : new Date(Date.parse(ganttDay(end + 1)) - 1000).toISOString(),
+  completedAt: state === "closed" && end !== null ? new Date(Date.parse(ganttDay(end + 1)) - 1000).toISOString() : null,
+});
+/** Day numbers are days of December 2026, as in the Gantt demo. */
+const demoSprints = [
+  demoSprint("w50", "Week 50", "active", 7, 11, "Sprints: planning, the issue picker, and the Jira import"),
+  demoSprint("w51", "Week 51", "planned", 14, 18, "Sprint reports"),
+  demoSprint("w52", "Week 52", "planned", 21, 25),
+  demoSprint("later", "Hardening", "planned", null, null),
+  ...[49, 48, 47, 46, 45, 44, 43, 42, 41, 40].map((week, index) =>
+    demoSprint(`w${week}`, `Week ${week}`, "closed", -index * 7, 4 - index * 7, index === 0 ? "Paste attachments, Tracker worklogs" : "")),
+];
+const demoSprintSettings = {
+  ...demoSettings,
+  priorities: [
+    { id: "p4", name: "Urgent", icon: "bars-4", color: "#e5484d", position: 0 },
+    { id: "p3", name: "High", icon: "bars-3", color: "#f07c2e", position: 1 },
+    { id: "p2", name: "Medium", icon: "bars-2", color: "#e5b31a", position: 2 },
+    { id: "p1", name: "Low", icon: "bars-1", color: null, position: 3 },
+  ],
+  tags: [{ id: "g1", name: "frontend", color: "#3b82f6" }, { id: "g2", name: "api", color: "#22c55e" }, { id: "g3", name: "jira", color: "#f59e0b" }],
+} as unknown as IssueSettings;
+const demoPeople = [
+  { id: "u1", name: "Nikita Orlov" }, { id: "u2", name: "Marina Petrova" }, { id: "u3", name: "Ilya Kuznetsov" }, { id: "u4", name: "Dana Lee" },
+];
+let demoSprintNumber = 300;
+/** `who` is a person's number in `demoPeople`, or 0 for nobody; `hours` is the estimate. */
+const sprintIssue = (title: string, stateId: string, sprintIds: string[], who = 0, hours = 0, priorityId: string | null = null, tagIds: string[] = []) => {
+  const number = ++demoSprintNumber;
+  const person = demoPeople[who - 1];
+  return demoIssue(number, title, stateId, number % 9, {
+    sprintIds, priorityId, tagIds, estimateTime: hours ? hours * 3600 : null,
+    assigneeId: person?.id ?? null, assignee: person ? { name: person.name, image: null } : null,
+  });
+};
+const demoSprintIssues = [
+  sprintIssue("Sprint picker on the issue", "s3", ["w50"], 2, 2, "p3", ["g1"]),
+  sprintIssue("Sprints from the Jira import", "s3", ["w50"], 3, 3, "p3", ["g3"]),
+  sprintIssue("Filter issues by sprint", "s3", ["w50"], 2, 1, "p2", ["g1"]),
+  sprintIssue("Burndown chart", "s2", ["w50"], 1, 0, "p3", ["g1"]),
+  sprintIssue("Sprint endpoints for agents", "s2", ["w50"], 4, 0, "p2", ["g2"]),
+  sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2"),
+  sprintIssue("Sprint events in webhooks", "s1", ["w49", "w50"], 4, 0, "p1", ["g2"]),
+  sprintIssue("Sprint reports", "s1", ["w51"], 1, 16, "p2"),
+  sprintIssue("Velocity across sprints", "s1", ["w51"], 2, 8, "p1"),
+  sprintIssue("Default sprint length", "s1", ["w51"], 0, 3),
+  sprintIssue("Estimates in the burndown", "s1", [], 0, 6, "p3", ["g1"]),
+  sprintIssue("Dependency arrows on the Gantt chart", "s1", [], 2, 12, "p2", ["g1"]),
+  sprintIssue("Wiki editor", "s2", [], 1, 20, "p2"),
+  sprintIssue("Rate limits for API tokens", "s1", [], 4, 4, "p2", ["g2"]),
+  sprintIssue("Import parents from Jira", "s1", [], 3, 0, "p1", ["g3"]),
+  sprintIssue("Overview widgets", "s1", [], 0, 0),
+  ...[49, 48, 47, 46, 45, 44, 43, 42, 41, 40].flatMap((week) =>
+    Array.from({ length: 6 + (week % 4) }, (_, index) =>
+      sprintIssue(`Week ${week} work, part ${index + 1}`, index < 5 + (week % 3) ? "s3" : "s1", [`w${week}`], 1 + ((week + index) % 4), 2 + (index % 5), index < 5 + (week % 3) ? (index % 3 ? "p2" : "p3") : "p1"))),
+];
+
+function SprintsDemo() {
+  const [sprints, setSprints] = useState(demoSprints);
+  const [issues, setIssues] = useState(demoSprintIssues);
+  const [selected, setSelected] = useState(["w49", "w50"]);
+  const [message, setMessage] = useState("");
+  const [opened, setOpened] = useState("");
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex h-[720px] flex-col overflow-hidden rounded-xl bg-surface hairline" data-demo="sprints">
+        <SprintsPage
+          sprints={sprints}
+          issues={issues}
+          settings={demoSprintSettings}
+          loading={false}
+          selectedId={opened}
+          onOpen={(sprint) => setMessage(`“Open in Issues” shows the Issues tab filtered to ${sprint.name}.`)}
+          onOpenIssue={(id) => {
+            setOpened(id);
+            setMessage(`A click on a line opens ${issues.find((issue) => issue.id === id)?.key} over the page.`);
+          }}
+          onMoveIssue={async (issue, sprintIds) => {
+            await wait();
+            setIssues((list) => list.map((item) => (item.id === issue.id ? { ...item, sprintIds } : item)));
+          }}
+          onNotice={setMessage}
+          onClosePeek={() => setOpened("")}
+          peek={
+            // The app shows the issue's conversation here; the sample only marks its place.
+            opened ? (
+              <div className="flex min-w-0 flex-1 flex-col gap-2 p-4">
+                <div className="flex items-center gap-2">
+                  <span className="mono text-xs text-ink-3">{issues.find((issue) => issue.id === opened)?.key}</span>
+                  <span className="flex-1" />
+                  <IconButton icon="close" label="Close issue" onClick={() => setOpened("")} />
+                </div>
+                <p className="text-base font-medium text-ink">{issues.find((issue) => issue.id === opened)?.title}</p>
+                <p className="text-sm text-ink-3">The issue opens over the page, as on the board.</p>
+              </div>
+            ) : undefined
+          }
+          actions={{
+            save: async (input) => {
+              await wait();
+              setSprints((list) =>
+                input.id
+                  ? list.map((sprint) => (sprint.id === input.id ? { ...sprint, ...input, id: sprint.id } : sprint))
+                  : [...list, { ...demoSprint(`n${list.length}`, input.name, "planned", null, null, input.goal), startAt: input.startAt, endAt: input.endAt }]);
+            },
+            start: async (id) => {
+              await wait();
+              const running = sprints.find((sprint) => sprint.state === "active");
+              if (running) throw new Error(`Close “${running.name}” before starting another sprint.`);
+              setSprints((list) => list.map((sprint) => (sprint.id === id ? { ...sprint, state: "active" } : sprint)));
+            },
+            close: async (id, moveOpenTo) => {
+              await wait();
+              const open = issues.filter((issue) => issue.sprintIds?.includes(id) && issue.stateId !== "s3");
+              if (moveOpenTo)
+                setIssues((list) => list.map((issue) => (open.includes(issue) && !issue.sprintIds?.includes(moveOpenTo) ? { ...issue, sprintIds: [...(issue.sprintIds ?? []), moveOpenTo] } : issue)));
+              setSprints((list) => list.map((sprint) => (sprint.id === id ? { ...sprint, state: "closed", completedAt: ganttDay(9) } : sprint)));
+              return moveOpenTo ? open.length : 0;
+            },
+            remove: async (id) => {
+              await wait();
+              setSprints((list) => list.filter((sprint) => sprint.id !== id));
+            },
+            burndown: async (id) => {
+              await wait();
+              const sprint = sprints.find((item) => item.id === id)!;
+              // Sample history: the done issues were finished one a day, and two joined on the second day.
+              const mine = issues.filter((issue) => issue.sprintIds?.includes(id));
+              let finished = 0;
+              const result = sprintBurndown(sprint, mine.map((issue, index) => ({
+                addedAt: index >= mine.length - 2 && mine.length > 4 ? new Date(Date.parse(sprint.startAt!) + 30 * 3600_000).toISOString() : null,
+                closedAt: issue.stateId === "s3" ? new Date(Date.parse(sprint.startAt!) + (++finished * 22 + 6) * 3600_000).toISOString() : null,
+              })), new Date(Date.UTC(2026, 11, 10, 15)));
+              return result && { ...result, approximate: false };
+            },
+          }}
+        />
+      </div>
+      <p role="status" className="min-h-4 text-xs text-ink-3">{message}</p>
+      <dl className="grid w-[360px] grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 rounded-xl p-4 text-sm hairline">
+        <dt className="text-ink-3">Sprints</dt>
+        <dd className="m-0 min-w-0"><IssueSprints sprints={sprints} selected={selected} disabled={false} onChange={async (ids) => { await wait(); setSelected(ids); }} /></dd>
+      </dl>
+    </div>
+  );
+}
+
+const boardIssue = (number: number, title: string, stateId: string, sprintIds: string[], extra: Partial<IssueSummary> = {}) =>
+  ({ ...demoIssue(number, title, stateId, number % 7, { sprintIds, ...extra }), project: "demo" }) as unknown as TaskListItem;
+const demoBoardIssues = [
+  boardIssue(201, "Sprint picker on the issue", "s3", ["w50"]),
+  boardIssue(202, "Sprints from the Jira import", "s3", ["w50"]),
+  boardIssue(203, "Close a sprint and carry work over", "s2", ["w49", "w50"]),
+  boardIssue(204, "Burndown chart", "s2", ["w50"]),
+  boardIssue(205, "Sprint switch on the board", "s1", ["w50"]),
+  boardIssue(206, "Sprint reports", "s1", ["w51"]),
+  boardIssue(207, "Velocity across sprints", "s1", ["w51"]),
+  boardIssue(208, "Dependency arrows on the Gantt chart", "s1", []),
+  boardIssue(209, "Wiki editor", "s2", []),
+  boardIssue(210, "Paste attachments", "s3", ["w49"]),
+];
+
+function SprintBoardDemo() {
+  const [issues, setIssues] = useState(demoBoardIssues);
+  const [filter, setFilter] = useState<TaskFilters>(defaultTaskFilters);
+  const [query, setQuery] = useState("");
+  const settings = { ...demoSettings, sprints: demoSprints };
+  const tasks = issues.filter(
+    (issue) =>
+      (filter.sprint !== "active" || !!issue.sprintIds?.includes("w50")) &&
+      (!filter.sprint || filter.sprint === "active" || !!issue.sprintIds?.includes(filter.sprint)) &&
+      `${issue.key} ${issue.title}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  return (
+    <div className="@container/page flex h-[420px] flex-col overflow-hidden rounded-xl bg-surface hairline" data-demo="sprint-board">
+      <IssueBoard
+        project={{ id: "demo", name: "Spectron", key: "SPC", initial: "S", logo: null, url: null, role: "owner" }}
+        tasks={tasks}
+        settings={settings}
+        doneLimit={10}
+        selectedId=""
+        query={query}
+        filter={filter}
+        onQueryChange={setQuery}
+        onFilterChange={setFilter}
+        onClearFilters={() => { setQuery(""); setFilter(defaultTaskFilters); }}
+        onOpen={() => {}}
+        onMove={async (item, stateId) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          setIssues((list) => list.map((issue) => (issue.id === item.id ? { ...issue, stateId } : issue)));
+        }}
+        onNewIssue={() => {}}
+      />
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { equalJson, firstMessageFields } from "@spectron/shared";
 import { canLeave } from "@spectron/frontend/lib/leave-guard";
 import { historyMoves, type HistoryMoves } from "../lib/history-moves";
 import { createIssueSaveQueue } from "../lib/issue-save-queue";
-import { createIssueClassificationFilter } from "../lib/issue-classification-filter";
+import { createIssueClassificationFilter, createSprintFilter } from "../lib/issue-classification-filter";
 import {
   defaultGanttFilters,
   defaultTaskFiltersForView,
@@ -42,16 +42,17 @@ type Route = {
  *   #flow/:project/:issue          issue opened from the inbox
  *   #overview                      personal dashboard
  *   #project/:id                   project home (the default section, board)
- *   #project/:id/:section          board | issues | settings | overview | wiki | gantt
+ *   #project/:id/:section          board | issues | settings | overview | wiki | gantt | sprints
  *   #project/:id/issues/:issue     issue inside the project
  *   #project/:id/board/:issue      issue opened over the board
  *   #project/:id/board/new/:state  new issue started from a board column
  *   #project/:id/gantt/:issue      issue opened over the Gantt chart
+ *   #project/:id/sprints/:issue    issue opened over the sprints
  *   #project/:id/:issue            legacy issue link, treated as issues/:issue
  */
 /** Sections that keep their view and open an issue over its right side. */
-type PeekSection = "board" | "gantt";
-const isPeekSection = (section: ProjectSection): section is PeekSection => section === "board" || section === "gantt";
+type PeekSection = "board" | "gantt" | "sprints";
+const isPeekSection = (section: ProjectSection): section is PeekSection => section === "board" || section === "gantt" || section === "sprints";
 
 function readRoute(projects: Project[]): Route {
   const parts = window.location.hash.slice(1).split("/");
@@ -125,7 +126,8 @@ export function useWorkspace(projects: Project[], userId: string) {
             v.values.every((id: unknown) => typeof id === "string") &&
             typeof v.deleted === "boolean" &&
             Array.isArray(v.typeIds) &&
-            v.typeIds.every((id: unknown) => typeof id === "string"),
+            v.typeIds.every((id: unknown) => typeof id === "string") &&
+            (v.sprint === undefined || typeof v.sprint === "string"),
         ),
       );
     } catch {
@@ -364,6 +366,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       (i.id === route.id || i.key === route.id),
   );
   const matchesClassification = createIssueClassificationFilter(filter, route.isFlow ? settings : undefined);
+  const matchesSprint = createSprintFilter(filter.sprint, settings);
   const matching = allTasks
     .filter(
       (i) =>
@@ -372,6 +375,7 @@ export function useWorkspace(projects: Project[], userId: string) {
         (filter.deleted ? !!i.deletedAt : !i.deletedAt) &&
         matchesResolvedDatePeriod(i, filter) &&
         matchesClassification(i) &&
+        matchesSprint(i) &&
         `${i.key} ${i.title} ${i.description}`
           .toLowerCase()
           .includes(query.toLowerCase()),
@@ -569,6 +573,14 @@ export function useWorkspace(projects: Project[], userId: string) {
     selectSection: (section: ProjectSection) =>
       leaving(() => {
         if (!navigateSection(route.project, section)) return;
+        setQuery("");
+        setMobileChat(false);
+      }),
+    /** The project's issue list, narrowed to one sprint: finished work included, as the sprint's record. */
+    showSprint: (sprintId: string) =>
+      leaving(() => {
+        if (!navigateSection(route.project, "issues")) return;
+        setFilters((previous) => ({ ...previous, [route.project]: { ...defaultTaskFiltersForView(false), sprint: sprintId } }));
         setQuery("");
         setMobileChat(false);
       }),

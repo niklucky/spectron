@@ -369,17 +369,23 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
     (listed.message!.result.tools as { name: string }[]).map((tool) => tool.name).sort(),
     [
       "add_comment",
+      "close_sprint",
       "create_issue",
+      "create_sprint",
       "get_issue",
       "get_project",
+      "get_sprint",
       "link_issues",
       "list_attachments",
       "list_comments",
       "list_projects",
+      "list_sprints",
       "read_file",
       "search_issues",
+      "start_sprint",
       "unlink_issues",
       "update_issue",
+      "update_sprint",
       "upload_file",
       "whoami",
     ],
@@ -420,6 +426,37 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
     sort: "due",
   });
   assert.deepEqual(found.issues.map((i: { key: string }) => i.key), ["SP-1"]);
+  // Sprints: `active` names the project's running sprint, in filters and in edits.
+  const sprint = await trpc<{ id: string }>("sprints.save", owner, { projectId: project.id, name: "Week 50" });
+  await trpc("sprints.start", owner, { projectId: project.id, id: sprint.id });
+  assert.deepEqual((await ok(access, "search_issues", { project: ["SP"], sprint: "active" })).issues, []);
+  const inSprint = await ok(access, "update_issue", { issue: "SP-1", sprints: ["active"] });
+  assert.deepEqual(inSprint.sprints, [{ id: sprint.id, name: "Week 50", state: "active" }]);
+  const sprintIssues = (await ok(access, "search_issues", { project: ["SP"], sprint: "Week 50" })).issues;
+  assert.deepEqual(sprintIssues.map((i: { key: string }) => i.key), ["SP-1"]);
+  assert.equal(sprintIssues[0].sprints[0].name, "Week 50");
+  assert.equal((await ok(access, "search_issues", { project: ["SP"], sprint: "none" })).issues.some((i: { key: string }) => i.key === "SP-1"), false);
+  assert.deepEqual((await ok(access, "get_project", { project: "SP" })).sprints.map((item: { name: string; state: string }) => [item.name, item.state]), [["Week 50", "active"]]);
+  // Sprints themselves: an agent plans, runs and closes them.
+  const nextSprint = await ok(access, "create_sprint", { project: "SP", name: "Week 51", goal: "Reports", startAt: "2026-12-14", endAt: "2026-12-18" });
+  assert.deepEqual([nextSprint.state, nextSprint.startAt, nextSprint.endAt], ["planned", "2026-12-14T00:00:00.000Z", "2026-12-18T23:59:59.000Z"]);
+  assert.equal((await ok(access, "update_sprint", { project: "sp", sprint: "week 51", goal: "Sprint reports" })).goal, "Sprint reports");
+  assert.match(((await tool(access, "update_sprint", { project: "SP", sprint: "Week 51" })) as { error: string }).error, /at least one field/);
+  assert.deepEqual(
+    (await ok(access, "list_sprints", { project: "SP" })).sprints.map((item: { name: string; state: string; issues: { total: number; open: number } }) => [item.name, item.state, item.issues.total, item.issues.open]),
+    [["Week 50", "active", 1, 1], ["Week 51", "planned", 0, 0]],
+  );
+  assert.deepEqual((await ok(access, "list_sprints", { project: "SP", state: "planned" })).sprints.map((item: { name: string }) => item.name), ["Week 51"]);
+  const runningSprint = await ok(access, "get_sprint", { project: "SP", sprint: "active" });
+  assert.equal(runningSprint.id, sprint.id);
+  assert.equal(runningSprint.burndown.days.at(-1).remaining, 1);
+  assert.equal((await ok(access, "get_sprint", { project: "SP", sprint: "Week 51" })).burndown, null);
+  assert.match(((await tool(access, "get_sprint", { project: "SP", sprint: "Week 99" })) as { error: string }).error, /Week 99/);
+  assert.match(((await tool(access, "start_sprint", { project: "SP", sprint: "Week 51" })) as { error: string }).error, /Close “Week 50” before starting another sprint/);
+  const closedSprint = await ok(access, "close_sprint", { project: "SP", sprint: "active", moveUnfinishedTo: "Week 51" });
+  assert.deepEqual([closedSprint.name, closedSprint.state, closedSprint.carriedOver], ["Week 50", "closed", { count: 1, to: { id: nextSprint.id, name: "Week 51" } }]);
+  assert.equal((await ok(access, "start_sprint", { project: "SP", sprint: nextSprint.id })).state, "active");
+  assert.deepEqual((await ok(access, "get_issue", { issue: "SP-1" })).sprints.map((item: { name: string; state: string }) => [item.name, item.state]), [["Week 51", "active"], ["Week 50", "closed"]]);
   const completed = await ok(access, "update_issue", { issue: "SP-1", status: "Done" });
   assert.ok(completed.resolvedAt);
   assert.equal((await ok(access, "get_issue", { issue: "SP-1" })).resolvedAt, completed.resolvedAt);
