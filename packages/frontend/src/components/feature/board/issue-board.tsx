@@ -16,14 +16,8 @@ import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
 import { BoardCard } from "./board-card";
 
-/** Columns follow the workflow, not the order states were created in. */
-const triggerOrder: Record<IssueTrigger, number> = {
-  opened: 0,
-  in_progress: 1,
-  blocked: 2,
-  finished: 3,
-  cancelled: 4,
-};
+/** Columns follow the order set in the project's settings. */
+const byPosition = (a: IssueState, b: IssueState) => a.position - b.position;
 const closedTrigger = (trigger: IssueTrigger) => trigger === "finished" || trigger === "cancelled";
 const dragType = "application/x-spectron-issue";
 
@@ -173,7 +167,7 @@ export function IssueBoard({
         if (!statusFilter) return true;
         return filter.field === "trigger" ? filter.values.includes(state.trigger) : filter.values.includes(state.id);
       })
-      .sort((a, b) => triggerOrder[a.trigger] - triggerOrder[b.trigger] || a.position - b.position)
+      .sort(byPosition)
       // A card that was just dropped lands on top, where its new activity will keep it.
       .map((state) => ({ state, items: [...(moved.get(state.id) ?? []), ...(byState.get(state.id) ?? [])] }))
       // A search is about finding cards: columns without a match step aside so the matches sit together.
@@ -251,7 +245,7 @@ export function IssueBoard({
   };
   const moveTargets = (settings?.states ?? [])
     .filter((state) => !state.deletedAt)
-    .sort((a, b) => triggerOrder[a.trigger] - triggerOrder[b.trigger] || a.position - b.position);
+    .sort(byPosition);
   const filters = (compact: boolean) => (
     <TaskFiltersSelect
       isFlow={false}
