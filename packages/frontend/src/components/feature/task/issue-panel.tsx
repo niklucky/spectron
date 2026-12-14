@@ -172,6 +172,8 @@ export function IssuePanel({
   const [jiraError, setJiraError] = useState("");
   /** The Tracker key of an issue that changed on both sides, until a side is picked. */
   const [trackerConflict, setTrackerConflict] = useState<{ key: string; canKeepMine: boolean } | null>(null);
+  // Kept apart from `error`: reloading the issue after a sync clears that one.
+  const [trackerError, setTrackerError] = useState("");
   const [reimportVersion, setReimportVersion] = useState<string | null>(null);
   const [reimportError, setReimportError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -382,29 +384,29 @@ export function IssuePanel({
   };
   const syncTracker = async (keep?: "mine" | "tracker") => {
     if (busy || !actions.syncTracker) return;
-    setBusy(true); setError(""); setJiraFeedback("");
+    setBusy(true); setTrackerError(""); setJiraFeedback("");
     // A failed choice leaves the question open, so it can be tried again.
     if (!keep) setTrackerConflict(null);
     try {
-      const { key, created, conflict, canKeepMine } = await actions.syncTracker(issue.projectId, issue.id, keep);
+      const { key, created, conflict, canKeepMine, waitingWorklogs } = await actions.syncTracker(issue.projectId, issue.id, keep);
       if (conflict) { setTrackerConflict({ key: key ?? "Yandex Tracker", canKeepMine }); showDetails(true); }
       else {
         setTrackerConflict(null);
-        setJiraFeedback(created ? `Created ${key} in Yandex Tracker.`
+        const done = created ? `Created ${key} in Yandex Tracker.`
           : keep === "mine" ? `Sent your version to ${key}.`
           : keep === "tracker" ? `Took ${key}’s version from Tracker.`
-          : `Synced with ${key ?? "Yandex Tracker"}.`);
+          : `Synced with ${key ?? "Yandex Tracker"}.`;
+        setJiraFeedback(waitingWorklogs
+          ? `${done} ${waitingWorklogs === 1 ? "1 worklog waits" : `${waitingWorklogs} worklogs wait`} for confirmation in the export log.`
+          : done);
       }
     }
-    catch (e) {
-      // No reload here: it would clear the error. "Refresh chat" shows what did come in.
-      setError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker.");
-      showDetails(true);
-      return;
+    catch (e) { setTrackerError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker."); showDetails(true); }
+    finally {
+      setBusy(false);
+      // Even a sync that stopped brings in what only Tracker changed.
+      setReload((n) => n + 1);
     }
-    finally { setBusy(false); }
-    // Even a sync that stopped at a conflict brings in comments and worklogs only Tracker changed.
-    setReload((n) => n + 1);
   };
   const confirmReimport = async () => {
     if (busy || !reimportJira || !reimportVersion || reimportStale) return;
@@ -533,7 +535,7 @@ export function IssuePanel({
     );
   const kv = "grid grid-cols-[84px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-sm";
   const dt = "text-ink-3";
-  const bannerError = titleError || (detailsOpen ? "" : jiraError || error);
+  const bannerError = titleError || (detailsOpen ? "" : jiraError || trackerError || error);
   // The desktop header says "Copied" on the key itself; a phone has no key button to say it on.
   const copiedNotice = phone && keyCopied;
   return (
@@ -700,6 +702,14 @@ export function IssuePanel({
                   setJiraError("");
                   setReload((n) => n + 1);
                 }}>Reload</Button>
+              </div>
+            </div>
+          )}
+          {trackerError && (
+            <div className="mx-4 mb-4 rounded-lg bg-bad-soft px-3 py-2 text-sm text-bad">
+              <p role="alert" className="whitespace-pre-wrap">{trackerError}</p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => setTrackerError("")}>Dismiss</Button>
               </div>
             </div>
           )}

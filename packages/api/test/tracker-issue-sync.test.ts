@@ -110,14 +110,14 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   // Not in Tracker yet: it is created there.
   const local = await issues.create("owner", { projectId: p.id, title: "Written here" });
   await assert.rejects(tracker.syncIssue("outsider", p.id, local.id));
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: true, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: true, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(remote.get("TEAM-1")!.summary, "Written here");
 
   // Changed in Tracker: the change and a new comment come in, nothing goes back.
   Object.assign(remote.get("TEAM-1")!, { summary: "Renamed in Tracker", updatedAt: stamp() });
   comments.set("TEAM-1", [{ id: "1", text: "From Tracker", createdBy: { id: "a", display: "A" }, createdAt: stamp(), updatedAt: stamp() } as YTComment]);
   updates.length = 0;
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(await title(local.id), "Renamed in Tracker");
   assert.deepEqual(updates, [], "An issue that only changed in Tracker is not sent back");
   const { rows: imported } = await pool.query("select body from issue_comments where issue_id=$1", [local.id]);
@@ -125,22 +125,22 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
 
   // Changed here: it is sent.
   await issues.update("owner", { projectId: p.id, id: local.id, title: "Renamed here" });
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(remote.get("TEAM-1")!.summary, "Renamed here");
 
   // Changed on both sides: nothing moves either way until a side is picked.
   await issues.update("owner", { projectId: p.id, id: local.id, title: "Local again" });
   Object.assign(remote.get("TEAM-1")!, { summary: "Remote again", updatedAt: stamp() });
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(await title(local.id), "Local again");
   assert.equal(remote.get("TEAM-1")!.summary, "Remote again");
 
   // Keep Tracker's: Tracker's version replaces the local edit and nothing is sent.
   updates.length = 0;
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(await title(local.id), "Remote again");
   assert.deepEqual(updates, []);
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true }, "Settled");
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 }, "Settled");
 
   // Keep mine: the local version goes to Tracker, and Tracker-only comments still come in.
   await issues.update("owner", { projectId: p.id, id: local.id, title: "Mine wins" });
@@ -148,13 +148,13 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   comments.set("TEAM-1", [...comments.get("TEAM-1")!,
     { id: "2", text: "Second from Tracker", createdBy: { id: "a", display: "A" }, createdAt: stamp(), updatedAt: stamp() } as YTComment]);
   assert.equal((await tracker.syncIssue("owner", p.id, local.id)).conflict, true);
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(remote.get("TEAM-1")!.summary, "Mine wins");
   assert.equal(await title(local.id), "Mine wins");
   const texts = (await pool.query("select body from issue_comments where issue_id=$1 order by created_at", [local.id])).rows
     .map((r) => JSON.stringify(r.body));
   assert.ok(texts.some((t) => t.includes("Second from Tracker")), "Tracker's new comment came in");
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true }, "Settled");
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 }, "Settled");
 
   // A comment changed on both sides: Keep mine sends it, and Tracker's later comments still come in.
   const [edited] = (await pool.query("select id from issue_comments where issue_id=$1 and body::text like '%From Tracker%'", [local.id])).rows;
@@ -162,14 +162,14 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   Object.assign(comments.get("TEAM-1")![0]!, { text: "Edited in Tracker", updatedAt: stamp() });
   comments.get("TEAM-1")!.push({ id: "3", text: "Third from Tracker", createdBy: { id: "a", display: "A" }, createdAt: stamp(), updatedAt: stamp() } as YTComment);
   remote.get("TEAM-1")!.updatedAt = stamp();
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(comments.get("TEAM-1")![0]!.text, "Edited in Tracker", "Nothing is sent before a side is picked");
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.match(comments.get("TEAM-1")![0]!.text, /Edited here/);
   const bodies = JSON.stringify((await pool.query("select body from issue_comments where issue_id=$1", [local.id])).rows);
   assert.match(bodies, /Third from Tracker/);
   assert.doesNotMatch(bodies, /Edited in Tracker/);
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true }, "Settled");
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 }, "Settled");
 
   // A conflict next to another problem is not offered as a choice: the problem is shown.
   await issues.update("owner", { projectId: p.id, id: local.id, title: "Local edit" });
@@ -180,14 +180,14 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
 
   // Worklogs changed on both sides can only take Tracker's version.
   worklogs = [{ id: 1, start: "2026-01-05T10:00:00.000+0300", duration: "PT1H", createdBy: { id: "a", display: "A" }, createdAt: stamp(), updatedAt: stamp() }];
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 });
   assert.equal(await title(local.id), "Remote edit");
   assert.equal((await pool.query("select duration_seconds from issue_worklogs where issue_id=$1", [local.id])).rows[0].duration_seconds, 3600);
   await pool.query("update issue_worklogs set duration_seconds=7200, updated_at=now() + interval '2 minutes' where issue_id=$1", [local.id]);
   worklogs[0] = { ...worklogs[0]!, duration: "PT3H", updatedAt: stamp() };
   await issues.update("owner", { projectId: p.id, id: local.id, title: "Mine again" });
   Object.assign(remote.get("TEAM-1")!, { summary: "Theirs again", updatedAt: stamp() });
-  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: false });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { key: "TEAM-1", created: false, conflict: true, canKeepMine: false, waitingWorklogs: 0 });
   updates.length = 0;
   await assert.rejects(tracker.syncIssue("owner", p.id, local.id, "mine"), /Only Tracker’s version can be kept/);
   assert.deepEqual(updates, [], "Refused before anything is sent");
@@ -196,7 +196,7 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   assert.equal(await title(local.id), "Theirs again");
   assert.equal((await pool.query("select duration_seconds from issue_worklogs where issue_id=$1", [local.id])).rows[0].duration_seconds, 10800);
   worklogs = [];
-  const settled = { key: "TEAM-1", created: false, conflict: false, canKeepMine: true };
+  const settled = { key: "TEAM-1", created: false, conflict: false, canKeepMine: true, waitingWorklogs: 0 };
   assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
 
   // A comment and a worklog written here and not sent yet go with the sync, and so does a worklog deleted here.
@@ -226,6 +226,37 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), settled);
   assert.ok(comments.get("TEAM-1")!.some((c) => c.text.includes("Edited again")));
   assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+
+  // A worklog deleted here after it changed in Tracker is a conflict, found before anything is sent.
+  worklogs = [{ id: 900, start: "2026-01-07T10:00:00.000+0300", duration: "PT1H", createdBy: { id: "a", display: "A" }, createdAt: stamp(), updatedAt: stamp() }];
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+  const deleteHere = () => pool.query("update issue_worklogs set deleted_at=now(), updated_at=now() + interval '6 minutes' where external_id='900'");
+  const duration = async () => (await pool.query("select duration_seconds, deleted_at from issue_worklogs where external_id='900'")).rows[0];
+  await deleteHere();
+  worklogs[0] = { ...worklogs[0]!, duration: "PT2H", updatedAt: stamp() };
+  await issues.update("owner", { projectId: p.id, id: local.id, title: "Title waits too" });
+  updates.length = 0;
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { ...settled, conflict: true });
+  assert.deepEqual(updates, [], "Nothing is sent before a side is picked");
+  // Keep Tracker's: it comes back with Tracker's values.
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), settled);
+  assert.deepEqual({ ...await duration() }, { duration_seconds: 7200, deleted_at: null });
+  assert.equal(worklogs.length, 1);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+  // Keep mine: the deletion wins.
+  await deleteHere();
+  worklogs[0] = { ...worklogs[0]!, duration: "PT3H", updatedAt: stamp() };
+  assert.equal((await tracker.syncIssue("owner", p.id, local.id)).conflict, true);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), settled);
+  assert.deepEqual(worklogs, []);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+
+  // A worklog create with an unknown outcome is not sent again, and the sync says it waits.
+  const pendingLog = await createWorklogService(db).save("owner", { projectId: p.id, issueId: local.id, workerUserId: "owner", startedAt: "2026-01-08T10:00:00.000Z", durationSeconds: 600, description: "Unsure" });
+  await pool.query("insert into export_worklogs (id, provider, project_id, local_id, pending_create) values ('pending-link', 'tracker', $1, $2, true)", [p.id, pendingLog.id]);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { ...settled, waitingWorklogs: 1 });
+  assert.deepEqual(worklogs, []);
+  await pool.query("update issue_worklogs set deleted_at=now() where id=$1", [pendingLog.id]);
 
   // Moved out of the queue, or gone.
   Object.assign(remote.get("TEAM-1")!, { key: "OTHER-4", queue: { key: "OTHER" } });

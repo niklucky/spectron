@@ -1869,7 +1869,39 @@ export function createTrackerService(
           { id: link!.externalId, key: link!.externalKey ?? "The issue" })).failures;
         let conflicted = false;
         let worklogConflict = false;
+        // Worklogs deleted here that changed in Tracker since: the import skips
+        // deleted worklogs and the export refuses to delete a changed one.
+        const changedDeletions: { id: string; deletedAt: Date; remoteVersion: string }[] = [];
         if (link) {
+          const deleted = await db.select({ id: issueWorklog.id, deletedAt: issueWorklog.deletedAt, externalId: worklogLink.externalId, remoteVersion: worklogLink.remoteVersion })
+            .from(issueWorklog)
+            .innerJoin(worklogLink, and(eq(worklogLink.localId, issueWorklog.id), eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId)))
+            .where(and(eq(issueWorklog.issueId, issueId), isNotNull(issueWorklog.deletedAt), isNotNull(worklogLink.externalId),
+              eq(worklogLink.pendingCreate, false), sql`${worklogLink.remoteVersion} IS DISTINCT FROM 'deleted'`));
+          if (deleted.length) {
+            const remoteLogs = new Map((await factory(c).getWorklogs(link.externalKey ?? link.externalId))
+              .map((log) => [trackerWorklogExternalId(issueId, log.id), log]));
+            for (const log of deleted) {
+              const remoteLog = remoteLogs.get(log.externalId!);
+              if (remoteLog && log.remoteVersion && stable(remoteLog) !== log.remoteVersion)
+                changedDeletions.push({ id: log.id, deletedAt: log.deletedAt!, remoteVersion: stable(remoteLog) });
+            }
+          }
+          if (keep === "tracker") {
+            // Tracker's side is that they still exist: bring them back with Tracker's values.
+            for (const log of changedDeletions) {
+              const restoredAt = new Date();
+              await db.transaction(async (tx) => {
+                await tx.update(issueWorklog).set({ deletedAt: null, updatedAt: restoredAt }).where(eq(issueWorklog.id, log.id));
+                await tx.update(worklogLink).set({ remoteVersion: null, importedLocalUpdatedAt: restoredAt })
+                  .where(and(eq(worklogLink.localId, log.id), eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId)));
+                await tx.insert(issueHistory).values({
+                  issueId, entityType: "worklog", entityId: log.id, actorUserId: actor, action: "updated",
+                  changes: { deletedAt: { before: log.deletedAt.toISOString(), after: null } },
+                });
+              });
+            }
+          }
           const failures = await pull(keep === "tracker");
           const kinds = new Set(failures.map(syncProblem));
           if (failures.length && (keep === "tracker" || kinds.has("other"))) throw syncFailed(failures);
@@ -1893,8 +1925,14 @@ export function createTrackerService(
           const remoteIds = new Set((await factory(c).getComments(link.externalKey ?? link.externalId)).map((r) => String(r.id)));
           gone = comments.filter((comment) => comment.linkId && !remoteIds.has(comment.remoteId ?? ""));
         }
-        if (!keep && (conflicted || gone.length))
-          return { key: link!.externalKey, created: false, conflict: true, canKeepMine: !worklogConflict };
+        if (!keep && (conflicted || gone.length || changedDeletions.length))
+          return { key: link!.externalKey, created: false, conflict: true, canKeepMine: !worklogConflict, waitingWorklogs: 0 };
+        if (keep === "mine") {
+          // The deletion wins over Tracker's later change.
+          for (const log of changedDeletions)
+            await db.update(worklogLink).set({ remoteVersion: log.remoteVersion })
+              .where(and(eq(worklogLink.localId, log.id), eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId)));
+        }
         if (gone.length) {
           for (const comment of gone) {
             if (keep === "mine") {
@@ -1918,7 +1956,9 @@ export function createTrackerService(
           .leftJoin(worklogLink, and(eq(worklogLink.localId, issueWorklog.id), eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId)))
           .where(eq(issueWorklog.issueId, issueId))
           .orderBy(asc(issueWorklog.createdAt));
+        let waitingWorklogs = 0;
         for (const log of logs) {
+          if (log.pendingCreate && !log.deletedAt) waitingWorklogs++;
           if (log.pendingCreate || log.remoteVersion === "deleted") continue;
           if (!log.deletedAt && !log.externalId) await pushIssues(actor, c, false, { issueId, worklogId: log.id });
           else if (log.deletedAt && log.externalId) await pushIssues(actor, c, false, { issueId, worklogId: log.id, remove: true });
@@ -1929,7 +1969,7 @@ export function createTrackerService(
           if (failures.length) throw syncFailed(failures);
         }
         const [after] = await db.select({ key: entity.externalKey }).from(entity).where(identity(c, "issue", issueId));
-        return { key: after?.key ?? link?.externalKey ?? null, created: !link && !!after, conflict: false, canKeepMine: true };
+        return { key: after?.key ?? link?.externalKey ?? null, created: !link && !!after, conflict: false, canKeepMine: true, waitingWorklogs };
       });
     },
   };
