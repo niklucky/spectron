@@ -396,12 +396,15 @@ export function IssuePanel({
           : `Synced with ${key ?? "Yandex Tracker"}.`);
       }
     }
-    catch (e) { setError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker."); showDetails(true); }
-    finally {
-      setBusy(false);
-      // Even a sync that stopped at a conflict brings in comments and worklogs only Tracker changed.
-      setReload((n) => n + 1);
+    catch (e) {
+      // No reload here: it would clear the error. "Refresh chat" shows what did come in.
+      setError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker.");
+      showDetails(true);
+      return;
     }
+    finally { setBusy(false); }
+    // Even a sync that stopped at a conflict brings in comments and worklogs only Tracker changed.
+    setReload((n) => n + 1);
   };
   const confirmReimport = async () => {
     if (busy || !reimportJira || !reimportVersion || reimportStale) return;

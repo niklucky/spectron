@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase, schema } from "@spectron/db";
-import { createIssueService, createProjectService } from "@spectron/backend";
+import { createCommentService, createIssueService, createProjectService, createWorklogService } from "@spectron/backend";
 import { createTrackerService, sealToken } from "../../backend/src/integrations/tracker";
 import { YandexTrackerClient, YTApiError, type YTComment, type YTIssue, type YTWorklog } from "../../backend/src/integrations/yandex-client";
 import { webhookTestEmitter } from "./webhook-test-emitter";
@@ -88,6 +88,14 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
     }
     override async getWorklogs() {
       return worklogs.map((w) => ({ ...w }));
+    }
+    override async addWorklog(_key: string, input: Parameters<YandexTrackerClient["addWorklog"]>[1]) {
+      const log = { id: 500 + worklogs.length, start: String(input.start), duration: `PT${input.durationMinutes}M`, comment: input.comment, createdAt: stamp(), updatedAt: stamp() } as YTWorklog;
+      worklogs.push(log);
+      return { ...log };
+    }
+    override async deleteWorklog(_key: string, id: string) {
+      worklogs = worklogs.filter((w) => String(w.id) !== id);
     }
     override async getAttachments() {
       return [];
@@ -188,6 +196,36 @@ test("Sync with Yandex Tracker from the issue brings Tracker's changes in, then 
   assert.equal(await title(local.id), "Theirs again");
   assert.equal((await pool.query("select duration_seconds from issue_worklogs where issue_id=$1", [local.id])).rows[0].duration_seconds, 10800);
   worklogs = [];
+  const settled = { key: "TEAM-1", created: false, conflict: false, canKeepMine: true };
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+
+  // A comment and a worklog written here and not sent yet go with the sync, and so does a worklog deleted here.
+  await createCommentService(db).save("owner", { projectId: p.id, issueId: local.id, body: [{ type: "text", text: "Written here, not sent" }], files: [] });
+  await createWorklogService(db).save("owner", { projectId: p.id, issueId: local.id, workerUserId: "owner", startedAt: "2026-01-06T10:00:00.000Z", durationSeconds: 1800, description: "Local work" });
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+  assert.ok(comments.get("TEAM-1")!.some((c) => c.text.includes("Written here, not sent")));
+  assert.deepEqual(worklogs.map((w) => w.comment), ["Local work"]);
+  await pool.query("update issue_worklogs set deleted_at=now(), updated_at=now() + interval '3 minutes' where description='Local work'");
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+  assert.deepEqual(worklogs, []);
+
+  // A comment edited here but deleted in Tracker is a conflict, found before anything is sent.
+  const [sent] = (await pool.query("select id from issue_comments where body::text like '%Written here, not sent%'")).rows;
+  await pool.query(`update issue_comments set body='[{"type":"text","text":"Edited, gone in Tracker"}]', updated_at=now() + interval '4 minutes' where id=$1`, [sent.id]);
+  comments.set("TEAM-1", comments.get("TEAM-1")!.filter((c) => !c.text.includes("Written here, not sent")));
+  const remoteCount = comments.get("TEAM-1")!.length;
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { ...settled, conflict: true });
+  // Keep Tracker's: it stays gone there, and later syncs stop offering it.
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "tracker"), settled);
+  assert.equal(comments.get("TEAM-1")!.length, remoteCount);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
+  // Keep mine: it is sent again as a new comment.
+  await pool.query(`update issue_comments set body='[{"type":"text","text":"Edited again"}]', updated_at=now() + interval '5 minutes' where id=$1`, [sent.id]);
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), { ...settled, conflict: true });
+  assert.equal(comments.get("TEAM-1")!.length, remoteCount, "Nothing is sent before a side is picked");
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id, "mine"), settled);
+  assert.ok(comments.get("TEAM-1")!.some((c) => c.text.includes("Edited again")));
+  assert.deepEqual(await tracker.syncIssue("owner", p.id, local.id), settled);
 
   // Moved out of the queue, or gone.
   Object.assign(remote.get("TEAM-1")!, { key: "OTHER-4", queue: { key: "OTHER" } });

@@ -1848,12 +1848,14 @@ export function createTrackerService(
     },
     /**
      * The issue menu's sync: brings in what changed in Tracker, then sends
-     * what changed here. An issue that is not in Tracker yet is created there.
-     * When something changed on both sides nothing is replaced until the caller
+     * what changed here: the issue, comments and worklogs not in Tracker yet.
+     * An issue that is not in Tracker yet is created there.
+     *
+     * When something changed on both sides nothing is sent until the caller
      * picks a side: "tracker" takes Tracker's issue, comments and worklogs;
      * "mine" sends this issue and the comments changed here. Worklogs changed on
-     * both sides can only take Tracker's version, so "mine" is refused for them
-     * before anything is sent.
+     * both sides can only take Tracker's version, so "mine" is refused for them.
+     * Every conflict is found before the first write to Tracker.
      */
     async syncIssue(actor: string, projectId: string, issueId: string, keep?: "mine" | "tracker"): Promise<TrackerIssueSyncResult> {
       await db.transaction((tx) => runnable(tx, actor, projectId));
@@ -1865,29 +1867,64 @@ export function createTrackerService(
         const [link] = await db.select().from(entity).where(identity(c, "issue", issueId));
         const pull = async (overwrite: boolean) => (await importQueue(actor, c, overwrite, undefined,
           { id: link!.externalId, key: link!.externalKey ?? "The issue" })).failures;
+        let conflicted = false;
+        let worklogConflict = false;
         if (link) {
           const failures = await pull(keep === "tracker");
           const kinds = new Set(failures.map(syncProblem));
-          if (keep === "tracker" || kinds.has("other")) {
-            if (failures.length) throw syncFailed(failures);
-          } else if (!keep && failures.length) {
-            return { key: link.externalKey, created: false, conflict: true, canKeepMine: !kinds.has("worklog") };
-          } else if (keep === "mine" && kinds.has("worklog")) {
+          if (failures.length && (keep === "tracker" || kinds.has("other"))) throw syncFailed(failures);
+          conflicted = failures.length > 0;
+          worklogConflict = kinds.has("worklog");
+          if (keep === "mine" && worklogConflict)
             throw new IssueConflictError(`Worklogs of ${link.externalKey} changed here and in Tracker. Only Tracker’s version can be kept for them.`);
+        }
+        // Comments changed here since the last sync, or not sent yet.
+        const comments = (await db.select({
+          id: issueComment.id, updatedAt: issueComment.updatedAt,
+          linkId: entity.localId, synced: entity.localUpdatedAt, remoteId: entity.externalKey,
+        }).from(issueComment)
+          .leftJoin(entity, and(eq(entity.integrationId, c.id), eq(entity.entityType, "comment"), eq(entity.localId, issueComment.id)))
+          .where(and(eq(issueComment.issueId, issueId), isNull(issueComment.deletedAt)))
+          .orderBy(asc(issueComment.createdAt)))
+          .filter((comment) => comment.synced?.getTime() !== comment.updatedAt.getTime());
+        // Tracker deletions don't come in, so an edited comment may have nothing left to update there.
+        let gone: typeof comments = [];
+        if (link && comments.some((comment) => comment.linkId)) {
+          const remoteIds = new Set((await factory(c).getComments(link.externalKey ?? link.externalId)).map((r) => String(r.id)));
+          gone = comments.filter((comment) => comment.linkId && !remoteIds.has(comment.remoteId ?? ""));
+        }
+        if (!keep && (conflicted || gone.length))
+          return { key: link!.externalKey, created: false, conflict: true, canKeepMine: !worklogConflict };
+        if (gone.length) {
+          for (const comment of gone) {
+            if (keep === "mine") {
+              // Sent again as a new comment.
+              await db.delete(entity).where(identity(c, "comment", comment.id));
+            } else {
+              // Tracker's side is that it is gone: stop sending the local edit.
+              await db.update(entity).set({ localUpdatedAt: comment.updatedAt }).where(identity(c, "comment", comment.id));
+            }
           }
         }
         await pushIssues(actor, c, keep === "mine", { issueId });
+        for (const comment of comments)
+          if (keep === "mine" || !gone.includes(comment))
+            await pushIssues(actor, c, keep === "mine", { issueId, commentId: comment.id });
+        // Worklogs added or deleted here and not sent yet. Uncertain creates wait for the export log.
+        const logs = await db.select({
+          id: issueWorklog.id, deletedAt: issueWorklog.deletedAt,
+          externalId: worklogLink.externalId, remoteVersion: worklogLink.remoteVersion, pendingCreate: worklogLink.pendingCreate,
+        }).from(issueWorklog)
+          .leftJoin(worklogLink, and(eq(worklogLink.localId, issueWorklog.id), eq(worklogLink.provider, "tracker"), eq(worklogLink.projectId, c.projectId)))
+          .where(eq(issueWorklog.issueId, issueId))
+          .orderBy(asc(issueWorklog.createdAt));
+        for (const log of logs) {
+          if (log.pendingCreate || log.remoteVersion === "deleted") continue;
+          if (!log.deletedAt && !log.externalId) await pushIssues(actor, c, false, { issueId, worklogId: log.id });
+          else if (log.deletedAt && log.externalId) await pushIssues(actor, c, false, { issueId, worklogId: log.id, remove: true });
+        }
         if (link && keep === "mine") {
-          // Comments changed here since the last sync replace Tracker's.
-          const comments = await db.select({ id: issueComment.id, updatedAt: issueComment.updatedAt, synced: entity.localUpdatedAt })
-            .from(issueComment)
-            .leftJoin(entity, and(eq(entity.integrationId, c.id), eq(entity.entityType, "comment"), eq(entity.localId, issueComment.id)))
-            .where(and(eq(issueComment.issueId, issueId), isNull(issueComment.deletedAt)))
-            .orderBy(asc(issueComment.createdAt));
-          for (const comment of comments)
-            if (comment.synced?.getTime() !== comment.updatedAt.getTime())
-              await pushIssues(actor, c, true, { issueId, commentId: comment.id });
-          // The comments Tracker added after the conflicting one still come in.
+          // The comments Tracker added after a conflicting one still come in.
           const failures = await pull(false);
           if (failures.length) throw syncFailed(failures);
         }

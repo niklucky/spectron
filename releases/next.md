@@ -6,7 +6,7 @@ Agents can do the same with the `reorder_issue` MCP tool, `spectron issue reorde
 
 ## Sync an issue with Yandex Tracker from the issue itself
 
-**Sync with Yandex Tracker** in an issue's ⋯ menu now works both ways: it first brings in what changed in Tracker (title, status, fields, comments, attachments, worklogs), then sends what changed here. If the issue changed on both sides since the last sync, nothing is replaced until you choose **Keep mine** or **Keep Tracker’s**.
+**Sync with Yandex Tracker** in an issue's ⋯ menu now works both ways: it first brings in what changed in Tracker (title, status, fields, comments, attachments, worklogs), then sends what changed here, including comments and worklogs that haven’t reached Tracker yet. If the issue changed on both sides since the last sync, nothing is replaced until you choose **Keep mine** or **Keep Tracker’s**.
 
 ## Smaller improvements
 
