@@ -145,6 +145,11 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   // Two cards seen in an order that has changed since: right below the first.
   await reorder("B", { after: "C", before: "D" });
   assert.deepEqual(await column("Todo"), ["D", "C", "B", "A"]);
+  // A card between the two, hidden by a filter: right below the card above, so above the hidden one.
+  await reorder("A", { after: "D", before: "B" });
+  assert.deepEqual(await column("Todo"), ["D", "A", "C", "B"]);
+  await reorder("A", { edge: "bottom" });
+  assert.deepEqual(await column("Todo"), ["D", "C", "B", "A"]);
   // Already there: nothing is written.
   const still = await byTitle("C");
   assert.equal((await reorder("C", { after: "D" })).boardRank, still.boardRank);

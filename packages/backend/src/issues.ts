@@ -1089,12 +1089,9 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           if (quiet) return null;
           throw new IssueInputError(fault);
         };
-        const column = and(
-          eq(issue.projectId, p.id),
-          eq(issue.stateId, first.stateId),
-          isNull(issue.deletedAt),
-          ne(issue.id, first.id),
-        );
+        // Deleted cards count as neighbours, as they do when the column is spaced out, so the
+        // issue never shares a rank with one and a restored card comes back on its own side.
+        const column = and(eq(issue.projectId, p.id), eq(issue.stateId, first.stateId), ne(issue.id, first.id));
         type Row = typeof issue.$inferSelect;
         const pick = async (where: ReturnType<typeof and>, up: boolean) =>
           (await tx.select().from(issue).where(and(column, where))
@@ -1111,8 +1108,8 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           const both = !!input.after && !!input.before;
           const after = input.after ? await anchor(input.after, both) : null;
           const before = input.before ? await anchor(input.before, both && !!after) : null;
-          // Two cards seen in an order that has changed since: right below the first one wins.
-          if (after && before && compareBoardRank(after, before) < 0) return [after, before];
+          // Right below the card above, even when the one below isn't next to it any more: a card hidden by a
+          // filter, deleted, or added since may sit between the two, and the issue then goes above it.
           if (after) return [after, await next(after)];
           if (before) return [await previous(before), before];
           return input.edge === "top" ? [null, await pick(undefined, false)] : [await pick(undefined, true), null];

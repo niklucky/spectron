@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
+  BOARD_RANK_STEP,
   boardRankBetween,
   compareSprints,
   currentSprint,
@@ -254,11 +255,13 @@ export function IssueBoard({
     // Dropped where it already is.
     if (from === stateId && at >= 0 && column.items[at - 1]?.id === above?.id && column.items[at + 1]?.id === below?.id) return;
     const rankOf = (other: TaskListItem) => ranks[other.id] ?? other.boardRank ?? 0;
-    const rank =
-      boardRankBetween(above && rankOf(above), below && rankOf(below)) ??
-      // Too close to split here: the server spaces the column out, and the card shows between the two meanwhile.
-      rankOf(above!) + (rankOf(below!) - rankOf(above!)) / 2;
-    setRanks((previous) => ({ ...previous, [id]: rank }));
+    const between = boardRankBetween(above && rankOf(above), below && rankOf(below));
+    // Too close to split here: the server spaces the column out, and so does the board until it has.
+    const shown: Record<string, number> =
+      between === null
+        ? Object.fromEntries([...others.slice(0, index), item, ...others.slice(index)].map((card, at) => [card.id, (at + 1) * BOARD_RANK_STEP]))
+        : { [id]: between };
+    setRanks((previous) => ({ ...previous, ...shown }));
     const placeIt: BoardPlace | null =
       before === "top" || before === "bottom"
         ? { edge: before }
@@ -273,9 +276,10 @@ export function IssueBoard({
       } catch (cause) {
         onError?.(cause instanceof Error ? cause.message : "Could not move the issue.");
       } finally {
+        // Fresh ranks come with the saved issue; a later move's own ranks stay.
         setRanks((previous) => {
-          if (previous[id] !== rank) return previous;
-          const { [id]: _done, ...rest } = previous;
+          const rest = { ...previous };
+          for (const [card, value] of Object.entries(shown)) if (rest[card] === value) delete rest[card];
           return rest;
         });
       }
