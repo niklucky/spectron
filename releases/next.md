@@ -4,6 +4,10 @@ Drag a card up or down its column to put it where it belongs. It stays there, ev
 
 Agents can do the same with the `reorder_issue` MCP tool, `spectron issue reorder SP-12 --above SP-3`, or `POST /api/v1/issues/{issue}/reorder`. Searching with `sort=rank` lists a column in board order.
 
+## Sync an issue with Yandex Tracker from the issue itself
+
+**Sync with Yandex Tracker** in an issue's ⋯ menu now works both ways: it first brings in what changed in Tracker (title, status, fields, comments, attachments, worklogs), then sends what changed here. If the issue changed on both sides since the last sync, nothing is replaced until you choose **Keep mine** or **Keep Tracker’s**.
+
 ## Smaller improvements
 
 - Board columns now follow the order you set for statuses in project settings. Before, the board grouped statuses by type (open, in progress, blocked, finished, cancelled) and used your order only within each group.

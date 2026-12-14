@@ -181,6 +181,11 @@ export type TrackerMetadata = {
   users: { id: string; display: string }[];
 };
 export type TrackerRunResult = { processed: number; errors: string[] };
+/**
+ * One issue synced from its menu: its Tracker key, whether it was just created
+ * there, and whether it changed on both sides, so nothing was synced.
+ */
+export type TrackerIssueSyncResult = { key: string | null; created: boolean; conflict: boolean };
 
 export const trackerTimingFields = {
   estimation: "estimateTime",

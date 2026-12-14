@@ -1,6 +1,6 @@
 import type { WebhookEmitter } from "../webhooks/emitter";
 import { createFileService } from "../files";
-import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval } from "@spectron/shared";
+import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, trackerReservedFields, trackerTimingFields, type HistoryChanges, type TrackerImportInterval, type TrackerIssueSyncResult } from "@spectron/shared";
 import { matchesProjectFileLabels, projectFileLinkLabels } from "./attachment-references";
 import { exportWorklog, trackerWorklogExternalId } from "./export-worklogs";
 import { stable } from "./jira";
@@ -201,6 +201,8 @@ const stripMarker = (text: string) =>
 const plain = (body: CommentBody) =>
   body.map((b) => (b.type === "text" ? b.text : `@${b.label}`)).join("");
 const turnedOff = "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.";
+// Import problems that mean the issue changed in Spectron and in Tracker.
+const bothSides = /has local edits|has local changes|changed in Spectron and Tracker|deleted in Tracker and changed in Spectron/;
 const scheduleOwnerRequired = "Save the import schedule as a current project owner to resume it.";
 const scheduledImportGapMs = 20_000;
 const importRetryDelayMs = 5 * 60_000;
@@ -960,6 +962,8 @@ export function createTrackerService(
   async function importQueue(
     actor: string, c: Config, overwriteConflicts: boolean,
     schedule?: { updatedAfter: Date | undefined; shouldStop: () => boolean; runStartedAt: Date; scanStartedAt: Date },
+    /** One linked issue instead of the whole queue. */
+    only?: { id: string; key: string },
   ) {
     const client = factory(c);
     let processed = 0;
@@ -1137,6 +1141,23 @@ export function createTrackerService(
       }
       return false;
     }
+    if (only) {
+      let remote: YTIssue;
+      try {
+        remote = await client.getIssue(only.id);
+      } catch (error) {
+        if (error instanceof YTApiError && (error.status === 404 || error.status === 403))
+          throw new IssueInputError(`${only.key} is gone from Tracker, or the token’s owner cannot see it.`);
+        throw error;
+      }
+      if (!(remote.queue ? remote.queue.key === c.queue : remote.key.startsWith(`${c.queue}-`)))
+        throw new IssueInputError(`${only.key} moved to ${remote.key}, outside ${c.queue}, so it no longer syncs with this project.`);
+      if (await halted()) throw new IssueInputError(turnedOff);
+      const [retry] = await db.select().from(trackerImportRetry)
+        .where(and(retries, eq(trackerImportRetry.externalId, String(remote.id))));
+      await importOne(remote, retry);
+      return { processed, errors, scanned, waiting: 0, yielded };
+    }
     if (schedule?.updatedAfter) {
       scanned = await drainIncrementalScan(schedule.updatedAfter, schedule);
     } else {
@@ -1192,6 +1213,291 @@ export function createTrackerService(
       waiting = count?.value ?? 0;
     }
     return { processed, errors, scanned, waiting, yielded };
+  }
+  type PushTarget = { issueId: string; commentId?: string; worklogId?: string; remove?: boolean; reconcileId?: string; since?: number };
+  // Callers hold the sync lock.
+  async function pushIssues(actor: string, c: Config, overwriteConflicts: boolean, target?: PushTarget) {
+    const client = factory(c);
+    let processed = 0;
+    const errors: string[] = [];
+    const rows = await db
+      .select()
+      .from(issue)
+      .where(
+        and(eq(issue.projectId, c.projectId), isNull(issue.deletedAt), target ? eq(issue.id, target.issueId) : undefined),
+      );
+    for (const row of rows) {
+      if (await switchedOff(c)) {
+        if (target) throw new IssueInputError(turnedOff);
+        errors.push(stoppedResult(processed));
+        break;
+      }
+      try {
+        const [link] = await db
+          .select()
+          .from(entity)
+          .where(identity(c, "issue", row.id));
+        let remote = link
+          ? await client.getIssue(link.externalKey!)
+          : undefined;
+        if (
+          (!target?.commentId && !target?.worklogId) && (overwriteConflicts ||
+          !link ||
+          link.pendingTransition ||
+          row.updatedAt.getTime() !== link.localUpdatedAt.getTime())
+        ) {
+          if (
+            !overwriteConflicts &&
+            remote &&
+            link &&
+            remote.updatedAt !== link.remoteUpdatedAt
+          )
+            throw new IssueConflictError(
+              `${row.externalKey}: Tracker changed. Import before pushing; resolve simultaneous edits first.`,
+            );
+          const status = reverseMapping(c.mappings.statuses, row.stateId);
+          if (!status)
+            throw new IssueInputError(
+              `${row.title}: map its status before pushing.`,
+            );
+          const payload: YTIssueUpdate = {
+            summary: row.title,
+            description: projectFileLinkLabels(row.description),
+            ...await timingForPush(row, c, overwriteConflicts, remote, link),
+          };
+          if (row.priorityId) {
+            const id = reverseMapping(
+              c.mappings.priorities,
+              row.priorityId,
+            );
+            if (!id)
+              throw new IssueInputError(
+                `${row.title}: map its priority.`,
+              );
+            payload.priority = { id };
+          } else if (
+            remote &&
+            c.mappings.priorities[String(remote.priority?.id)]
+          )
+            payload.priority = null;
+          if (row.assigneeId) {
+            const id = reverseMapping(c.mappings.users, row.assigneeId);
+            if (!id)
+              throw new IssueInputError(
+                `${row.title}: map its assignee.`,
+              );
+            payload.assignee = { id };
+          } else if (
+            remote?.assignee &&
+            c.mappings.users[trackerUserId(remote.assignee)]
+          )
+            payload.assignee = null;
+          const fields = await db
+            .select()
+            .from(projectField)
+            .where(
+              and(
+                eq(projectField.projectId, c.projectId),
+                isNull(projectField.deletedAt),
+              ),
+            );
+          for (const [key, id] of Object.entries(c.mappings.fields))
+            if (id) {
+              const value = row.fieldValues[id] ?? null;
+              if (
+                fields.find((f) => f.id === id)?.type === "user" &&
+                value !== null
+              ) {
+                const remoteUser = reverseMapping(
+                  c.mappings.users,
+                  String(value),
+                );
+                if (!remoteUser)
+                  throw new IssueInputError(
+                    `${row.title}: map the user in field ${key}.`,
+                  );
+                payload[key] = { id: remoteUser };
+              } else if (
+                remote &&
+                typeof remote[key] === "object" &&
+                remote[key] !== null &&
+                !Array.isArray(remote[key]) &&
+                typeof (remote[key] as { display?: unknown }).display ===
+                  "string"
+              ) {
+                if (
+                  value !== null &&
+                  value !== (remote[key] as { display: string }).display
+                )
+                  throw new IssueInputError(
+                    `${remote.key}: change reference field ${key} in Tracker, then import it.`,
+                  );
+                // Retain the remote reference when another local field changes.
+              } else payload[key] = value;
+            }
+          if (remote)
+            remote = await client.updateIssue(
+              remote.key,
+              payload,
+              remote.version,
+            );
+          else {
+            // A stable unique value allows recovery when the create response is lost.
+            remote = await client.findByUnique(row.id);
+            if (!remote)
+              remote = await client.createIssue({
+                ...payload,
+                queue: c.queue,
+                summary: row.title,
+                unique: row.id,
+              } as Parameters<YandexTrackerClient["createIssue"]>[0]);
+          }
+          if (
+            String(remote.status?.id) !== status &&
+            remote.status?.key !== status
+          ) {
+            // The fields have been sent. Retain their checkpoint separately
+            // from the pending transition so a retry only sees later edits.
+            await checkpoint(c, "issue", row.id, row.updatedAt, remote, true);
+            const transitions = await client.getTransitions(remote.key);
+            const transition = transitions.find(
+              (t) => String(t.to.id) === status || t.to.key === status,
+            );
+            if (!transition)
+              throw new IssueInputError(
+                `${remote.key}: no transition to the mapped status is available.`,
+              );
+            await client.executeTransition(remote.key, transition.id);
+            remote = await client.getIssue(remote.key);
+          }
+          await checkpoint(c, "issue", row.id, row.updatedAt, remote);
+        }
+        if (!remote) {
+          if (target) throw new IssueInputError("Export the issue before its comments or worklogs.");
+          continue;
+        }
+        // Child writes advance Tracker's issue timestamp too. Refresh that
+        // checkpoint only if mapped issue values stayed unchanged, preserving
+        // unrelated remote edits as conflicts.
+        const issueBeforeChildren = remote;
+        const checkpointAfterChildren = async () => {
+          const [before] = await db.select().from(entity).where(identity(c, "issue", row.id));
+          if (!before || before.remoteUpdatedAt !== issueBeforeChildren.updatedAt) return;
+          const after = await client.getIssue(issueBeforeChildren.key);
+          const mappedContent = (r: YTIssue) => ({
+            summary: r.summary, description: r.description,
+            status: r.status?.id, priority: r.priority?.id,
+            assignee: r.assignee ? trackerUserId(r.assignee) : null,
+            estimation: trackerTimingValue(r, "estimation"), start: r.start ?? null,
+            deadline: trackerTimingValue(r, "deadline"),
+            deadlineType: typeof r.deadline === "object" ? r.deadline?.deadlineType : undefined,
+            fields: Object.fromEntries(Object.entries(c.mappings.fields).filter(([, local]) => !!local).map(([key]) => [key, r[key]])),
+          });
+          if (stable(mappedContent(after)) === stable(mappedContent(issueBeforeChildren))) {
+            await db.update(entity).set({ remoteUpdatedAt: after.updatedAt }).where(and(identity(c, "issue", row.id), eq(entity.remoteUpdatedAt, before.remoteUpdatedAt)));
+          }
+        };
+        if (target?.worklogId) {
+          const [log] = await db.select().from(schema.issueWorklog).where(and(eq(schema.issueWorklog.id, target.worklogId), eq(schema.issueWorklog.issueId, row.id)));
+          if (!log) throw new IssueInputError("Worklog not found.");
+          const key = remote.key;
+          await exportWorklog(db, {
+            provider: "tracker", projectId: c.projectId, row: log, remove: !!target.remove, reconcileId: target.reconcileId,
+            list: () => client.getWorklogs(key),
+            create: () => client.addWorklog(key, { start: log.startedAt, durationMinutes: log.durationSeconds / 60, comment: log.description }),
+            delete: id => client.deleteWorklog(key, id), fingerprint: stable,
+          });
+          await checkpointAfterChildren();
+          processed++;
+          continue;
+        }
+        if (target && !target.commentId) { processed++; continue; }
+        const remoteComments = await client.getComments(remote.key);
+        const comments = await db
+          .select()
+          .from(issueComment)
+          .where(
+            and(
+              eq(issueComment.issueId, row.id),
+              target?.commentId ? eq(issueComment.id, target.commentId) : undefined,
+              isNull(issueComment.deletedAt),
+            ),
+          );
+        for (const comment of comments) {
+          const [cl] = await db
+            .select()
+            .from(entity)
+            .where(identity(c, "comment", comment.id));
+          if (
+            !overwriteConflicts &&
+            cl &&
+            cl.localUpdatedAt.getTime() === comment.updatedAt.getTime()
+          )
+            continue;
+          let rc = cl
+            ? remoteComments.find((r) => String(r.id) === cl.externalKey)
+            : remoteComments.find((r) =>
+                r.text.includes(marker(comment.id)),
+              );
+          if (
+            cl &&
+            (!rc ||
+              (!overwriteConflicts &&
+                rc.updatedAt !== cl.remoteUpdatedAt))
+          )
+            throw new IssueConflictError(
+              `${remote.key}: comment changed in Tracker. Import before pushing.`,
+            );
+          const text = projectFileLinkLabels(plain(comment.body));
+          rc = rc
+            ? await client.updateComment(remote.key, String(rc.id), text)
+            : await client.createComment(remote.key, text);
+          await db.transaction(async (tx) => {
+            const values = {
+              integrationId: c.id,
+              entityType: "comment" as const,
+              localId: comment.id,
+              externalId: `${remote!.id}:${rc!.id}`,
+              externalKey: String(rc!.id),
+              preserveAuthor: true,
+              localUpdatedAt: comment.updatedAt,
+              remoteUpdatedAt: rc!.updatedAt,
+            };
+            await tx
+              .insert(entity)
+              .values(values)
+              .onConflictDoUpdate({
+                target: [
+                  entity.integrationId,
+                  entity.entityType,
+                  entity.localId,
+                ],
+                set: values,
+              });
+            await tx
+              .update(issueComment)
+              .set({
+                externalId: String(rc!.id),
+                updatedAt: sql`${issueComment.updatedAt}`,
+              })
+              .where(eq(issueComment.id, comment.id));
+          });
+        }
+        await checkpointAfterChildren();
+        processed++;
+      } catch (error) {
+        if (target) throw error;
+        errors.push(
+          error instanceof IssueInputError ||
+            error instanceof IssueConflictError
+            ? error.message
+            : error instanceof YTApiError && (error.status === 400 || error.status === 422)
+              ? `${row.title}: ${error.message}`
+              : `${row.title}: push failed. Retry after checking Tracker access.`,
+        );
+      }
+    }
+    return { processed, errors };
   }
   return {
     // Read-only at Tracker: repair local attribution without importing content
@@ -1517,291 +1823,44 @@ export function createTrackerService(
       await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
       return withSyncLock(projectId, async () => {
         const c = await db.transaction((tx) => runnable(tx, actor, projectId, target?.since));
-        if (direction === "push") {
-          const client = factory(c);
-          let processed = 0;
-          const errors: string[] = [];
-          const rows = await db
-            .select()
-            .from(issue)
-            .where(
-              and(eq(issue.projectId, projectId), isNull(issue.deletedAt), target ? eq(issue.id, target.issueId) : undefined),
-            );
-          for (const row of rows) {
-            if (await switchedOff(c)) {
-              if (target) throw new IssueInputError(turnedOff);
-              errors.push(stoppedResult(processed));
-              break;
-            }
-            try {
-              const [link] = await db
-                .select()
-                .from(entity)
-                .where(identity(c, "issue", row.id));
-              let remote = link
-                ? await client.getIssue(link.externalKey!)
-                : undefined;
-              if (
-                (!target?.commentId && !target?.worklogId) && (overwriteConflicts ||
-                !link ||
-                link.pendingTransition ||
-                row.updatedAt.getTime() !== link.localUpdatedAt.getTime())
-              ) {
-                if (
-                  !overwriteConflicts &&
-                  remote &&
-                  link &&
-                  remote.updatedAt !== link.remoteUpdatedAt
-                )
-                  throw new IssueConflictError(
-                    `${row.externalKey}: Tracker changed. Import before pushing; resolve simultaneous edits first.`,
-                  );
-                const status = reverseMapping(c.mappings.statuses, row.stateId);
-                if (!status)
-                  throw new IssueInputError(
-                    `${row.title}: map its status before pushing.`,
-                  );
-                const payload: YTIssueUpdate = {
-                  summary: row.title,
-                  description: projectFileLinkLabels(row.description),
-                  ...await timingForPush(row, c, overwriteConflicts, remote, link),
-                };
-                if (row.priorityId) {
-                  const id = reverseMapping(
-                    c.mappings.priorities,
-                    row.priorityId,
-                  );
-                  if (!id)
-                    throw new IssueInputError(
-                      `${row.title}: map its priority.`,
-                    );
-                  payload.priority = { id };
-                } else if (
-                  remote &&
-                  c.mappings.priorities[String(remote.priority?.id)]
-                )
-                  payload.priority = null;
-                if (row.assigneeId) {
-                  const id = reverseMapping(c.mappings.users, row.assigneeId);
-                  if (!id)
-                    throw new IssueInputError(
-                      `${row.title}: map its assignee.`,
-                    );
-                  payload.assignee = { id };
-                } else if (
-                  remote?.assignee &&
-                  c.mappings.users[trackerUserId(remote.assignee)]
-                )
-                  payload.assignee = null;
-                const fields = await db
-                  .select()
-                  .from(projectField)
-                  .where(
-                    and(
-                      eq(projectField.projectId, projectId),
-                      isNull(projectField.deletedAt),
-                    ),
-                  );
-                for (const [key, id] of Object.entries(c.mappings.fields))
-                  if (id) {
-                    const value = row.fieldValues[id] ?? null;
-                    if (
-                      fields.find((f) => f.id === id)?.type === "user" &&
-                      value !== null
-                    ) {
-                      const remoteUser = reverseMapping(
-                        c.mappings.users,
-                        String(value),
-                      );
-                      if (!remoteUser)
-                        throw new IssueInputError(
-                          `${row.title}: map the user in field ${key}.`,
-                        );
-                      payload[key] = { id: remoteUser };
-                    } else if (
-                      remote &&
-                      typeof remote[key] === "object" &&
-                      remote[key] !== null &&
-                      !Array.isArray(remote[key]) &&
-                      typeof (remote[key] as { display?: unknown }).display ===
-                        "string"
-                    ) {
-                      if (
-                        value !== null &&
-                        value !== (remote[key] as { display: string }).display
-                      )
-                        throw new IssueInputError(
-                          `${remote.key}: change reference field ${key} in Tracker, then import it.`,
-                        );
-                      // Retain the remote reference when another local field changes.
-                    } else payload[key] = value;
-                  }
-                if (remote)
-                  remote = await client.updateIssue(
-                    remote.key,
-                    payload,
-                    remote.version,
-                  );
-                else {
-                  // A stable unique value allows recovery when the create response is lost.
-                  remote = await client.findByUnique(row.id);
-                  if (!remote)
-                    remote = await client.createIssue({
-                      ...payload,
-                      queue: c.queue,
-                      summary: row.title,
-                      unique: row.id,
-                    } as Parameters<YandexTrackerClient["createIssue"]>[0]);
-                }
-                if (
-                  String(remote.status?.id) !== status &&
-                  remote.status?.key !== status
-                ) {
-                  // The fields have been sent. Retain their checkpoint separately
-                  // from the pending transition so a retry only sees later edits.
-                  await checkpoint(c, "issue", row.id, row.updatedAt, remote, true);
-                  const transitions = await client.getTransitions(remote.key);
-                  const transition = transitions.find(
-                    (t) => String(t.to.id) === status || t.to.key === status,
-                  );
-                  if (!transition)
-                    throw new IssueInputError(
-                      `${remote.key}: no transition to the mapped status is available.`,
-                    );
-                  await client.executeTransition(remote.key, transition.id);
-                  remote = await client.getIssue(remote.key);
-                }
-                await checkpoint(c, "issue", row.id, row.updatedAt, remote);
-              }
-              if (!remote) {
-                if (target) throw new IssueInputError("Export the issue before its comments or worklogs.");
-                continue;
-              }
-              // Child writes advance Tracker's issue timestamp too. Refresh that
-              // checkpoint only if mapped issue values stayed unchanged, preserving
-              // unrelated remote edits as conflicts.
-              const issueBeforeChildren = remote;
-              const checkpointAfterChildren = async () => {
-                const [before] = await db.select().from(entity).where(identity(c, "issue", row.id));
-                if (!before || before.remoteUpdatedAt !== issueBeforeChildren.updatedAt) return;
-                const after = await client.getIssue(issueBeforeChildren.key);
-                const mappedContent = (r: YTIssue) => ({
-                  summary: r.summary, description: r.description,
-                  status: r.status?.id, priority: r.priority?.id,
-                  assignee: r.assignee ? trackerUserId(r.assignee) : null,
-                  estimation: trackerTimingValue(r, "estimation"), start: r.start ?? null,
-                  deadline: trackerTimingValue(r, "deadline"),
-                  deadlineType: typeof r.deadline === "object" ? r.deadline?.deadlineType : undefined,
-                  fields: Object.fromEntries(Object.entries(c.mappings.fields).filter(([, local]) => !!local).map(([key]) => [key, r[key]])),
-                });
-                if (stable(mappedContent(after)) === stable(mappedContent(issueBeforeChildren))) {
-                  await db.update(entity).set({ remoteUpdatedAt: after.updatedAt }).where(and(identity(c, "issue", row.id), eq(entity.remoteUpdatedAt, before.remoteUpdatedAt)));
-                }
-              };
-              if (target?.worklogId) {
-                const [log] = await db.select().from(schema.issueWorklog).where(and(eq(schema.issueWorklog.id, target.worklogId), eq(schema.issueWorklog.issueId, row.id)));
-                if (!log) throw new IssueInputError("Worklog not found.");
-                const key = remote.key;
-                await exportWorklog(db, {
-                  provider: "tracker", projectId, row: log, remove: !!target.remove, reconcileId: target.reconcileId,
-                  list: () => client.getWorklogs(key),
-                  create: () => client.addWorklog(key, { start: log.startedAt, durationMinutes: log.durationSeconds / 60, comment: log.description }),
-                  delete: id => client.deleteWorklog(key, id), fingerprint: stable,
-                });
-                await checkpointAfterChildren();
-                processed++;
-                continue;
-              }
-              if (target && !target.commentId) { processed++; continue; }
-              const remoteComments = await client.getComments(remote.key);
-              const comments = await db
-                .select()
-                .from(issueComment)
-                .where(
-                  and(
-                    eq(issueComment.issueId, row.id),
-                    target?.commentId ? eq(issueComment.id, target.commentId) : undefined,
-                    isNull(issueComment.deletedAt),
-                  ),
-                );
-              for (const comment of comments) {
-                const [cl] = await db
-                  .select()
-                  .from(entity)
-                  .where(identity(c, "comment", comment.id));
-                if (
-                  !overwriteConflicts &&
-                  cl &&
-                  cl.localUpdatedAt.getTime() === comment.updatedAt.getTime()
-                )
-                  continue;
-                let rc = cl
-                  ? remoteComments.find((r) => String(r.id) === cl.externalKey)
-                  : remoteComments.find((r) =>
-                      r.text.includes(marker(comment.id)),
-                    );
-                if (
-                  cl &&
-                  (!rc ||
-                    (!overwriteConflicts &&
-                      rc.updatedAt !== cl.remoteUpdatedAt))
-                )
-                  throw new IssueConflictError(
-                    `${remote.key}: comment changed in Tracker. Import before pushing.`,
-                  );
-                const text = projectFileLinkLabels(plain(comment.body));
-                rc = rc
-                  ? await client.updateComment(remote.key, String(rc.id), text)
-                  : await client.createComment(remote.key, text);
-                await db.transaction(async (tx) => {
-                  const values = {
-                    integrationId: c.id,
-                    entityType: "comment" as const,
-                    localId: comment.id,
-                    externalId: `${remote!.id}:${rc!.id}`,
-                    externalKey: String(rc!.id),
-                    preserveAuthor: true,
-                    localUpdatedAt: comment.updatedAt,
-                    remoteUpdatedAt: rc!.updatedAt,
-                  };
-                  await tx
-                    .insert(entity)
-                    .values(values)
-                    .onConflictDoUpdate({
-                      target: [
-                        entity.integrationId,
-                        entity.entityType,
-                        entity.localId,
-                      ],
-                      set: values,
-                    });
-                  await tx
-                    .update(issueComment)
-                    .set({
-                      externalId: String(rc!.id),
-                      updatedAt: sql`${issueComment.updatedAt}`,
-                    })
-                    .where(eq(issueComment.id, comment.id));
-                });
-              }
-              await checkpointAfterChildren();
-              processed++;
-            } catch (error) {
-              if (target) throw error;
-              errors.push(
-                error instanceof IssueInputError ||
-                  error instanceof IssueConflictError
-                  ? error.message
-                  : error instanceof YTApiError && (error.status === 400 || error.status === 422)
-                    ? `${row.title}: ${error.message}`
-                    : `${row.title}: push failed. Retry after checking Tracker access.`,
-              );
-            }
-          }
-          return { processed, errors };
-        }
+        if (direction === "push") return pushIssues(actor, c, overwriteConflicts, target);
         const { processed, errors } = await importQueue(actor, c, overwriteConflicts);
         return { processed, errors };
+      });
+    },
+    /**
+     * The issue menu's sync: brings in what changed in Tracker, then sends
+     * what changed here. An issue that is not in Tracker yet is created there.
+     * When both sides changed nothing is replaced until the caller picks the
+     * side to keep: "mine" sends this issue first, "tracker" brings Tracker's in.
+     */
+    async syncIssue(actor: string, projectId: string, issueId: string, keep?: "mine" | "tracker"): Promise<TrackerIssueSyncResult> {
+      await db.transaction((tx) => runnable(tx, actor, projectId));
+      return withSyncLock(projectId, async () => {
+        const c = await db.transaction((tx) => runnable(tx, actor, projectId));
+        const [row] = await db.select({ deletedAt: issue.deletedAt }).from(issue)
+          .where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+        if (!row || row.deletedAt) throw new IssueInputError("Issue could not be synced. It may have been deleted.");
+        const [link] = await db.select().from(entity).where(identity(c, "issue", issueId));
+        const pull = async (overwrite: boolean) => {
+          const { errors } = await importQueue(actor, c, overwrite, undefined,
+            { id: link!.externalId, key: link!.externalKey ?? "The issue" });
+          return errors;
+        };
+        if (link && keep !== "mine") {
+          const errors = await pull(keep === "tracker");
+          if (!keep && errors.some((line) => bothSides.test(line)))
+            return { key: link.externalKey, created: false, conflict: true };
+          if (errors.length) throw new IssueConflictError(errors.join("\n"));
+        }
+        await pushIssues(actor, c, keep === "mine", { issueId });
+        // What only Tracker has, such as new comments, still comes in.
+        if (link && keep === "mine") {
+          const errors = await pull(false);
+          if (errors.length) throw new IssueConflictError(errors.join("\n"));
+        }
+        const [after] = await db.select({ key: entity.externalKey }).from(entity).where(identity(c, "issue", issueId));
+        return { key: after?.key ?? link?.externalKey ?? null, created: !link && !!after, conflict: false };
       });
     },
   };

@@ -344,11 +344,9 @@ export const appRouter = t.router({
     remove: authenticated.input(issueRef).mutation(({ ctx, input }) => ctx.sentry.remove(ctx.userId, input.projectId, input.id)),
   }),
   tracker: t.router({
-    pushIssue: authenticated
-      .input(issueScope.extend({ id: applicationId }))
-      .mutation(({ ctx, input }) =>
-        ctx.tracker.run(ctx.userId, input.projectId, "push", false, { issueId: input.id }),
-      ),
+    syncIssue: authenticated
+      .input(issueScope.extend({ id: applicationId, keep: z.enum(["mine", "tracker"]).optional() }))
+      .mutation(({ ctx, input }) => ctx.tracker.syncIssue(ctx.userId, input.projectId, input.id, input.keep)),
     test: authenticated.input(issueScope.extend({
       token: z.string().trim().min(1).max(4096).optional(),
       organizationId: z.string().trim().regex(/^[a-zA-Z0-9_-]+$/).max(128),

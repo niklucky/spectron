@@ -10,7 +10,7 @@ import { useDraftFiles } from "./draft-files";
 import { fileDropOutline, useFileDrop } from "./use-file-drop";
 import { useFlowRevision, watchFlowQuery } from "./flow-updates";
 import { IssueChat } from "./issue-chat";
-import type { IssueActivityPage } from "@spectron/shared";
+import type { IssueActivityPage, TrackerIssueSyncResult } from "@spectron/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { canLeave } from "../../../lib/leave-guard";
 import type {
@@ -52,7 +52,8 @@ export type IssuePanelActions = {
   canCreateTag?: (projectId: string) => boolean;
   createTag?: (projectId: string, name: string) => Promise<string>;
   canPublishTracker?: (projectId: string) => boolean;
-  pushTracker?: (projectId: string, id: string) => Promise<void>;
+  /** Brings in Tracker's changes to the issue, then sends this side's. */
+  syncTracker?: (projectId: string, id: string, keep?: "mine" | "tracker") => Promise<TrackerIssueSyncResult>;
   canPublish?: (projectId: string) => boolean;
   pushJira?: (
     projectId: string,
@@ -169,6 +170,8 @@ export function IssuePanel({
   const [chatTool, setChatTool] = useState<"files" | "worklog" | null>(null);
   const [jiraFeedback, setJiraFeedback] = useState("");
   const [jiraError, setJiraError] = useState("");
+  /** The Tracker key of an issue that changed on both sides, until a side is picked. */
+  const [trackerConflict, setTrackerConflict] = useState<string | null>(null);
   const [reimportVersion, setReimportVersion] = useState<string | null>(null);
   const [reimportError, setReimportError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -377,6 +380,21 @@ export function IssuePanel({
       setBusy(false);
     }
   };
+  const syncTracker = async (keep?: "mine" | "tracker") => {
+    if (busy || !actions.syncTracker) return;
+    setBusy(true); setError(""); setJiraFeedback(""); setTrackerConflict(null);
+    try {
+      const { key, created, conflict } = await actions.syncTracker(issue.projectId, issue.id, keep);
+      if (conflict) { setTrackerConflict(key ?? "Yandex Tracker"); showDetails(true); }
+      else setJiraFeedback(created ? `Created ${key} in Yandex Tracker.`
+        : keep === "mine" ? `Sent your version to ${key}.`
+        : keep === "tracker" ? `Took ${key}’s version from Tracker.`
+        : `Synced with ${key ?? "Yandex Tracker"}.`);
+      if (!conflict) setReload((n) => n + 1);
+    }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker."); showDetails(true); }
+    finally { setBusy(false); }
+  };
   const confirmReimport = async () => {
     if (busy || !reimportJira || !reimportVersion || reimportStale) return;
     setBusy(true);
@@ -411,13 +429,8 @@ export function IssuePanel({
     ...(reimportJira
       ? [{ label: "Re-import from Jira", icon: "refresh" as const, onSelect: openReimport }]
       : []),
-    ...(!issue.deletedAt && actions.pushTracker && actions.canPublishTracker?.(issue.projectId)
-      ? [{ label: issue.trackerKey ? "Sync to Yandex Tracker" : "Create in Yandex Tracker", icon: "external" as const, onSelect: async () => {
-          setBusy(true); setError(""); setJiraFeedback("");
-          try { await actions.pushTracker!(issue.projectId, issue.id); setJiraFeedback("Saved to Yandex Tracker."); }
-          catch (e) { setError(e instanceof Error ? e.message : "Could not send to Yandex Tracker."); showDetails(true); }
-          finally { setBusy(false); }
-        } }]
+    ...(!issue.deletedAt && actions.syncTracker && actions.canPublishTracker?.(issue.projectId)
+      ? [{ label: issue.trackerKey ? "Sync with Yandex Tracker" : "Create in Yandex Tracker", icon: "external" as const, onSelect: () => void syncTracker() }]
       : []),
     { label: issue.deletedAt ? "Restore issue" : "Delete issue", icon: "trash" as const, danger: !issue.deletedAt, onSelect: async () => {
         setBusy(true); setError("");
@@ -676,6 +689,16 @@ export function IssuePanel({
                   setJiraError("");
                   setReload((n) => n + 1);
                 }}>Reload</Button>
+              </div>
+            </div>
+          )}
+          {trackerConflict && (
+            <div className="mx-4 mb-4 rounded-lg bg-warn-soft px-3 py-2 text-sm text-ink">
+              <p role="alert">This issue and {trackerConflict} both changed since the last sync. Which version should stay?</p>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => void syncTracker("mine")}>Keep mine</Button>
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => void syncTracker("tracker")}>Keep Tracker’s</Button>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => setTrackerConflict(null)}>Not now</Button>
               </div>
             </div>
           )}
