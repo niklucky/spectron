@@ -16,8 +16,12 @@ import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
 import { BoardCard } from "./board-card";
 
-/** Columns follow the order set in the project's settings. */
-const byPosition = (a: IssueState, b: IssueState) => a.position - b.position;
+/**
+ * Columns follow the order set in the project's settings. A removed state's position is stale, since moves
+ * renumber only live states, so the column it keeps while issues are in it goes after the live ones.
+ */
+const byPosition = (a: IssueState, b: IssueState) =>
+  Number(!!a.deletedAt) - Number(!!b.deletedAt) || a.position - b.position;
 const closedTrigger = (trigger: IssueTrigger) => trigger === "finished" || trigger === "cancelled";
 const dragType = "application/x-spectron-issue";
 
