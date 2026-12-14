@@ -718,7 +718,7 @@ const commands: Command[] = [
       "due-before": { type: "string", help: "Due before" },
       "start-after": { type: "string", help: "Starting on or after" },
       "start-before": { type: "string", help: "Starting before" },
-      sort: { type: "string", help: "created, updated, due, start or key; prefix - for descending (default -updated)" },
+      sort: { type: "string", help: "created, updated, due, start, key or rank (board order); prefix - for descending (default -updated)" },
       limit: { type: "string", short: "L", help: "Most issues to return (default 50)" },
       cursor: { type: "string", help: "Continue from a previous --json nextCursor" },
     },
@@ -892,6 +892,34 @@ const commands: Command[] = [
       });
       if (ctx.json) return ctx.data(issue);
       ctx.out(`${issue.key} → ${issue.status.name}`);
+    },
+  },
+  {
+    name: "issue reorder",
+    args: "<issue>",
+    group: "Issues",
+    summary: "Move an issue up or down its board column; nothing else changes",
+    options: {
+      above: { type: "string", help: "Put it right above this issue (same status)" },
+      below: { type: "string", help: "Put it right below this issue (same status)" },
+      top: { type: "boolean", help: "Send it to the top of its column" },
+      bottom: { type: "boolean", help: "Send it to the bottom of its column" },
+    },
+    async run(ctx) {
+      const ref = issueRef(ctx);
+      const above = str(ctx, "above");
+      const below = str(ctx, "below");
+      const places = [
+        above !== undefined && { above },
+        below !== undefined && { below },
+        flag(ctx, "top") && { to: "top" },
+        flag(ctx, "bottom") && { to: "bottom" },
+      ].filter((place) => place !== false);
+      if (places.length !== 1) throw new UsageError("Choose one of --above, --below, --top or --bottom.");
+      const issue = await (await ctx.client()).json<Issue>("POST", `/issues/${path(ref)}/reorder`, { json: places[0] });
+      if (ctx.json) return ctx.data(issue);
+      const where = above !== undefined ? `above ${shownKey(above)}` : below !== undefined ? `below ${shownKey(below)}` : `to the ${flag(ctx, "top") ? "top" : "bottom"}`;
+      ctx.out(`Moved ${issue.key} ${where} in ${issue.status.name}.`);
     },
   },
   {

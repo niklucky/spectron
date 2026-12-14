@@ -31,6 +31,7 @@ export type Issue = {
   dueAt: string | null;
   resolvedAt?: string | null;
   estimateSeconds: number | null;
+  boardRank?: number;
   createdAt: string;
   updatedAt: string;
   url: string;

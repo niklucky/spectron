@@ -917,6 +917,7 @@ function Workspace({
               onClearFilters={clearFilters}
               onOpen={(id) => workspace.selectTask(id, project.id)}
               onMove={(item, stateId) => workspace.saveIssue(item, { stateId })}
+              onReorder={workspace.reorderIssue}
               onUpdate={workspace.saveIssue}
               onNewIssue={workspace.startNewIssue}
               onVisibleStateChange={(stateId) => { boardColumn.current = stateId; }}

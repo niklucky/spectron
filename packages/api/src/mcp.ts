@@ -37,6 +37,7 @@ import {
   sprintStateFilter,
   updateSprintFields,
   linkIssueInput,
+  reorderIssueFields,
   sortMessage,
   updateIssueFields,
   type Operations,
@@ -93,6 +94,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
         "Statuses, priorities, types, tags and sprints are given by name; people by email, member id or \"me\".",
         "An issue can be in several sprints: the one it is planned in and closed ones it was carried over from. search_issues with sprint \"active\" lists the current sprint's issues.",
         "Plan iterations with create_sprint, start_sprint and close_sprint; list_sprints and get_sprint show progress and burndown.",
+        "reorder_issue changes an issue's place in its board column and nothing else.",
         "Mention people in comments as <@email> or <@member-id>.",
         "Changes are made as the signed-in person and appear in issue history.",
       ].join(" "),
@@ -214,6 +216,16 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
           throw new ApiError(400, "invalid_request", "Send at least one field to change.");
         return presentIssue(await ops.updateIssue(me, issue, fields));
       }),
+  );
+  server.registerTool(
+    "reorder_issue",
+    {
+      description:
+        "Move an issue up or down its column on the board, without changing its status, priority or anything else: right above or below another issue in the same status, or to the top or bottom. Send one of above, below or to. Done and cancelled columns list their latest issues first and can't be reordered. search_issues with status and sort \"rank\" lists a column in board order.",
+      inputSchema: reorderIssueFields.extend({ issue: issueRef }),
+      annotations: { ...write, idempotentHint: true },
+    },
+    ({ issue, ...place }) => run(async () => presentIssue(await ops.reorderIssue(me, issue, place))),
   );
   server.registerTool(
     "list_sprints",

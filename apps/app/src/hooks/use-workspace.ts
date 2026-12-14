@@ -15,6 +15,7 @@ import {
 } from "@spectron/frontend/components/feature/task";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  BoardPlace,
   IssueFields,
   IssueSettings,
   IssueSummary,
@@ -419,6 +420,18 @@ export function useWorkspace(projects: Project[], userId: string) {
     },
     [apply, refresh, saveInOrder],
   );
+  /** Puts an issue in another place in its board column, after any save of it still running. */
+  const reorderIssue = useCallback(
+    async (row: IssueSummary, place: BoardPlace) => {
+      await saveInOrder(row, async () => {
+        const updated = await trpc.issues.reorder.mutate({ ...place, id: row.id, projectId: row.projectId });
+        apply(updated);
+        return updated;
+      });
+      await refresh();
+    },
+    [apply, refresh, saveInOrder],
+  );
   const setDeleted = useCallback(
     async (row: IssueSummary, deleted: boolean) => {
       const updated = await trpc.issues.setDeleted.mutate({
@@ -528,6 +541,7 @@ export function useWorkspace(projects: Project[], userId: string) {
     refreshSnapshot,
     markRead,
     saveIssue,
+    reorderIssue,
     setDeleted,
     query,
     setQuery,

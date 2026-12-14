@@ -1,3 +1,9 @@
+## Put board cards in your own order
+
+Drag a card up or down its column to put it where it belongs. It stays there, even when the issue gets a comment or an edit later, and its priority and everything else stay as they were. A card dropped into another column lands where you drop it. On a phone, hold a card and choose the top or bottom of its column. Done and Cancelled still show their latest issues first.
+
+Agents can do the same with the `reorder_issue` MCP tool, `spectron issue reorder SP-12 --above SP-3`, or `POST /api/v1/issues/{issue}/reorder`. Searching with `sort=rank` lists a column in board order.
+
 ## Smaller improvements
 
 - Board columns now follow the order you set for statuses in project settings. Before, the board grouped statuses by type (open, in progress, blocked, finished, cancelled) and used your order only within each group.

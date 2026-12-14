@@ -8,15 +8,19 @@ import {
   historyDisplayDate,
   normalizeHistoryChanges,
 } from "./history-changes";
-import { and, asc, desc, eq, isNull, inArray, getTableColumns, max, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, inArray, getTableColumns, lt, max, ne, or, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
 import {
+  BOARD_RANK_STEP,
+  boardRankBetween,
+  compareBoardRank,
   filePreviewKind,
   formatWorklogDuration,
   issueTimestamp,
   validateIssueTiming,
 } from "@spectron/shared";
 import type {
+  BoardPlace,
   IssueCover,
   IssueFields,
   IssueLink,
@@ -898,12 +902,14 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         await setIssueTags(tx, p.id, row!.id, values.tagIds ?? []);
         await setIssueSprints(tx, p.id, row!.id, values.sprintIds ?? []);
         const result = { ...summary(row!, p.key), tagIds: values.tagIds ?? [], sprintIds: values.sprintIds ?? [] };
+        // The board place is not part of the issue's record.
+        const { boardRank: _place, ...recorded } = result;
         await tx.insert(issueHistory).values({
           issueId: row!.id,
           actorUserId: userId,
           action: "created",
           createdAt: row!.createdAt,
-          changes: changes({}, result),
+          changes: changes({}, recorded),
         });
         for (const [position, { association, file }] of attachments.entries()) {
           const [attachment] = await tx
@@ -1037,6 +1043,110 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         await webhooks?.issueChanged(tx, domainWebhookActor(userId, actorType), updated!, row);
         if (diff.sprintIds) await webhooks?.issueSprintsChanged(tx, domainWebhookActor(userId, actorType), updated!, oldSprintIds, values.sprintIds!);
         return { ...summary(updated!, p.key), tagIds: values.tagIds ?? oldTagIds, sprintIds: values.sprintIds ?? oldSprintIds };
+      });
+    },
+    /**
+     * Puts an issue in another place within its board column (see `BoardPlace`).
+     * Nothing else about the issue changes: not `updatedAt`, and no history,
+     * export or webhook, since the order of a column belongs to the board.
+     * Done and cancelled columns show their latest issues first and refuse it.
+     */
+    async reorder(userId: string, input: { projectId: string; id: string } & BoardPlace) {
+      if (!input.after && !input.before && !input.edge)
+        throw new IssueInputError("Say where to put the issue: next to another issue, or at the top or bottom.");
+      return db.transaction(async (tx) => {
+        const p = await issueAccess(tx, userId, input.projectId, true);
+        const load = async (id: string) =>
+          (await tx.select().from(issue).where(and(eq(issue.id, id), eq(issue.projectId, p.id))))[0];
+        const seen = await load(input.id);
+        if (!seen) throw new ProjectAccessError("Issue not found.");
+        if (seen.deletedAt) throw new IssueInputError("Restore the issue before moving it.");
+        const key = (row: { number: number }) => `${p.key}-${row.number}`;
+        const [state] = await tx.select().from(issueState).where(eq(issueState.id, seen.stateId));
+        if (state?.trigger === "finished" || state?.trigger === "cancelled")
+          throw new IssueInputError(`${state.name} shows its latest issues first, so its order can't be changed.`);
+        // One move at a time per column, so two of them never split the same gap or space it out at once.
+        // The column lock comes before the issue's own row lock: spacing a column out updates every
+        // card in it, so a row lock taken first could wait on a move that waits on this column.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`board:${p.id}:${seen.stateId}`}, 0))`);
+        // Locked until the end, so a change of state can't land between reading the column and saving
+        // the place: that change then puts the card on top of its new column, as any change of state does.
+        const [first] = await tx.select().from(issue).where(eq(issue.id, seen.id)).for("update");
+        if (!first || first.deletedAt || first.stateId !== seen.stateId)
+          throw new IssueConflictError("This issue changed. Reload it before continuing.");
+        /** A card to place the issue next to; with `quiet`, null instead of an error when it has moved away or gone. */
+        const anchor = async (id: string, quiet = false) => {
+          const row = await load(id);
+          if (row?.id === first.id) throw new IssueInputError("Place the issue next to another issue.");
+          const fault = !row
+            ? "The issue to place it next to isn't in this project."
+            : row.deletedAt
+              ? `${key(row)} is deleted.`
+              : row.stateId !== first.stateId
+                ? `${key(first)} and ${key(row)} are in different states. Change the state first.`
+                : null;
+          if (!fault) return row!;
+          if (quiet) return null;
+          throw new IssueInputError(fault);
+        };
+        // Deleted cards count as neighbours, as they do when the column is spaced out, so the
+        // issue never shares a rank with one and a restored card comes back on its own side.
+        const column = and(eq(issue.projectId, p.id), eq(issue.stateId, first.stateId), ne(issue.id, first.id));
+        type Row = typeof issue.$inferSelect;
+        const pick = async (where: ReturnType<typeof and>, up: boolean) =>
+          (await tx.select().from(issue).where(and(column, where))
+            .orderBy(up ? desc(issue.boardRank) : asc(issue.boardRank), up ? asc(issue.number) : desc(issue.number))
+            .limit(1))[0] ?? null;
+        // Neighbours in column order: by rank, the newer issue first on a tie.
+        const next = (row: Row) =>
+          pick(or(gt(issue.boardRank, row.boardRank), and(eq(issue.boardRank, row.boardRank), lt(issue.number, row.number))), false);
+        const previous = (row: Row) =>
+          pick(or(lt(issue.boardRank, row.boardRank), and(eq(issue.boardRank, row.boardRank), gt(issue.number, row.number))), true);
+        const neighbours = async (): Promise<[Row | null, Row | null]> => {
+          // With two cards, as the board sends them, one that a teammate has just moved away or deleted
+          // is left out and the issue goes next to the other; only both gone is an error.
+          const both = !!input.after && !!input.before;
+          const after = input.after ? await anchor(input.after, both) : null;
+          const before = input.before ? await anchor(input.before, both && !!after) : null;
+          // Right below the card above, even when the one below isn't next to it any more: a card hidden by a
+          // filter, deleted, or added since may sit between the two, and the issue then goes above it.
+          if (after) return [after, await next(after)];
+          if (before) return [await previous(before), before];
+          return input.edge === "top" ? [null, await pick(undefined, false)] : [await pick(undefined, true), null];
+        };
+        let row = first;
+        for (let attempt = 0; ; attempt++) {
+          const [above, below] = await neighbours();
+          const result = async (saved: Row) => ({
+            ...summary(saved, p.key),
+            tagIds: await issueTagIds(tx, saved.id),
+            sprintIds: await issueSprintIds(tx, saved.id),
+          });
+          // Already there.
+          if ((!above || compareBoardRank(above, row) < 0) && (!below || compareBoardRank(row, below) < 0)) return result(row);
+          const rank = boardRankBetween(above?.boardRank, below?.boardRank);
+          if (rank !== null) {
+            const [saved] = await tx
+              .update(issue)
+              // Keeps the time of the last change, which the schema would otherwise set to now.
+              .set({ boardRank: rank, updatedAt: sql`${issue.updatedAt}` })
+              .where(eq(issue.id, row.id))
+              .returning();
+            return result(saved!);
+          }
+          if (attempt) throw new Error("No room left in the board column after spacing it out.");
+          // No room between the two: space the column out evenly, in the order it has now, and try again.
+          // Deleted cards keep their place among the rest, so a restored one comes back where it was.
+          // The state is checked again on write, for a card that leaves the column meanwhile.
+          await tx.execute(sql`
+            UPDATE ${issue} AS i SET board_rank = r.n * ${BOARD_RANK_STEP}
+            FROM (
+              SELECT id, row_number() OVER (ORDER BY board_rank, number DESC) AS n FROM ${issue}
+              WHERE project_id = ${p.id} AND state_id = ${first.stateId}
+            ) r
+            WHERE i.id = r.id AND i.state_id = ${first.stateId}`);
+          row = (await load(first.id))!;
+        }
       });
     },
     async setDeleted(

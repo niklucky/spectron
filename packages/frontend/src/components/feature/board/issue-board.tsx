@@ -1,11 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { compareSprints, currentSprint, type IssueSettings, type IssueState, type IssueTrigger, type Sprint } from "@spectron/shared";
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import {
+  BOARD_RANK_STEP,
+  boardRankBetween,
+  compareSprints,
+  currentSprint,
+  type BoardPlace,
+  type IssueSettings,
+  type IssueState,
+  type IssueTrigger,
+  type Sprint,
+} from "@spectron/shared";
 import { IconButton } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { PageToolbar } from "../../ui/page-shell";
 import { PeekFrame } from "../../ui/peek";
 import { Segmented } from "../../ui/segmented";
-import { Sheet, SheetItem } from "../../ui/sheet";
+import { Sheet, SheetItem, SheetSeparator } from "../../ui/sheet";
 import { StatusDot } from "../../ui/status";
 import { cn } from "../../ui/cn";
 import { usePhone } from "../../../hooks/use-phone";
@@ -47,6 +57,12 @@ export type IssueBoardProps = {
   onOpen: (id: string) => void;
   /** Rejects when the state could not be saved; the card then returns to its column. */
   onMove: (item: TaskListItem, stateId: string) => Promise<void>;
+  /**
+   * Saves a card's new place in its column, after any move to that column has
+   * been saved; rejects when it could not be saved. Without it cards keep the
+   * order they come in and only move between columns.
+   */
+  onReorder?: ((item: TaskListItem, place: BoardPlace) => Promise<void>) | undefined;
   /** Saves a type or priority picked on a card; rejects when it could not be saved. */
   onUpdate?: ((item: TaskListItem, fields: { issueTypeId?: string | null; priorityId?: string | null }) => Promise<void>) | undefined;
   onNewIssue: (stateId: string) => void;
@@ -60,11 +76,15 @@ export type IssueBoardProps = {
 
 /**
  * Kanban view of one project: a column per state, cards moved between columns
- * by dragging. Finished and cancelled columns only show their latest issues.
+ * by dragging. Finished and cancelled columns only show their latest issues,
+ * newest first. The other columns keep the order people give them: a card
+ * dropped between two others stays there, whatever happens to the issues
+ * later, and one that comes from another column without a place goes on top.
  *
  * On a phone one column fills the screen. The states sit in the toolbar as
  * chips that follow the swipe and jump to a column; a card is moved by holding
- * a finger on it, which asks where it should go.
+ * a finger on it, which asks where it should go, or whether to send it to the
+ * top or bottom of its column.
  *
  * A project that plans in sprints gets a switch: all issues, or only those of
  * the running sprint. Cards carry the sprint's name, except where the board
@@ -90,6 +110,7 @@ export function IssueBoard({
   onClearFilters,
   onOpen,
   onMove,
+  onReorder,
   onUpdate,
   onNewIssue,
   onVisibleStateChange,
@@ -117,8 +138,12 @@ export function IssueBoard({
   const searchShown = searching || !!query;
   // Cards move at once; the saved issue replaces the override when it arrives.
   const [moves, setMoves] = useState<Record<string, string>>({});
+  // New places in a column the same way, until the saved issue comes back with its rank.
+  const [ranks, setRanks] = useState<Record<string, number>>({});
   const [drag, setDrag] = useState<{ id: string; from: string } | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  // Where the card being dragged would land: before this card, or at the end of the column (null).
+  const [dropAt, setDropAt] = useState<{ stateId: string; before: string | null } | null>(null);
   const [revealed, setRevealed] = useState<Record<string, number>>({});
   useEffect(() => setRevealed({}), [project.id, doneLimit]);
 
@@ -152,6 +177,8 @@ export function IssueBoard({
   const parentOf = (item: TaskListItem) => (item.parentId ? parents.get(item.parentId) : undefined);
 
   const columns = useMemo(() => {
+    const rankOf = (item: TaskListItem) => ranks[item.id] ?? item.boardRank ?? 0;
+    const byRank = (a: TaskListItem, b: TaskListItem) => rankOf(a) - rankOf(b) || b.number - a.number;
     const byState = new Map<string, TaskListItem[]>();
     const moved = new Map<string, TaskListItem[]>();
     for (const item of tasks) {
@@ -172,18 +199,32 @@ export function IssueBoard({
         return filter.field === "trigger" ? filter.values.includes(state.trigger) : filter.values.includes(state.id);
       })
       .sort(byPosition)
-      // A card that was just dropped lands on top, where its new activity will keep it.
-      .map((state) => ({ state, items: [...(moved.get(state.id) ?? []), ...(byState.get(state.id) ?? [])] }))
+      .map((state) => {
+        const arrived = moved.get(state.id) ?? [];
+        const staying = byState.get(state.id) ?? [];
+        // A card that was just dropped in a done column lands on top, where its new activity will keep it.
+        if (closedTrigger(state.trigger)) return { state, items: [...arrived, ...staying] };
+        // Elsewhere a card goes where it was dropped, or on top, where the server also puts it.
+        const placed = arrived.filter((item) => item.id in ranks);
+        return { state, items: [...arrived.filter((item) => !(item.id in ranks)), ...[...placed, ...staying].sort(byRank)] };
+      })
       // A search is about finding cards: columns without a match step aside so the matches sit together.
       .filter((column) => !query || column.items.length > 0);
-  }, [tasks, moves, settings?.states, filter.field, filter.values, query]);
+  }, [tasks, moves, ranks, settings?.states, filter.field, filter.values, query]);
 
-  const move = (id: string, stateId: string) => {
+  /** Moves a card to another column; resolves to whether the move was saved. */
+  const move = (id: string, stateId: string): Promise<boolean> => {
     const item = tasks.find((task) => task.id === id);
-    if (!item || item.deletedAt || (moves[id] ?? item.stateId) === stateId) return;
+    if (!item || item.deletedAt || (moves[id] ?? item.stateId) === stateId) return Promise.resolve(false);
     setMoves((previous) => ({ ...previous, [id]: stateId }));
-    onMove(item, stateId)
-      .catch((cause: unknown) => onError?.(cause instanceof Error ? cause.message : "Could not move the issue."))
+    return onMove(item, stateId)
+      .then(
+        () => true,
+        (cause: unknown) => {
+          onError?.(cause instanceof Error ? cause.message : "Could not move the issue.");
+          return false;
+        },
+      )
       .finally(() =>
         setMoves((previous) => {
           if (previous[id] !== stateId) return previous;
@@ -192,6 +233,59 @@ export function IssueBoard({
         }),
       );
   };
+
+  /** Whether cards of this column can be put in an order: not in a done column, and only with somewhere to save it. */
+  const sortable = (state: IssueState) => !!onReorder && !state.deletedAt && !closedTrigger(state.trigger);
+  /**
+   * Puts a card in a column, before `before` (null: at the end), moving it
+   * there first when it comes from another column. Neighbours are the cards
+   * shown now; a search or filter may hide others between them.
+   */
+  const place = (id: string, stateId: string, before: string | null | BoardPlace["edge"]) => {
+    const item = tasks.find((task) => task.id === id);
+    const column = columns.find((candidate) => candidate.state.id === stateId);
+    if (!item || item.deletedAt || !column || !onReorder) return;
+    const others = column.items.filter((other) => other.id !== id);
+    const index = before === "top" ? 0 : before === "bottom" || before === null ? others.length : others.findIndex((other) => other.id === before);
+    if (index < 0) return;
+    const above = others[index - 1];
+    const below = others[index];
+    const from = moves[id] ?? item.stateId;
+    const at = column.items.findIndex((other) => other.id === id);
+    // Dropped where it already is.
+    if (from === stateId && at >= 0 && column.items[at - 1]?.id === above?.id && column.items[at + 1]?.id === below?.id) return;
+    const rankOf = (other: TaskListItem) => ranks[other.id] ?? other.boardRank ?? 0;
+    const between = boardRankBetween(above && rankOf(above), below && rankOf(below));
+    // Too close to split here: the server spaces the column out, and so does the board until it has.
+    const shown: Record<string, number> =
+      between === null
+        ? Object.fromEntries([...others.slice(0, index), item, ...others.slice(index)].map((card, at) => [card.id, (at + 1) * BOARD_RANK_STEP]))
+        : { [id]: between };
+    setRanks((previous) => ({ ...previous, ...shown }));
+    const placeIt: BoardPlace | null =
+      before === "top" || before === "bottom"
+        ? { edge: before }
+        : above || below
+          ? { after: above?.id ?? null, before: below?.id ?? null }
+          : // Nothing shown in the column: the move alone puts the card on top, where it shows.
+            null;
+    void (async () => {
+      try {
+        if (from !== stateId && !(await move(id, stateId))) return;
+        if (placeIt) await onReorder(item, placeIt);
+      } catch (cause) {
+        onError?.(cause instanceof Error ? cause.message : "Could not move the issue.");
+      } finally {
+        // Fresh ranks come with the saved issue; a later move's own ranks stay.
+        setRanks((previous) => {
+          const rest = { ...previous };
+          for (const [card, value] of Object.entries(shown)) if (rest[card] === value) delete rest[card];
+          return rest;
+        });
+      }
+    })();
+  };
+  const busy = (id: string) => id in moves || id in ranks;
 
   const shown = columns.reduce((sum, column) => sum + column.items.length, 0);
   const showsColumns = !error && !(loading && !tasks.length);
@@ -401,7 +495,8 @@ export function IssueBoard({
                     selectedId={selectedId}
                     dragId={drag?.id ?? null}
                     target={over === state.id && drag?.from !== state.id}
-                    pending={moves}
+                    dropBefore={dropAt?.stateId === state.id ? dropAt.before : undefined}
+                    busy={busy}
                     onShowMore={(count) => setRevealed((previous) => ({ ...previous, [state.id]: (previous[state.id] ?? 0) + count }))}
                     onOpen={onOpen}
                     onUpdate={
@@ -422,23 +517,37 @@ export function IssueBoard({
                     onDragEnd={() => {
                       setDrag(null);
                       setOver(null);
+                      setDropAt(null);
                     }}
                     onDragOver={(event) => {
                       if (!drag || state.deletedAt || !event.dataTransfer.types.includes(dragType)) return;
                       event.preventDefault();
                       event.dataTransfer.dropEffect = "move";
                       if (over !== state.id) setOver(state.id);
+                      if (!sortable(state)) return setDropAt(null);
+                      const before = dropTarget(event.currentTarget, event.clientY, drag.id);
+                      // No line where the card already is: dropping there changes nothing.
+                      const items = columns.find((column) => column.state.id === state.id)?.items ?? [];
+                      const at = items.findIndex((item) => item.id === drag.id);
+                      const stays = drag.from === state.id && at >= 0 && (items[at + 1]?.id ?? null) === before;
+                      const next = stays ? null : { stateId: state.id, before };
+                      setDropAt((current) => (current?.stateId === next?.stateId && current?.before === next?.before ? current : next));
                     }}
                     onDragLeave={(event) => {
-                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver((current) => (current === state.id ? null : current));
+                      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                      setOver((current) => (current === state.id ? null : current));
+                      setDropAt((current) => (current?.stateId === state.id ? null : current));
                     }}
                     onDrop={(event) => {
                       const id = event.dataTransfer.getData(dragType);
+                      const from = drag?.from;
                       setDrag(null);
                       setOver(null);
+                      setDropAt(null);
                       if (!id || state.deletedAt) return;
                       event.preventDefault();
-                      move(id, state.id);
+                      if (sortable(state)) place(id, state.id, dropTarget(event.currentTarget, event.clientY, id));
+                      else if (from !== state.id) void move(id, state.id);
                     }}
                   />
                 ))}
@@ -481,11 +590,30 @@ export function IssueBoard({
               mark={<StatusDot trigger={state.trigger} color={state.color} />}
               checked={(moves[moving.id] ?? moving.stateId) === state.id}
               onSelect={() => {
-                move(moving.id, state.id);
+                void move(moving.id, state.id);
                 setMovingId(null);
               }}
             />
           ))}
+          {(() => {
+            const state = settings?.states.find((candidate) => candidate.id === (moves[moving.id] ?? moving.stateId));
+            if (!state || !sortable(state)) return null;
+            return (
+              <>
+                <SheetSeparator />
+                {(["top", "bottom"] as const).map((edge) => (
+                  <SheetItem
+                    key={edge}
+                    label={edge === "top" ? `Top of ${state.name}` : `Bottom of ${state.name}`}
+                    onSelect={() => {
+                      place(moving.id, state.id, edge);
+                      setMovingId(null);
+                    }}
+                  />
+                ))}
+              </>
+            );
+          })()}
         </Sheet>
       )}
     </>
@@ -503,7 +631,8 @@ function BoardColumn({
   selectedId,
   dragId,
   target,
-  pending,
+  dropBefore,
+  busy,
   onShowMore,
   onOpen,
   onUpdate,
@@ -528,7 +657,10 @@ function BoardColumn({
   dragId: string | null;
   /** A card from another column is over this one. */
   target: boolean;
-  pending: Record<string, string>;
+  /** Where a dragged card would land: before this card, at the end (null), or nowhere marked (undefined). */
+  dropBefore: string | null | undefined;
+  /** A card whose last move is still being saved. */
+  busy: (id: string) => boolean;
   onShowMore: (count: number) => void;
   onOpen: (id: string) => void;
   onUpdate?: IssueBoardProps["onUpdate"];
@@ -581,25 +713,28 @@ function BoardColumn({
       <div className="flex flex-col gap-2 px-2 pb-2 max-[700px]:pt-2">
         {!items.length && <p className="hidden py-6 text-center text-sm text-ink-3 max-[700px]:block">No issues</p>}
         {visible.map((item) => (
-          <BoardCard
-            key={item.id}
-            item={item}
-            settings={settings}
-            sprint={sprintOf(item)}
-            parent={parentOf(item)}
-            onOpenParent={() => onOpen(item.parentId!)}
-            closed={closed}
-            selected={selectedId === item.id}
-            dragging={dragId === item.id}
-            // A card waits for its last move to be saved before it can move again.
-            draggable={!item.deletedAt && !(item.id in pending)}
-            onOpen={() => onOpen(item.id)}
-            onUpdate={onUpdate && ((fields) => onUpdate(item, fields))}
-            onLongPress={onLongPress && !item.deletedAt && !(item.id in pending) ? () => onLongPress(item) : undefined}
-            onDragStart={(event) => onDragStart(item, event)}
-            onDragEnd={onDragEnd}
-          />
+          <Fragment key={item.id}>
+            {dropBefore === item.id && <DropLine />}
+            <BoardCard
+              item={item}
+              settings={settings}
+              sprint={sprintOf(item)}
+              parent={parentOf(item)}
+              onOpenParent={() => onOpen(item.parentId!)}
+              closed={closed}
+              selected={selectedId === item.id}
+              dragging={dragId === item.id}
+              // A card waits for its last move to be saved before it can move again.
+              draggable={!item.deletedAt && !busy(item.id)}
+              onOpen={() => onOpen(item.id)}
+              onUpdate={onUpdate && ((fields) => onUpdate(item, fields))}
+              onLongPress={onLongPress && !item.deletedAt && !busy(item.id) ? () => onLongPress(item) : undefined}
+              onDragStart={(event) => onDragStart(item, event)}
+              onDragEnd={onDragEnd}
+            />
+          </Fragment>
         ))}
+        {dropBefore === null && <DropLine />}
         {hidden > 0 && (
           <p className="px-1 py-1.5 text-xs text-ink-3">
             <span className="tabular-nums">
@@ -613,5 +748,27 @@ function BoardColumn({
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * The card a drop at `y` goes before: the first one, the dragged card aside,
+ * whose middle is below the pointer. Null past the last one.
+ */
+function dropTarget(column: HTMLElement, y: number, draggedId: string): string | null {
+  for (const card of column.querySelectorAll<HTMLElement>("[data-board-card]")) {
+    if (card.dataset.boardCard === draggedId) continue;
+    const box = card.getBoundingClientRect();
+    if (y < box.top + box.height / 2) return card.dataset.boardCard ?? null;
+  }
+  return null;
+}
+
+/** Marks where a dragged card would land, in the gap between two cards; it takes no room of its own. */
+function DropLine() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none relative -my-1 h-0">
+      <div className="absolute inset-x-1 -top-px h-0.5 rounded-full bg-accent" />
+    </div>
   );
 }

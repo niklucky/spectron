@@ -12,6 +12,7 @@ export type {
 
 export { createId, applicationIdPattern } from "./ids";
 export * from "./issues";
+export * from "./board-order";
 export * from "./sprints";
 export * from "./files";
 export * from "./comments";

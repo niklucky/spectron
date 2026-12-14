@@ -1,5 +1,5 @@
 import { agentCommands } from '@spectron/shared';
-import { BOARD_DONE_LIMIT_MAX, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SPRINTS_MAX, SPRINT_GOAL_MAX_LENGTH, SPRINT_NAME_MAX_LENGTH, SPRINT_UTC_OFFSET_MAX } from "@spectron/shared";
+import { BOARD_DONE_LIMIT_MAX, boardEdges, ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, ISSUE_SPRINTS_MAX, SPRINT_GOAL_MAX_LENGTH, SPRINT_NAME_MAX_LENGTH, SPRINT_UTC_OFFSET_MAX } from "@spectron/shared";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -759,6 +759,15 @@ export const appRouter = t.router({
         }),
       )
       .mutation(({ ctx, input }) => ctx.issues.update(ctx.userId, input)),
+    reorder: authenticated
+      .input(
+        issueRef.extend({
+          after: applicationId.nullable().optional(),
+          before: applicationId.nullable().optional(),
+          edge: z.enum(boardEdges).optional(),
+        }),
+      )
+      .mutation(({ ctx, input }) => ctx.issues.reorder(ctx.userId, input)),
     setDeleted: authenticated
       .input(
         issueRef.extend({

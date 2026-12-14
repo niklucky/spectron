@@ -130,6 +130,8 @@ export type IssueSummary = {
   tagIds?: string[];
   /** Every sprint the issue is in, closed ones it was carried over from included. */
   sprintIds?: string[];
+  /** Place in its board column: lower is higher up. See `compareBoardRank`. */
+  boardRank?: number;
   author?: { name: string; image: string | null } | null;
   assignee?: { name: string; image: string | null } | null;
   lastActivity?: {

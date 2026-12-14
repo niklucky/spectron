@@ -35,6 +35,7 @@ import {
   id,
   instant,
   linkIssueInput,
+  reorderIssueInput,
   updateIssueInput,
   type Operations,
 } from "./operations";
@@ -230,6 +231,10 @@ export function createV1Routes({
   v1.get("/issues/:issue", async (c) => c.json(await ops.getIssue(me(c), c.req.param("issue"))));
   v1.patch("/issues/:issue", async (c) =>
     c.json(await ops.updateIssue(me(c), c.req.param("issue"), await json(c, updateIssueInput))),
+  );
+
+  v1.post("/issues/:issue/reorder", async (c) =>
+    c.json(await ops.reorderIssue(me(c), c.req.param("issue"), await json(c, reorderIssueInput))),
   );
 
   v1.get("/issues/:issue/comments", async (c) =>
