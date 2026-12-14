@@ -201,8 +201,22 @@ const stripMarker = (text: string) =>
 const plain = (body: CommentBody) =>
   body.map((b) => (b.type === "text" ? b.text : `@${b.label}`)).join("");
 const turnedOff = "Yandex Tracker is turned off for this project. Turn it on in the project's integration settings.";
-// Import problems that mean the issue changed in Spectron and in Tracker.
-const bothSides = /has local edits|has local changes|changed in Spectron and Tracker|deleted in Tracker and changed in Spectron/;
+// What a problem from importing one issue is about: a record that changed in
+// Spectron and in Tracker, or anything else, which picking a side won't fix.
+function syncProblem(error: unknown): "issue" | "comment" | "worklog" | "other" {
+  if (!(error instanceof IssueConflictError)) return "other";
+  const text = error.message;
+  if (/ has local edits\. Push them before importing remote changes\.$/.test(text)) return "issue";
+  if (/^A comment on \S+ has local edits\.$|: an unsynced comment has local changes\./.test(text)) return "comment";
+  if (/unconfirmed/.test(text)) return "other";
+  if (/^(Worklog \S+ (changed in Spectron and Tracker|was deleted in Tracker and changed in Spectron)\. ?)+$/.test(text)) return "worklog";
+  return "other";
+}
+function syncFailed(failures: unknown[]) {
+  const unexpected = failures.find((error) => !(error instanceof IssueInputError || error instanceof IssueConflictError));
+  if (unexpected) return unexpected;
+  return new IssueConflictError([...new Set(failures.map((error) => (error as Error).message))].join("\n"));
+}
 const scheduleOwnerRequired = "Save the import schedule as a current project owner to resume it.";
 const scheduledImportGapMs = 20_000;
 const importRetryDelayMs = 5 * 60_000;
@@ -1010,6 +1024,7 @@ export function createTrackerService(
           .onConflictDoUpdate({ target: [trackerImportRetry.integrationId, trackerImportRetry.externalId], set: { externalKey, availableAt, attempts } });
       }
     }
+    let onlyFailures: unknown[] = [];
     async function importOne(remote: YTIssue, retry?: typeof trackerImportRetry.$inferSelect) {
       const failures: unknown[] = [];
       try {
@@ -1017,7 +1032,9 @@ export function createTrackerService(
         if (schedule) checkedWorklogIssues.add(issueId);
         await importWorklogs(actor, c, client, remote, issueId, overwriteConflicts)
           .catch((error: unknown) => { failures.push(error); });
-        if (conflict) throw conflict;
+        // One issue: comments still come in, so every conflict shows before a side is picked.
+        if (conflict && !only) throw conflict;
+        if (conflict) failures.push(conflict);
         await importComments(actor, c, client, remote, issueId, overwriteConflicts);
         if (files) for (const attachment of await client.getAttachments(remote.key)) {
           const externalId = `yandex:${c.id}:${attachment.id}`;
@@ -1038,6 +1055,7 @@ export function createTrackerService(
       } catch (error) {
         failures.unshift(error);
       }
+      onlyFailures = failures;
       if (failures.length) {
         await recordFailure(String(remote.id), remote.key, failures, retry?.attempts);
         return;
@@ -1156,7 +1174,7 @@ export function createTrackerService(
       const [retry] = await db.select().from(trackerImportRetry)
         .where(and(retries, eq(trackerImportRetry.externalId, String(remote.id))));
       await importOne(remote, retry);
-      return { processed, errors, scanned, waiting: 0, yielded };
+      return { processed, errors, scanned, waiting: 0, yielded, failures: onlyFailures };
     }
     if (schedule?.updatedAfter) {
       scanned = await drainIncrementalScan(schedule.updatedAfter, schedule);
@@ -1212,7 +1230,7 @@ export function createTrackerService(
       const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(trackerImportRetry).where(retries);
       waiting = count?.value ?? 0;
     }
-    return { processed, errors, scanned, waiting, yielded };
+    return { processed, errors, scanned, waiting, yielded, failures: [] as unknown[] };
   }
   type PushTarget = { issueId: string; commentId?: string; worklogId?: string; remove?: boolean; reconcileId?: string; since?: number };
   // Callers hold the sync lock.
@@ -1831,8 +1849,11 @@ export function createTrackerService(
     /**
      * The issue menu's sync: brings in what changed in Tracker, then sends
      * what changed here. An issue that is not in Tracker yet is created there.
-     * When both sides changed nothing is replaced until the caller picks the
-     * side to keep: "mine" sends this issue first, "tracker" brings Tracker's in.
+     * When something changed on both sides nothing is replaced until the caller
+     * picks a side: "tracker" takes Tracker's issue, comments and worklogs;
+     * "mine" sends this issue and the comments changed here. Worklogs changed on
+     * both sides can only take Tracker's version, so "mine" is refused for them
+     * before anything is sent.
      */
     async syncIssue(actor: string, projectId: string, issueId: string, keep?: "mine" | "tracker"): Promise<TrackerIssueSyncResult> {
       await db.transaction((tx) => runnable(tx, actor, projectId));
@@ -1842,25 +1863,36 @@ export function createTrackerService(
           .where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
         if (!row || row.deletedAt) throw new IssueInputError("Issue could not be synced. It may have been deleted.");
         const [link] = await db.select().from(entity).where(identity(c, "issue", issueId));
-        const pull = async (overwrite: boolean) => {
-          const { errors } = await importQueue(actor, c, overwrite, undefined,
-            { id: link!.externalId, key: link!.externalKey ?? "The issue" });
-          return errors;
-        };
-        if (link && keep !== "mine") {
-          const errors = await pull(keep === "tracker");
-          if (!keep && errors.some((line) => bothSides.test(line)))
-            return { key: link.externalKey, created: false, conflict: true };
-          if (errors.length) throw new IssueConflictError(errors.join("\n"));
+        const pull = async (overwrite: boolean) => (await importQueue(actor, c, overwrite, undefined,
+          { id: link!.externalId, key: link!.externalKey ?? "The issue" })).failures;
+        if (link) {
+          const failures = await pull(keep === "tracker");
+          const kinds = new Set(failures.map(syncProblem));
+          if (keep === "tracker" || kinds.has("other")) {
+            if (failures.length) throw syncFailed(failures);
+          } else if (!keep && failures.length) {
+            return { key: link.externalKey, created: false, conflict: true, canKeepMine: !kinds.has("worklog") };
+          } else if (keep === "mine" && kinds.has("worklog")) {
+            throw new IssueConflictError(`Worklogs of ${link.externalKey} changed here and in Tracker. Only Tracker’s version can be kept for them.`);
+          }
         }
         await pushIssues(actor, c, keep === "mine", { issueId });
-        // What only Tracker has, such as new comments, still comes in.
         if (link && keep === "mine") {
-          const errors = await pull(false);
-          if (errors.length) throw new IssueConflictError(errors.join("\n"));
+          // Comments changed here since the last sync replace Tracker's.
+          const comments = await db.select({ id: issueComment.id, updatedAt: issueComment.updatedAt, synced: entity.localUpdatedAt })
+            .from(issueComment)
+            .leftJoin(entity, and(eq(entity.integrationId, c.id), eq(entity.entityType, "comment"), eq(entity.localId, issueComment.id)))
+            .where(and(eq(issueComment.issueId, issueId), isNull(issueComment.deletedAt)))
+            .orderBy(asc(issueComment.createdAt));
+          for (const comment of comments)
+            if (comment.synced?.getTime() !== comment.updatedAt.getTime())
+              await pushIssues(actor, c, true, { issueId, commentId: comment.id });
+          // The comments Tracker added after the conflicting one still come in.
+          const failures = await pull(false);
+          if (failures.length) throw syncFailed(failures);
         }
         const [after] = await db.select({ key: entity.externalKey }).from(entity).where(identity(c, "issue", issueId));
-        return { key: after?.key ?? link?.externalKey ?? null, created: !link && !!after, conflict: false };
+        return { key: after?.key ?? link?.externalKey ?? null, created: !link && !!after, conflict: false, canKeepMine: true };
       });
     },
   };

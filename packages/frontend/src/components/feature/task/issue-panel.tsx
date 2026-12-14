@@ -171,7 +171,7 @@ export function IssuePanel({
   const [jiraFeedback, setJiraFeedback] = useState("");
   const [jiraError, setJiraError] = useState("");
   /** The Tracker key of an issue that changed on both sides, until a side is picked. */
-  const [trackerConflict, setTrackerConflict] = useState<string | null>(null);
+  const [trackerConflict, setTrackerConflict] = useState<{ key: string; canKeepMine: boolean } | null>(null);
   const [reimportVersion, setReimportVersion] = useState<string | null>(null);
   const [reimportError, setReimportError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -382,18 +382,26 @@ export function IssuePanel({
   };
   const syncTracker = async (keep?: "mine" | "tracker") => {
     if (busy || !actions.syncTracker) return;
-    setBusy(true); setError(""); setJiraFeedback(""); setTrackerConflict(null);
+    setBusy(true); setError(""); setJiraFeedback("");
+    // A failed choice leaves the question open, so it can be tried again.
+    if (!keep) setTrackerConflict(null);
     try {
-      const { key, created, conflict } = await actions.syncTracker(issue.projectId, issue.id, keep);
-      if (conflict) { setTrackerConflict(key ?? "Yandex Tracker"); showDetails(true); }
-      else setJiraFeedback(created ? `Created ${key} in Yandex Tracker.`
-        : keep === "mine" ? `Sent your version to ${key}.`
-        : keep === "tracker" ? `Took ${key}’s version from Tracker.`
-        : `Synced with ${key ?? "Yandex Tracker"}.`);
-      if (!conflict) setReload((n) => n + 1);
+      const { key, created, conflict, canKeepMine } = await actions.syncTracker(issue.projectId, issue.id, keep);
+      if (conflict) { setTrackerConflict({ key: key ?? "Yandex Tracker", canKeepMine }); showDetails(true); }
+      else {
+        setTrackerConflict(null);
+        setJiraFeedback(created ? `Created ${key} in Yandex Tracker.`
+          : keep === "mine" ? `Sent your version to ${key}.`
+          : keep === "tracker" ? `Took ${key}’s version from Tracker.`
+          : `Synced with ${key ?? "Yandex Tracker"}.`);
+      }
     }
     catch (e) { setError(e instanceof Error ? e.message : "Could not sync with Yandex Tracker."); showDetails(true); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      // Even a sync that stopped at a conflict brings in comments and worklogs only Tracker changed.
+      setReload((n) => n + 1);
+    }
   };
   const confirmReimport = async () => {
     if (busy || !reimportJira || !reimportVersion || reimportStale) return;
@@ -694,9 +702,12 @@ export function IssuePanel({
           )}
           {trackerConflict && (
             <div className="mx-4 mb-4 rounded-lg bg-warn-soft px-3 py-2 text-sm text-ink">
-              <p role="alert">This issue and {trackerConflict} both changed since the last sync. Which version should stay?</p>
+              <p role="alert">
+                This issue and {trackerConflict.key} both changed since the last sync. Which version should stay?
+                {!trackerConflict.canKeepMine && " Worklogs changed on both sides, so only Tracker’s version can be kept."}
+              </p>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                <Button variant="secondary" size="sm" disabled={busy} onClick={() => void syncTracker("mine")}>Keep mine</Button>
+                {trackerConflict.canKeepMine && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void syncTracker("mine")}>Keep mine</Button>}
                 <Button variant="secondary" size="sm" disabled={busy} onClick={() => void syncTracker("tracker")}>Keep Tracker’s</Button>
                 <Button variant="ghost" size="sm" disabled={busy} onClick={() => setTrackerConflict(null)}>Not now</Button>
               </div>
