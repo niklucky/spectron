@@ -52,7 +52,7 @@ const {
   issueSprint,
 } = schema;
 
-export const issueSortFields = ["created", "updated", "due", "start", "key"] as const;
+export const issueSortFields = ["created", "updated", "due", "start", "key", "rank"] as const;
 export type IssueSortField = (typeof issueSortFields)[number];
 export type IssueSearch = {
   projects?: string[] | undefined;
@@ -605,9 +605,13 @@ export function createPublicApiService(db: Database, appURL: string) {
         due: issue.finishAt,
         start: issue.startAt,
         key: issue.number,
+        rank: issue.boardRank,
       }[input.sort];
       const direction = input.order === "asc" ? asc : desc;
+      const opposite = input.order === "asc" ? desc : asc;
       const keyPrefix = input.sort === "key" ? [direction(project.key)] : [];
+      // Board order: equal ranks put the newer issue first, as the board does.
+      const rankTieBreak = input.sort === "rank" ? [opposite(issue.number)] : [];
       const rows = await baseQuery()
         // Membership is re-checked in the read itself, not only when scoping.
         .innerJoin(
@@ -620,6 +624,7 @@ export function createPublicApiService(db: Database, appURL: string) {
           ...(input.sort === "due" || input.sort === "start" ? [sql`${column} IS NULL`] : []),
           ...keyPrefix,
           direction(column),
+          ...rankTieBreak,
           direction(project.id),
           direction(issue.id),
         )
@@ -728,6 +733,7 @@ export function createPublicApiService(db: Database, appURL: string) {
       startAt: issueTimestamp(i.startAt),
       dueAt: issueTimestamp(i.finishAt),
       estimateSeconds: i.estimateTime,
+      boardRank: i.boardRank,
       createdAt: i.createdAt.toISOString(),
       updatedAt: i.updatedAt.toISOString(),
       resolvedAt: i.resolvedAt?.toISOString() ?? null,

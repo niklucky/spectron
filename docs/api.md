@@ -42,6 +42,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 | POST | `/issues` | Create an issue |
 | GET | `/issues/{issue}` | Issue with description, tags, sprints, custom fields and links |
 | PATCH | `/issues/{issue}` | Update fields, including status |
+| POST | `/issues/{issue}/reorder` | Move it up or down its board column: `{ "above": "SP-3" }` ([board order](#board-order)) |
 | GET | `/issues/{issue}/comments` | Top-level comments, or replies with `?parentId=` |
 | POST | `/issues/{issue}/comments` | Comment, with mentions and attachments |
 | GET | `/issues/{issue}/links` | Linked issues |
@@ -70,7 +71,7 @@ A token acts as you in every project you belong to. Only accounts with a verifie
 | `resolvedAfter` / `resolvedBefore` | `2026-11-20T00:00:00Z` | Completion time. After is inclusive and Before is exclusive. |
 | `dueAfter` / `dueBefore` | `2026-12-01` | Due date (“Finish at / deadline”) |
 | `startAfter` / `startBefore` | `2026-12-01` | |
-| `sort` | `-updated` | `created`, `updated`, `due`, `start`, `key`; prefix `-` for descending. Undated issues sort last |
+| `sort` | `-updated` | `created`, `updated`, `due`, `start`, `key`, `rank` (board order); prefix `-` for descending. Undated issues sort last |
 | `limit` | `50` | 1–200, default 50 |
 | `cursor` | | From `nextCursor` |
 
@@ -119,6 +120,7 @@ Response shape (abridged):
   "author": { "id": "…", "name": "Bob", "email": "bob@example.com" },
   "parent": { "id": "…", "key": "SP-1" },
   "startAt": null, "dueAt": "2026-12-10T00:00:00.000Z", "estimateSeconds": null,
+  "boardRank": -3072,
   "sprints": [{ "id": "…", "name": "Week 50", "state": "active" }],
   "createdAt": "…", "updatedAt": "…", "resolvedAt": null, "deletedAt": null,
   "url": "https://…/#project/…/issues/…"
@@ -175,6 +177,17 @@ Sprints are returned as:
 ```
 
 `remaining` is the number of issues still open at the end of that day (UTC), and `null` for days that have not come. `ideal` is a straight line from `startScope` to zero at the planned end, and `null` when the sprint has no end date. `startScope` is what was open when the sprint started; `added` counts issues that joined later. Done and cancelled issues both leave `remaining`. `approximate` is `true` when some issue has no recorded completion time (older imports, cancelled issues) and its last update was used instead. Issues removed from a sprint are not part of its history.
+
+### Board order
+
+Cards in a board column are in the order people put them, and `boardRank` is each issue's place in its column: lower is higher up, and on equal ranks the newer issue comes first. Compare ranks only within one status. `GET /issues?project=SP&status=Todo&sort=rank` lists a column top to bottom.
+
+```bash
+POST /issues/SP-12/reorder
+{ "above": "SP-3" }
+```
+
+Send one of `above` or `below` (an issue in the same status: key or id, looked up in the issue's project), or `to`: `"top"` or `"bottom"`. It returns the issue. Nothing else changes: `updatedAt` stays, and no history, webhook or Jira/Tracker export follows. A new issue, and one moved to another status, goes to the top of its column. Done and cancelled columns list their latest issues first, so their issues return `422` here, as does a neighbour in another status.
 
 ### Comments and mentions
 

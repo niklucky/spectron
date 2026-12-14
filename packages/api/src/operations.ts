@@ -18,6 +18,7 @@ import {
 } from "@spectron/backend";
 import {
   applicationIdPattern,
+  boardEdges,
   issueTriggers,
   ISSUE_DESCRIPTION_MAX_LENGTH,
   ISSUE_TITLE_MAX_LENGTH,
@@ -92,6 +93,18 @@ export const createCommentInput = z
     attachments: z.array(id).max(20).default([]),
   })
   .strict();
+const neighbour = z.string().trim().min(1).max(64);
+export const reorderIssueFields = z
+  .object({
+    above: neighbour.optional().describe("Put the issue right above this one (key such as SP-3, or id). It must be in the same status."),
+    below: neighbour.optional().describe("Put the issue right below this one. It must be in the same status."),
+    to: z.enum(boardEdges).optional().describe("Or send it to the top or bottom of its status column."),
+  })
+  .strict();
+const oneBoardPlace = (input: z.infer<typeof reorderIssueFields>) =>
+  [input.above, input.below, input.to].filter((value) => value !== undefined).length === 1;
+export const boardPlaceMessage = "Send one of above, below or to.";
+export const reorderIssueInput = reorderIssueFields.refine(oneBoardPlace, boardPlaceMessage);
 export const linkIssueInput = z
   .object({ target: z.string().trim().min(1).max(64).describe("The other issue: Spectron key such as SP-13, or its id.") })
   .strict();
@@ -347,6 +360,32 @@ export function createOperations({
         // fields sent are written, so concurrent edits to other fields survive.
         expectedUpdatedAt,
       }, "bot");
+      return publicApi.issue(userId, target.id);
+    },
+
+    /**
+     * Moves an issue up or down its board column without changing anything
+     * else about it. The neighbour is looked up in the issue's own project.
+     */
+    async reorderIssue(userId: string, ref: string, input: z.infer<typeof reorderIssueFields>) {
+      if (!oneBoardPlace(input)) throw new ApiError(400, "invalid_request", boardPlaceMessage);
+      const target = await publicApi.resolveIssue(userId, ref);
+      const near = async (other: string | undefined) => {
+        if (other === undefined) return undefined;
+        try {
+          return (await publicApi.resolveIssue(userId, other, target.projectId)).id;
+        } catch (cause) {
+          if (cause instanceof ProjectAccessError) throw new IssueInputError(`${other} isn't an issue in ${target.projectKey}.`);
+          throw cause;
+        }
+      };
+      await issues.reorder(userId, {
+        projectId: target.projectId,
+        id: target.id,
+        before: await near(input.above),
+        after: await near(input.below),
+        edge: input.to,
+      });
       return publicApi.issue(userId, target.id);
     },
 

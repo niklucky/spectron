@@ -124,7 +124,7 @@ export function BoardCard({
     // type and priority are buttons of their own, so the card cannot be one.
     <div
       ref={card}
-      data-board-card
+      data-board-card={item.id}
       draggable={draggable}
       onFocusCapture={(event) => {
         priorityFocused.current = event.target instanceof Element && !!event.target.closest("[data-priority-control]");

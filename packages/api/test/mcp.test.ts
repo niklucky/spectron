@@ -381,6 +381,7 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
       "list_projects",
       "list_sprints",
       "read_file",
+      "reorder_issue",
       "search_issues",
       "start_sprint",
       "unlink_issues",

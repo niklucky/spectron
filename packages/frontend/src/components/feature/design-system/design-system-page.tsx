@@ -15,7 +15,7 @@ import { OptionStylePicker, type OptionStyle } from "../project/option-style-pic
 import { PriorityIcon, TypeIcon } from "../../ui/option";
 import { SortAnnouncer, SortHandle, useSortable } from "../../ui/sortable";
 import { Table, TableHead, Td, Th, Tr } from "../../ui/table";
-import { issueTypeIcons, priorityColors, priorityIcons, sprintBurndown } from "@spectron/shared";
+import { compareBoardRank, issueTypeIcons, priorityColors, priorityIcons, sprintBurndown } from "@spectron/shared";
 import { IssueRow, ListGroup } from "../../ui/list";
 import { Breadcrumbs, EmptyState, PageTabs, PageToolbar, WidgetSlot } from "../../ui/page-shell";
 import { CommandTrigger } from "../../ui/command";
@@ -803,7 +803,8 @@ function SprintsDemo() {
 }
 
 const boardIssue = (number: number, title: string, stateId: string, sprintIds: string[], extra: Partial<IssueSummary> = {}) =>
-  ({ ...demoIssue(number, title, stateId, number % 7, { sprintIds, ...extra }), project: "demo" }) as unknown as TaskListItem;
+  // Newer issues higher up, as new issues land on top of a real board.
+  ({ ...demoIssue(number, title, stateId, number % 7, { sprintIds, boardRank: -number * 1024, ...extra }), project: "demo" }) as unknown as TaskListItem;
 const demoBoardIssues = [
   boardIssue(201, "Sprint picker on the issue", "s3", ["w50"], { parentId: "d280", issueTypeId: "t1" }),
   boardIssue(202, "Sprints from the Jira import", "s3", ["w50"], { parentId: "d280", issueTypeId: "t1" }),
@@ -847,6 +848,21 @@ function SprintBoardDemo() {
         onMove={async (item, stateId) => {
           await new Promise((resolve) => setTimeout(resolve, 300));
           setIssues((list) => list.map((issue) => (issue.id === item.id ? { ...issue, stateId } : issue)));
+        }}
+        onReorder={async (item, place) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          setIssues((list) => {
+            // The demo spaces the whole column out again; the server only writes the moved issue.
+            const stateId = list.find((issue) => issue.id === item.id)?.stateId;
+            const column = list.filter((issue) => issue.stateId === stateId && issue.id !== item.id).sort(compareBoardRank);
+            const index =
+              place.edge === "top" ? 0
+              : place.edge === "bottom" ? column.length
+              : place.after ? column.findIndex((issue) => issue.id === place.after) + 1
+              : column.findIndex((issue) => issue.id === place.before);
+            const order = [...column.slice(0, index).map((issue) => issue.id), item.id, ...column.slice(index).map((issue) => issue.id)];
+            return list.map((issue) => (order.includes(issue.id) ? { ...issue, boardRank: (order.indexOf(issue.id) + 1) * 1024 } : issue));
+          });
         }}
         onNewIssue={() => {}}
       />

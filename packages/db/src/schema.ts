@@ -22,6 +22,7 @@ import {
   jsonb,
   foreignKey,
   check,
+  doublePrecision,
 } from "drizzle-orm/pg-core";
 
 const external = () => ({ externalId: text("external_id") });
@@ -616,11 +617,18 @@ export const issue = pgTable(
     stateId: text("state_id").notNull(),
     priorityId: text("priority_id"),
     issueTypeId: text("issue_type_id"),
+    /**
+     * Place on the board within the issue's state column: lower is higher up,
+     * ties go to the newer issue. A trigger puts every new issue, and an issue
+     * whose state changes without a new place, at the top of the project.
+     */
+    boardRank: doublePrecision("board_rank").default(0).notNull(),
     ...dates(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("issues_project_number_unique").on(t.projectId, t.number),
+    index("issues_project_board_rank_idx").on(t.projectId, t.boardRank),
     uniqueIndex("issues_project_id_unique").on(t.projectId, t.id),
     index("issues_parent_idx").on(t.parentId),
     index("issues_project_resolved_idx").on(t.projectId, t.resolvedAt)
