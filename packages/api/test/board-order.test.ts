@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createDatabase, migrateDatabase } from "@spectron/db";
-import { createAuth } from "@spectron/backend";
+import { createAuth, type WebhookConfig } from "@spectron/backend";
 import {
   boardRankBetween,
   compareBoardRank,
@@ -49,7 +49,11 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
     sendMagicLinkEmail: async () => {},
     sendVerificationEmail: async () => {},
   });
-  const api = createAPI(auth, { db, appURL: origin });
+  // Every webhook event is stored even without an endpoint, so a reorder that sent one would show.
+  const webhookOptions: WebhookConfig = {
+    appURL: origin, encryptionKey: randomBytes(32), allowHttpLocalhost: true, allowPrivate: true, storeAllEvents: true,
+  };
+  const api = createAPI(auth, { db, appURL: origin, webhookOptions });
   const signUp = await api.request(`${origin}/api/auth/sign-up/email`, {
     method: "POST",
     headers: { origin, "content-type": "application/json" },
@@ -75,6 +79,20 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   const p = await trpc<ProjectSummary>("projects.create", { name: "Spectron", key: "SP" });
   const other = await trpc<ProjectSummary>("projects.create", { name: "Other", key: "OT" });
   const settings = await trpc<IssueSettings>("issues.settings", { projectId: p.id }, false);
+  // Jira export on every save, so a reorder that queued one would show.
+  await pool.query(
+    "INSERT INTO jira_integrations (id, project_id, base_url, project_key, email, encrypted_token, issue_type_id) VALUES ('jira_board_order_0001', $1, 'https://jira.example.test', 'SP', 'bot@example.test', 'x', '1')",
+    [p.id],
+  );
+  await pool.query(
+    `INSERT INTO export_settings (id, project_id, provider, actor_id, config)
+     VALUES ('exportBoardOrder00001', $1, 'jira', (SELECT id FROM users LIMIT 1), '{"mode":"on_save","intervalMinutes":15,"actions":["issue.update"]}')`,
+    [p.id],
+  );
+  const sent = async () => ({
+    webhooks: (await pool.query("SELECT 1 FROM webhook_events")).rowCount,
+    exports: (await pool.query("SELECT 1 FROM export_jobs")).rowCount,
+  });
   const state = (name: string) => settings.states.find((s) => s.name === name)!.id;
   const create = (title: string, projectId = p.id) => trpc<IssueSummary>("issues.create", { projectId, title });
   const list = () => trpc<IssueSummary[]>("issues.list", { projectId: p.id }, false);
@@ -102,7 +120,9 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   for (const title of ["A", "B", "C", "D"]) await create(title);
   assert.deepEqual(await column("Todo"), ["D", "C", "B", "A"]);
 
-  // A reorder changes the place and nothing else: no new time of change, no history.
+  // A reorder changes the place and nothing else: no new time of change, no history, no webhook, no export.
+  const quiet = await sent();
+  assert.ok(quiet.webhooks! > 0, "creating issues stores webhook events, so the check below can fail");
   const before = await byTitle("B");
   const moved = await reorder("B", { edge: "top" });
   assert.equal(moved.updatedAt, before.updatedAt);
@@ -112,8 +132,6 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   const history = await trpc<IssueHistoryEntry[]>("issues.history", { projectId: p.id, id: before.id }, false);
   assert.deepEqual(history.map((entry) => entry.action), ["created"]);
   assert.equal("boardRank" in history[0]!.changes, false);
-  const jobs = await pool.query("SELECT 1 FROM webhook_events");
-  assert.equal(jobs.rowCount, 0);
 
   // Between two cards, below one, above one, at the bottom.
   await reorder("A", { after: "B", before: "D" });
@@ -130,6 +148,7 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   // Already there: nothing is written.
   const still = await byTitle("C");
   assert.equal((await reorder("C", { after: "D" })).boardRank, still.boardRank);
+  assert.deepEqual(await sent(), quiet);
 
   // A card that changes state without a place goes on top of its new column.
   await move("A", "In progress");
@@ -140,6 +159,24 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   await move("D", "In progress");
   await reorder("D", { after: "C", before: "A" });
   assert.deepEqual(await column("In progress"), ["C", "D", "A"]);
+  // A drop into an empty column is the move alone: on top, and nothing to place it next to.
+  await move("A", "Blocked");
+  assert.deepEqual(await column("Blocked"), ["A"]);
+  await move("A", "In progress");
+  assert.deepEqual(await column("In progress"), ["A", "C", "D"]);
+  // The board sends both cards it showed around the drop: one that has since left the column is
+  // left out, and the issue goes next to the other.
+  await create("H");
+  await move("H", "In progress");
+  assert.deepEqual(await column("In progress"), ["H", "A", "C", "D"]);
+  await move("C", "Todo");
+  await reorder("H", { after: "C", before: "D" });
+  assert.deepEqual(await column("In progress"), ["A", "H", "D"]);
+  await reorder("H", { after: "A", before: "C" });
+  assert.deepEqual(await column("In progress"), ["A", "H", "D"]);
+  await assert.rejects(reorder("D", { after: "C", before: "B" }), /different states/);
+  await move("H", "Todo");
+  await move("C", "In progress");
 
   // Refused: another state, the issue itself, a done column, nowhere, another project.
   await assert.rejects(reorder("B", { before: "C" }), /different states/);
@@ -158,6 +195,11 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   await reorder("E", { edge: "top" });
   await reorder("F", { after: "E" });
   await reorder("G", { after: "F" });
+  // A deleted card keeps its place while the column is spaced out, and comes back there.
+  assert.equal((await column("Todo")).at(-1), "B");
+  const deleting = await byTitle("B");
+  await trpc("issues.setDeleted", { projectId: p.id, id: deleting.id, deleted: true, expectedUpdatedAt: deleting.updatedAt });
+  const quietAgain = await sent();
   let expected = await column("Todo");
   assert.deepEqual(expected.slice(0, 3), ["E", "F", "G"]);
   for (let round = 0; round < 70; round++) {
@@ -169,6 +211,11 @@ test("Board order: reorder through the app, the REST API and MCP; nothing else c
   }
   const ranks = (await list()).filter((i) => i.stateId === state("Todo")).map((i) => i.boardRank);
   assert.equal(new Set(ranks).size, ranks.length);
+  assert.deepEqual(await sent(), quietAgain);
+  const deleted = await byTitle("B");
+  await trpc("issues.setDeleted", { projectId: p.id, id: deleted.id, deleted: false, expectedUpdatedAt: deleted.updatedAt });
+  expected = [...expected, "B"];
+  assert.deepEqual(await column("Todo"), expected);
 
   // --- REST and MCP, with a personal token -----------------------------------
   const { token } = await trpc<{ token: string }>("apiTokens.create", { name: "Agent", expiresInDays: 30 });

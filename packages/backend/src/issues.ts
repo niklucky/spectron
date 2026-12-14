@@ -1058,23 +1058,36 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         const p = await issueAccess(tx, userId, input.projectId, true);
         const load = async (id: string) =>
           (await tx.select().from(issue).where(and(eq(issue.id, id), eq(issue.projectId, p.id))))[0];
-        const first = await load(input.id);
-        if (!first) throw new ProjectAccessError("Issue not found.");
-        if (first.deletedAt) throw new IssueInputError("Restore the issue before moving it.");
+        const seen = await load(input.id);
+        if (!seen) throw new ProjectAccessError("Issue not found.");
+        if (seen.deletedAt) throw new IssueInputError("Restore the issue before moving it.");
         const key = (row: { number: number }) => `${p.key}-${row.number}`;
-        const [state] = await tx.select().from(issueState).where(eq(issueState.id, first.stateId));
+        const [state] = await tx.select().from(issueState).where(eq(issueState.id, seen.stateId));
         if (state?.trigger === "finished" || state?.trigger === "cancelled")
           throw new IssueInputError(`${state.name} shows its latest issues first, so its order can't be changed.`);
         // One move at a time per column, so two of them never split the same gap or space it out at once.
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`board:${p.id}:${first.stateId}`}, 0))`);
-        const anchor = async (id: string) => {
+        // The column lock comes before the issue's own row lock: spacing a column out updates every
+        // card in it, so a row lock taken first could wait on a move that waits on this column.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`board:${p.id}:${seen.stateId}`}, 0))`);
+        // Locked until the end, so a change of state can't land between reading the column and saving
+        // the place: that change then puts the card on top of its new column, as any change of state does.
+        const [first] = await tx.select().from(issue).where(eq(issue.id, seen.id)).for("update");
+        if (!first || first.deletedAt || first.stateId !== seen.stateId)
+          throw new IssueConflictError("This issue changed. Reload it before continuing.");
+        /** A card to place the issue next to; with `quiet`, null instead of an error when it has moved away or gone. */
+        const anchor = async (id: string, quiet = false) => {
           const row = await load(id);
-          if (!row) throw new IssueInputError("The issue to place it next to isn't in this project.");
-          if (row.id === first.id) throw new IssueInputError("Place the issue next to another issue.");
-          if (row.deletedAt) throw new IssueInputError(`${key(row)} is deleted.`);
-          if (row.stateId !== first.stateId)
-            throw new IssueInputError(`${key(first)} and ${key(row)} are in different states. Change the state first.`);
-          return row;
+          if (row?.id === first.id) throw new IssueInputError("Place the issue next to another issue.");
+          const fault = !row
+            ? "The issue to place it next to isn't in this project."
+            : row.deletedAt
+              ? `${key(row)} is deleted.`
+              : row.stateId !== first.stateId
+                ? `${key(first)} and ${key(row)} are in different states. Change the state first.`
+                : null;
+          if (!fault) return row!;
+          if (quiet) return null;
+          throw new IssueInputError(fault);
         };
         const column = and(
           eq(issue.projectId, p.id),
@@ -1093,8 +1106,11 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         const previous = (row: Row) =>
           pick(or(lt(issue.boardRank, row.boardRank), and(eq(issue.boardRank, row.boardRank), gt(issue.number, row.number))), true);
         const neighbours = async (): Promise<[Row | null, Row | null]> => {
-          const after = input.after ? await anchor(input.after) : null;
-          const before = input.before ? await anchor(input.before) : null;
+          // With two cards, as the board sends them, one that a teammate has just moved away or deleted
+          // is left out and the issue goes next to the other; only both gone is an error.
+          const both = !!input.after && !!input.before;
+          const after = input.after ? await anchor(input.after, both) : null;
+          const before = input.before ? await anchor(input.before, both && !!after) : null;
           // Two cards seen in an order that has changed since: right below the first one wins.
           if (after && before && compareBoardRank(after, before) < 0) return [after, before];
           if (after) return [after, await next(after)];
@@ -1123,13 +1139,15 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           }
           if (attempt) throw new Error("No room left in the board column after spacing it out.");
           // No room between the two: space the column out evenly, in the order it has now, and try again.
+          // Deleted cards keep their place among the rest, so a restored one comes back where it was.
+          // The state is checked again on write, for a card that leaves the column meanwhile.
           await tx.execute(sql`
             UPDATE ${issue} AS i SET board_rank = r.n * ${BOARD_RANK_STEP}
             FROM (
               SELECT id, row_number() OVER (ORDER BY board_rank, number DESC) AS n FROM ${issue}
-              WHERE project_id = ${p.id} AND state_id = ${first.stateId} AND deleted_at IS NULL
+              WHERE project_id = ${p.id} AND state_id = ${first.stateId}
             ) r
-            WHERE i.id = r.id`);
+            WHERE i.id = r.id AND i.state_id = ${first.stateId}`);
           row = (await load(first.id))!;
         }
       });

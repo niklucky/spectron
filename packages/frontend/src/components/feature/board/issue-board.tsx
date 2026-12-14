@@ -259,12 +259,17 @@ export function IssueBoard({
       // Too close to split here: the server spaces the column out, and the card shows between the two meanwhile.
       rankOf(above!) + (rankOf(below!) - rankOf(above!)) / 2;
     setRanks((previous) => ({ ...previous, [id]: rank }));
-    const placeIt: BoardPlace =
-      before === "top" || before === "bottom" ? { edge: before } : { after: above?.id ?? null, before: below?.id ?? null };
+    const placeIt: BoardPlace | null =
+      before === "top" || before === "bottom"
+        ? { edge: before }
+        : above || below
+          ? { after: above?.id ?? null, before: below?.id ?? null }
+          : // Nothing shown in the column: the move alone puts the card on top, where it shows.
+            null;
     void (async () => {
       try {
         if (from !== stateId && !(await move(id, stateId))) return;
-        await onReorder(item, placeIt);
+        if (placeIt) await onReorder(item, placeIt);
       } catch (cause) {
         onError?.(cause instanceof Error ? cause.message : "Could not move the issue.");
       } finally {
