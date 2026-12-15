@@ -446,11 +446,13 @@ function Workspace({
       canPublishTracker: (projectId: string) =>
         projects.some((p) => p.id === projectId && p.role === "owner") &&
         !!workspace.settings[projectId]?.trackerConnected,
-      pushTracker: async (projectId: string, id: string) => {
-        const result = await trpc.tracker.pushIssue.mutate({ projectId, id });
-        await workspace.refresh();
-        if (result.errors.length) throw new Error(result.errors.join("\n"));
-        if (!result.processed) throw new Error("Issue could not be synced. It may have been deleted.");
+      syncTracker: async (projectId: string, id: string, keep?: "mine" | "tracker") => {
+        try {
+          return await trpc.tracker.syncIssue.mutate({ projectId, id, keep });
+        } finally {
+          // A failed sync may still have brought part of Tracker's changes in.
+          await workspace.refresh();
+        }
       },
       canPublish: (projectId: string) =>
         projects.some((p) => p.id === projectId && p.role === "owner") &&
