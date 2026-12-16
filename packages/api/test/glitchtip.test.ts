@@ -619,3 +619,36 @@ test("a slow GlitchTip doesn't hold up Sentry status sends", async (t) => {
   await f.sentry.tick();
   assert.equal(sentMeanwhile, true);
 });
+
+test("an alert read while disconnecting waits for the next connection", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("1101", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("1101"));
+  // The old token lost access to the organization, and the integration is disconnected while that read is on its way.
+  f.during.hook = async () => { await f.sentry.disconnect(f.owner, f.projectId, c.id); f.replies.unshift(404); };
+  await f.sentry.tick();
+  assert.equal((await imports(f)).length, 1);
+  // Connecting again imports it.
+  await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "working-token" });
+  await f.sentry.tick();
+  assert.equal((await projectIssues(f)).length, 1);
+  assert.deepEqual(await imports(f), []);
+});
+
+test("a batch GlitchTip can't list doesn't hold up the batches after it", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  const ids = Array.from({ length: 51 }, (_, i) => String(4000 + i));
+  for (const id of ids) f.remote.set(id, { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert(...ids));
+  for (let i = 0; i < 3; i++) await f.sentry.tick();
+  assert.equal((await projectIssues(f)).length, 51);
+  // The first batch fails; the last issue, alone in the second, was resolved in GlitchTip.
+  f.remote.get("4050")!.status = "resolved";
+  f.replies.push(502);
+  await due(f);
+  await f.sentry.check();
+  assert.equal((await linked(f, "4050"))!.issue.stateId, f.states.done);
+  assert.match((await one(f)).checkError ?? "", /502|GlitchTip/);
+});

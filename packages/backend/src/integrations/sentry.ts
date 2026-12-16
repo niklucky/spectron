@@ -546,10 +546,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const attempts = item.attempts + 1;
       const retry = attempts < MAX_ATTEMPTS && (code === 0 || code === 429 || code >= 500);
       await db.transaction(async tx => {
-        // New credentials were saved meanwhile: try again with them.
+        // New credentials were saved meanwhile, or none are left: try again with whichever come next.
         // A 404 is no such issue in the organization, or a token that can't see it: also worth trying with new ones.
         const [now] = await tx.select({ token: s.sentryIntegration.encryptedToken }).from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id)).for("share");
-        if (now?.token && now.token !== c.encryptedToken) await tx.update(s.sentryImport).set({ nextAttemptAt: new Date() }).where(mine);
+        if (now && now.token !== c.encryptedToken) await tx.update(s.sentryImport).set({ nextAttemptAt: new Date() }).where(mine);
         // No such issue, or no longer: nothing to import.
         else if (code === 404) await tx.delete(s.sentryImport).where(mine);
         else await tx.update(s.sentryImport)
@@ -636,9 +636,16 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         // Taken before the request, so a reading never counts for a link that changed after it.
         const batch = new Map(links.slice(i, i + CHECK_BATCH).map(link => [link.id, link]));
         const ids = [...batch.keys()].map(id => `id=${encodeURIComponent(id)}`).join("&");
-        const rows = await request(c, token, `/organizations/${encodeURIComponent(c.organization)}/issues/?limit=${CHECK_BATCH}&${ids}`);
-        if (!Array.isArray(rows)) throw new SentryApiError(0, "GlitchTip answered with something other than a list of issues.");
-        for (const row of rows) {
+        let rows: unknown;
+        try {
+          rows = await request(c, token, `/organizations/${encodeURIComponent(c.organization)}/issues/?limit=${CHECK_BATCH}&${ids}`);
+          if (!Array.isArray(rows)) throw new SentryApiError(0, "GlitchTip answered with something other than a list of issues.");
+        } catch (error) {
+          // Shown, and the later batches are still read: one that always fails doesn't hold up the rest.
+          failure ??= (error instanceof Error ? error.message : "Reading GlitchTip failed.").slice(0, 500);
+          continue;
+        }
+        for (const row of rows as unknown[]) {
           const remote = readIssue(row);
           const before = remote && batch.get(remote.id);
           // Issues deleted in GlitchTip are left out of the answer, and stay as they are here.
