@@ -580,6 +580,20 @@ test("a Sentry issue closed or cancelled in Yandex Tracker is closed in Sentry, 
   assert.equal((await linked(f, "1600"))!.link.pendingStatus, null);
   await f.sentry.tick();
   assert.deepEqual(puts(f), ["resolved", "ignored"], "Nothing Sentry sent comes back to it");
+
+  // Without a Cancelled state, an archive in Sentry can only show as Finished here.
+  // Tracker moving the issue between Finished states must not turn it into resolved.
+  await f.db.update(schema.issueState).set({ deletedAt: new Date() }).where(eq(schema.issueState.id, f.states.cancelled));
+  await f.db.update(schema.projectIntegration).set({ mappings: { statuses: { open: f.states.open, closed: f.states.done, released }, priorities: {}, fields: {}, users: {} } })
+    .where(eq(schema.projectIntegration.projectId, f.projectId));
+  await f.sentry.webhook(id, ...delivery("archived", sentryIssue("1600", { status: "ignored" })));
+  assert.equal((await linked(f, "1600"))!.link.remoteStatus, "ignored");
+  inTracker("closed");
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.done);
+  assert.equal((await linked(f, "1600"))!.link.pendingStatus, null);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored"], "The archive stays");
 });
 
 test("a Sentry issue closed in Jira is resolved in Sentry", async (t) => {
@@ -588,10 +602,12 @@ test("a Sentry issue closed in Jira is resolved in Sentry", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "spectron-sentry-jira-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const secret = "test-integration-secret-at-least-32-characters";
+  const released = createId();
+  await f.db.insert(schema.issueState).values({ id: released, projectId: f.projectId, name: "Released", trigger: "finished", position: 4 });
   const [jiraConnection] = await f.db.insert(schema.jiraIntegration).values({
     projectId: f.projectId, baseUrl: "https://team.atlassian.net", projectKey: "TEAM", email: "jira@example.test",
     encryptedToken: encryptToken("token", secret), issueTypeId: "10001",
-    mappings: { statuses: { "1": f.states.open, "3": f.states.done, "4": f.states.cancelled }, priorities: {}, fields: {}, users: {} },
+    mappings: { statuses: { "1": f.states.open, "3": f.states.done, "4": f.states.cancelled, "5": released }, priorities: {}, fields: {}, users: {} },
   }).returning();
   await f.sentry.webhook(id, ...delivery("created", sentryIssue("1700")));
   const { issue } = (await linked(f, "1700"))!;
@@ -623,8 +639,20 @@ test("a Sentry issue closed in Jira is resolved in Sentry", async (t) => {
   assert.equal((await reimport()).issue.stateId, f.states.cancelled);
   await f.sentry.tick();
   assert.deepEqual(puts(f), ["resolved", "ignored"]);
-  // Re-importing the same status changes nothing and sends nothing.
-  assert.equal((await reimport()).link.pendingStatus, null);
+  // A status change made here that Sentry refused stays given up: re-importing the
+  // same status, or another state with the same Sentry status, doesn't try again.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  f.replies.push(403);
   await f.sentry.tick();
-  assert.deepEqual(puts(f), ["resolved", "ignored"]);
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved"]);
+  assert.equal((await linked(f, "1700"))!.link.nextAttemptAt, null);
+  remote.fields.status = { id: "3", name: "Done" };
+  assert.equal((await reimport()).link.nextAttemptAt, null);
+  remote.fields.status = { id: "5", name: "Released" };
+  const after = await reimport();
+  assert.equal(after.issue.stateId, released);
+  assert.equal(after.link.nextAttemptAt, null);
+  assert.equal(after.link.pendingStatus, "resolved");
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved"]);
 });

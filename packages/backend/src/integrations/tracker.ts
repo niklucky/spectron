@@ -4,7 +4,7 @@ import { ISSUE_TITLE_MAX_LENGTH, ISSUE_DESCRIPTION_MAX_LENGTH, issueTimestamp, t
 import { matchesProjectFileLabels, projectFileLinkLabels } from "./attachment-references";
 import { exportWorklog, trackerWorklogExternalId } from "./export-worklogs";
 import { stable } from "./jira";
-import { queueSentryStatus } from "./sentry-events";
+import { queueSyncedSentryStatus } from "./sentry-events";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@spectron/db";
@@ -613,7 +613,7 @@ export function createTrackerService(
           .returning()) as [typeof issue.$inferSelect];
       }
       // Tracker moved an issue that came from Sentry: tell Sentry too.
-      if (current && row.stateId !== current.stateId) await queueSentryStatus(tx, row.id, row.stateId);
+      if (current) await queueSyncedSentryStatus(tx, row.id, current.stateId, row.stateId);
       const before = { ...current, startAt: issueTimestamp(current?.startAt), finishAt: issueTimestamp(current?.finishAt) };
       await tx.insert(issueHistory).values({
         issueId: row.id,
