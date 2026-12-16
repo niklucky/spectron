@@ -170,6 +170,12 @@ export function IntegrationLogo({ provider, size = "md", className = "" }: { pro
         <img className={cn(img, "scale-[2.4]")} src="/assets/integrations/gitlab.svg" alt="" />
       </span>
     );
+  if (provider === "glitchtip")
+    return (
+      <span className={box} aria-hidden="true">
+        <img className={cn(img, "scale-90")} src="/assets/integrations/glitchtip.svg" alt="" />
+      </span>
+    );
   if (provider === "jira" || provider === "yandex")
     return (
       <span className={box} aria-hidden="true">

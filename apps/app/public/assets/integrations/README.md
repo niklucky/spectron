@@ -10,3 +10,4 @@ Vendor trademarks remain the property of their respective owners. Use these asse
 
 - `yandex.svg`: Yandex Tracker SVG supplied by the user (Seeklogo download).
 - Sentry: Sentry glyph from Simple Icons (https://cdn.jsdelivr.net/npm/simple-icons@13.21.0/icons/sentry.svg), retrieved 2026-12-02, filled with Sentry's brand purple (`sentry.svg`) and white for dark mode (`sentry-white.svg`).
+- `glitchtip.svg`: the "G" of the GlitchTip wordmark (`glitchtip-logo-v1.svg`, supplied by the user 2026-12-17), unchanged paths, clipped and given a square viewBox for the icon.
