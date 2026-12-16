@@ -655,4 +655,14 @@ test("a Sentry issue closed in Jira is resolved in Sentry", async (t) => {
   assert.equal(after.link.pendingStatus, "resolved");
   await f.sentry.tick();
   assert.deepEqual(puts(f), ["resolved", "ignored", "resolved"]);
+  // A status still queued that the issue no longer has is replaced, even by a move
+  // within one Sentry status. Here an import from before this change moved it from
+  // Cancelled to Done without queueing anything.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.cancelled });
+  assert.equal((await linked(f, "1700"))!.link.pendingStatus, "ignored");
+  await f.db.update(schema.issue).set({ stateId: f.states.done }).where(eq(schema.issue.id, issue.id));
+  remote.fields.status = { id: "5", name: "Released" };
+  assert.equal((await reimport()).link.pendingStatus, "resolved");
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved", "resolved"]);
 });
