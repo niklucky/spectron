@@ -1,7 +1,12 @@
 import { webhookTestEmitter } from "./webhook-test-emitter";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { createDatabase, migrateDatabase, schema } from "@spectron/db";
 import { createId } from "@spectron/shared";
@@ -529,4 +534,88 @@ test("a slow GlitchTip read doesn't hold up status sends", async (t) => {
   await f.sentry.tick();
   assert.equal(sentMeanwhile, true);
   assert.equal((await projectIssues(f)).length, 2);
+});
+
+test("the fetch settles on protocol switches and bodyless answers from a real server", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "glitchtip-tls-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1", "-days", "1",
+      "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+  } catch { t.skip("openssl is not available"); return; }
+  const server = createServer({ key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) }, (req, res) => {
+    if (req.url === "/switch") { res.socket!.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\nConnection: Upgrade\r\n\r\n"); return; }
+    res.writeHead(205).end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `https://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  t.after(() => { if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous; });
+  const guarded = createPublicFetch({ allowedPrivateOrigins: [origin] });
+  const started = Date.now();
+  await assert.rejects(guarded(`${origin}/switch`, { signal: AbortSignal.timeout(5000) }), /switch protocols/);
+  assert.ok(Date.now() - started < 4000);
+  assert.equal((await guarded(`${origin}/reset`)).status, 205);
+});
+
+test("a 404 read with a token replaced meanwhile is tried again with the new one", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("1001", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("1001"));
+  // The old token lost access to the organization; a working one is saved while that read is on its way.
+  f.during.hook = async () => { await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "working-token" }); f.replies.unshift(404); };
+  await f.sentry.tick();
+  // Read twice: the 404 with the old token kept it queued, and the new token imported it.
+  assert.equal(f.calls.filter(call => call.url.endsWith("/issues/1001/")).length, 2);
+  assert.equal((await projectIssues(f)).length, 1);
+  assert.deepEqual(await imports(f), []);
+});
+
+test("disconnecting stops a status check between batches", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  const ids = Array.from({ length: 51 }, (_, i) => String(2000 + i));
+  for (const id of ids) f.remote.set(id, { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert(...ids));
+  for (let i = 0; i < 3; i++) await f.sentry.tick();
+  assert.equal((await projectIssues(f)).length, 51);
+  const before = f.calls.length;
+  f.during.hook = async () => { await f.sentry.disconnect(f.owner, f.projectId, c.id); };
+  await due(f);
+  await f.sentry.check();
+  // One list request, then it stopped: no second batch with the removed token, and no "checked" recorded.
+  assert.equal(f.calls.slice(before).filter(call => call.url.includes("?limit=50")).length, 1);
+  assert.equal((await one(f)).checkedAt, null);
+});
+
+test("a slow GlitchTip doesn't hold up Sentry status sends", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("3001", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("3001"));
+  await f.sentry.tick();
+  // A Sentry integration in the same project, with an issue of its own.
+  const clientSecret = "c0ffee".repeat(10);
+  const sentrySettings = { ...settings(f, { kind: "sentry", baseUrl: "https://sentry.io", organization: "tickets" }) };
+  const sentry = await f.sentry.create(f.owner, sentrySettings);
+  await f.sentry.save(f.owner, { ...sentrySettings, id: sentry.id, token: "sntrys", clientSecret });
+  f.remote.set("5001", { status: "unresolved", project: "backend" });
+  const body = JSON.stringify({ action: "created", data: { issue: { id: "5001", title: "Sentry error", status: "unresolved", project: { id: "1", slug: "backend" } } } });
+  await f.sentry.webhook(sentry.id, new Headers({ "sentry-hook-resource": "issue", "sentry-hook-signature": createHmac("sha256", clientSecret).update(body).digest("hex") }), body);
+  const glitch = (await linked(f, "3001"))!.issue;
+  const fromSentry = (await linked(f, "5001"))!.issue;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: glitch.id, stateId: f.states.done });
+  // While the GlitchTip send waits, the Sentry issue is resolved and another tick sends it.
+  let sentMeanwhile = false;
+  f.during.hook = async (call) => {
+    assert.match(call.url, /^https:\/\/glitchtip\.example\.com\/.*\/3001\/$/);
+    await f.issues.update(f.owner, { projectId: f.projectId, id: fromSentry.id, stateId: f.states.done });
+    await f.sentry.tick();
+    sentMeanwhile = f.calls.some(call => call.method === "PUT" && call.url === "https://sentry.io/api/0/organizations/tickets/issues/5001/");
+  };
+  await f.sentry.tick();
+  assert.equal(sentMeanwhile, true);
 });

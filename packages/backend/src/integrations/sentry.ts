@@ -542,17 +542,18 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         `/organizations/${encodeURIComponent(c.organization)}/issues/${encodeURIComponent(item.sentryIssueId)}/`));
     } catch (error) {
       const code = error instanceof SentryApiError ? error.status : 0;
-      // No such issue in this organization, or no longer: nothing to import.
-      if (code === 404) { await db.delete(s.sentryImport).where(mine); return true; }
       const message = error instanceof Error ? error.message : "Reading the issue from GlitchTip failed.";
       const attempts = item.attempts + 1;
       const retry = attempts < MAX_ATTEMPTS && (code === 0 || code === 429 || code >= 500);
       await db.transaction(async tx => {
         // New credentials were saved meanwhile: try again with them.
+        // A 404 is no such issue in the organization, or a token that can't see it: also worth trying with new ones.
         const [now] = await tx.select({ token: s.sentryIntegration.encryptedToken }).from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id)).for("share");
-        await tx.update(s.sentryImport).set(now?.token && now.token !== c.encryptedToken
-          ? { nextAttemptAt: new Date() }
-          : { attempts, error: message.slice(0, 500), nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null })
+        if (now?.token && now.token !== c.encryptedToken) await tx.update(s.sentryImport).set({ nextAttemptAt: new Date() }).where(mine);
+        // No such issue, or no longer: nothing to import.
+        else if (code === 404) await tx.delete(s.sentryImport).where(mine);
+        else await tx.update(s.sentryImport)
+          .set({ attempts, error: message.slice(0, 500), nextAttemptAt: retry ? new Date(Date.now() + Math.min(30 * 60_000, 10_000 * 2 ** attempts)) : null })
           .where(mine);
       });
       return true;
@@ -608,8 +609,8 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       return { ...row.c, nextCheckAt: lease };
     });
     if (!c) return false;
-    const lease = c.nextCheckAt!;
-    const mine = and(eq(s.sentryIntegration.id, c.id), eq(s.sentryIntegration.nextCheckAt, lease));
+    let lease = c.nextCheckAt!;
+    const mine = () => and(eq(s.sentryIntegration.id, c.id), eq(s.sentryIntegration.nextCheckAt, lease));
     let failure: string | null = null;
     let lost = false;
     try {
@@ -624,6 +625,14 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         .where(eq(s.sentryIssue.integrationId, c.id))
         .orderBy(asc(s.sentryIssue.sentryIssueId));
       for (let i = 0; i < links.length && !stopped && !lost; i += CHECK_BATCH) {
+        // Each batch renews the claim, so a long scan isn't taken over halfway, and stops if
+        // it was ended meanwhile (a new token, disconnecting).
+        const renewed = new Date(Date.now() + CHECK_MS);
+        const [kept] = await db.update(s.sentryIntegration).set({ nextCheckAt: renewed })
+          .where(and(mine(), isNotNull(s.sentryIntegration.encryptedToken)))
+          .returning({ id: s.sentryIntegration.id });
+        if (!kept) { lost = true; break; }
+        lease = renewed;
         // Taken before the request, so a reading never counts for a link that changed after it.
         const batch = new Map(links.slice(i, i + CHECK_BATCH).map(link => [link.id, link]));
         const ids = [...batch.keys()].map(id => `id=${encodeURIComponent(id)}`).join("&");
@@ -650,8 +659,10 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     } catch (error) {
       failure = (error instanceof Error ? error.message : "Reading GlitchTip failed.").slice(0, 500);
     }
-    // Only while the claim holds: a newer check's outcome stays.
-    if (!lost) await db.update(s.sentryIntegration).set({ checkedAt: new Date(), checkError: failure }).where(mine);
+    // Only while the claim holds: a newer check's outcome stays. The next one is due a full interval later.
+    if (!lost) await db.update(s.sentryIntegration)
+      .set({ checkedAt: new Date(), checkError: failure, nextCheckAt: new Date(Date.now() + CHECK_MS) })
+      .where(and(mine(), isNotNull(s.sentryIntegration.encryptedToken)));
     return true;
   }
 
@@ -675,15 +686,16 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     } finally { importing = false; }
   }
 
-  let running = false;
+  /** One sender per kind, so a slow self-hosted GlitchTip doesn't hold up Sentry. */
+  const sending: Record<SentryKind, boolean> = { sentry: false, glitchtip: false };
   let stopped = false;
   /** Imports what GlitchTip alerts named, and sends Spectron's status changes, one claimed row at a time. */
   async function tick() {
-    await Promise.all([importTick(), sendTick()]);
+    await Promise.all([importTick(), sendTick("sentry"), sendTick("glitchtip")]);
   }
-  async function sendTick() {
-    if (running || stopped) return;
-    running = true;
+  async function sendTick(kind: SentryKind) {
+    if (sending[kind] || stopped) return;
+    sending[kind] = true;
     try {
       for (let i = 0; i < 20 && !stopped; i++) {
         // The lease outlasts the request timeout, so no other process sends this row meanwhile.
@@ -699,6 +711,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
               lte(s.sentryIssue.nextAttemptAt, now),
               or(isNull(s.sentryIssue.lockedUntil), lte(s.sentryIssue.lockedUntil, now)),
               isNotNull(s.sentryIntegration.encryptedToken),
+              eq(s.sentryIntegration.kind, kind),
             ))
             .orderBy(asc(s.sentryIssue.nextAttemptAt))
             .limit(1)
@@ -712,7 +725,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         if (!claimed) break;
         await push(claimed.integration, claimed.link);
       }
-    } finally { running = false; }
+    } finally { sending[kind] = false; }
   }
 
   return {
@@ -834,7 +847,8 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     async disconnect(actor: string, projectId: string, id: string) {
       await db.transaction(async tx => {
         await issueAccess(tx, actor, projectId, true, true);
-        await tx.update(s.sentryIntegration).set({ encryptedToken: null, encryptedSecret: null, updatedAt: new Date() })
+        // Clearing nextCheckAt also ends a status check in progress.
+        await tx.update(s.sentryIntegration).set({ encryptedToken: null, encryptedSecret: null, nextCheckAt: null, updatedAt: new Date() })
           .where(and(eq(s.sentryIntegration.id, id), eq(s.sentryIntegration.projectId, projectId)));
       });
     },
@@ -953,7 +967,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         stopped = true;
         clearInterval(timer);
         clearInterval(checks);
-        while (running || importing || checking) await new Promise(resolve => setTimeout(resolve, 50));
+        while (sending.sentry || sending.glitchtip || importing || checking) await new Promise(resolve => setTimeout(resolve, 50));
       };
     },
   };

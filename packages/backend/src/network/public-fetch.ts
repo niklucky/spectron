@@ -73,6 +73,7 @@ export function createPublicFetch({
           "user-agent": "Spectron",
         },
       }, res => {
+        responded = true;
         res.on("error", fail);
         let size = 0;
         const chunks: Buffer[] = [];
@@ -82,11 +83,19 @@ export function createPublicFetch({
           else chunks.push(chunk);
         });
         res.on("end", () => {
+          ended = true;
           // Thrown in this callback, an error would escape the promise and end the process.
           try { done(responseFrom(res.statusCode, res.headers["content-type"], Buffer.concat(chunks))); }
           catch (error) { fail(error); }
         });
+        res.on("close", () => { if (!ended) fail(new Error("The connection closed before the response ended.")); });
       });
+      // Every way a request can end settles the promise: Node answers a 101 through
+      // "upgrade" and closes the socket without a response or an error otherwise.
+      let responded = false;
+      let ended = false;
+      req.on("upgrade", (_res, socket) => { socket.destroy(); fail(new Error("The server tried to switch protocols.")); });
+      req.on("close", () => { if (!responded) fail(new Error("The connection closed without a response.")); });
       req.on("error", fail);
       req.end(body);
     });
