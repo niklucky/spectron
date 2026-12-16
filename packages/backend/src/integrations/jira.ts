@@ -7,6 +7,7 @@ import { removedLinkHash } from "./export-events";
 import { NotSent } from "./not-sent";
 import { historyChanges } from "../history-changes";
 import { recordLinkChange } from "../link-history";
+import { queueSentryStatus } from "./sentry-events";
 import {
   createCipheriv,
   createDecipheriv,
@@ -784,6 +785,8 @@ export function createJiraService(
           })
           .returning()) as [typeof s.issue.$inferSelect];
       }
+      // Jira moved an issue that came from Sentry: tell Sentry too.
+      if (existing && row.stateId !== existing.stateId) await queueSentryStatus(tx, row.id, row.stateId);
       await setIssueTags(tx, c.projectId, row.id, tagIds);
       const sprints = await syncSprints(row.id);
       if (!existing || stable(localIssue(existing, oldTagIds)) !== stable(localIssue(row, tagIds)))
