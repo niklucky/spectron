@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { createDatabase, migrateDatabase, schema } from "@spectron/db";
 import { createId } from "@spectron/shared";
-import { createAuth, createIssueService, createPublicFetch, createSentryService } from "@spectron/backend";
+import { createAuth, createIssueService, createPublicFetch, createSentryService, responseFrom } from "@spectron/backend";
 import { createAPI } from "../src/index";
 
 const secret = "glitchtip-test-secret-at-least-32-characters";
@@ -49,6 +49,8 @@ async function fixture(t: TestContext) {
   const remote = new Map<string, Remote>();
   /** Status codes the next issue reads or writes answer with, before the fake's own answer. */
   const replies: number[] = [];
+  /** Runs while a request to GlitchTip is in flight, before it answers. */
+  const during: { hook: ((call: Call) => Promise<unknown>) | null } = { hook: null };
   const issueJson = (id: string, r: Remote) => ({
     id,
     shortId: `${r.project.toUpperCase()}-${id}`,
@@ -69,7 +71,9 @@ async function fixture(t: TestContext) {
     const target = new URL(String(input));
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : null;
-    calls.push({ url: target.toString(), method, body });
+    const call = { url: target.toString(), method, body };
+    calls.push(call);
+    if (during.hook) { const hook = during.hook; during.hook = null; await hook(call); }
     const path = target.pathname;
     const project = /^\/api\/0\/projects\/tickets\/([a-z]+)\/$/.exec(path)?.[1];
     if (project) return projectIds[project] ? Response.json({ id: projectIds[project], slug: project }) : new Response("{}", { status: 404 });
@@ -92,7 +96,7 @@ async function fixture(t: TestContext) {
   }) as typeof fetch;
   const sentry = createSentryService(db, secret, fakeFetch, webhookTestEmitter());
   const issues = createIssueService(db);
-  return { db, sentry, issues, owner, projectId, states, bug, calls, remote, replies, projectIds };
+  return { db, sentry, issues, owner, projectId, states, bug, calls, remote, replies, projectIds, during };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -424,4 +428,105 @@ test("the webhook route accepts the URL Spectron shows and nothing else", async 
   assert.equal((await post(c.webhookPath!, "{")).status, 400);
   assert.equal((await post(`/api/integrations/sentry/${c.id}`, alert("802"))).status, 403);
   assert.deepEqual((await imports(f)).map(i => i.sentryIssueId), ["801"]);
+});
+
+test("responses that can't carry a body don't break the fetch", () => {
+  for (const status of [204, 205, 304]) assert.equal(responseFrom(status, "application/json", Buffer.from("{}")).status, status);
+  assert.equal(responseFrom(101, undefined, Buffer.alloc(0)).status, 502);
+  assert.equal(responseFrom(undefined, undefined, Buffer.alloc(0)).status, 502);
+});
+
+test("alerts queued for one server are dropped when the integration moves to another", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  const other = { baseUrl: "https://other.example.com" };
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("71"));
+  // Moved before a worker reads it: the queue empties with the move.
+  await f.sentry.save(f.owner, { ...settings(f, other), id: c.id, token: "t2" });
+  assert.deepEqual(await imports(f), []);
+  // Moved while a worker reads it: what it read is not imported.
+  await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "t" });
+  await f.sentry.glitchtipWebhook(...hook((await one(f)).webhookPath), alert("72"));
+  f.remote.set("72", { status: "unresolved", project: "backend" });
+  f.during.hook = () => f.sentry.save(f.owner, { ...settings(f, other), id: c.id, token: "t3" });
+  await f.sentry.tick();
+  assert.equal((await projectIssues(f)).length, 0);
+  assert.deepEqual(await imports(f), []);
+});
+
+test("a status check that lost its claim changes nothing", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("901", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("901"));
+  await f.sentry.tick();
+  f.remote.get("901")!.status = "resolved";
+  // A new token is saved while this check waits for GlitchTip, and another worker claims the next check.
+  const theirs = new Date(Date.now() + 60_000);
+  f.during.hook = async () => {
+    await f.sentry.save(f.owner, { ...settings(f), id: c.id, token: "new-token" });
+    await f.db.update(schema.sentryIntegration).set({ nextCheckAt: theirs });
+  };
+  await due(f);
+  await f.sentry.check();
+  assert.equal((await linked(f, "901"))!.issue.stateId, f.states.open);
+  assert.equal((await one(f)).checkedAt, null);
+  // Its own check applies it.
+  await due(f);
+  await f.sentry.check();
+  assert.equal((await linked(f, "901"))!.issue.stateId, f.states.done);
+  const good = (await one(f)).checkedAt;
+  // An old check that fails after losing its claim doesn't overwrite the newer result.
+  f.replies.push(401);
+  f.during.hook = async () => { await f.db.update(schema.sentryIntegration).set({ nextCheckAt: theirs }); };
+  await due(f);
+  await f.sentry.check();
+  const after = await one(f);
+  assert.equal(after.checkError, null);
+  assert.equal(after.checkedAt, good);
+});
+
+test("a status read before a local change landed doesn't undo it", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("951", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("951"));
+  await f.sentry.tick();
+  const { issue } = (await linked(f, "951"))!;
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  await f.sentry.tick();
+  assert.equal(f.remote.get("951")!.status, "resolved");
+  // GlitchTip says "ignored", but while that answer is on its way someone here reopens the issue and it is sent.
+  f.remote.get("951")!.status = "ignored";
+  f.during.hook = async () => {
+    await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.open });
+    await f.sentry.tick();
+  };
+  await due(f);
+  await f.sentry.check();
+  const after = (await linked(f, "951"))!;
+  assert.equal(after.issue.stateId, f.states.open);
+  assert.equal(after.link.remoteStatus, "unresolved");
+});
+
+test("a slow GlitchTip read doesn't hold up status sends", async (t) => {
+  const f = await fixture(t);
+  const c = await connect(f);
+  f.remote.set("961", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("961"));
+  await f.sentry.tick();
+  const { issue } = (await linked(f, "961"))!;
+  f.remote.set("962", { status: "unresolved", project: "backend" });
+  await f.sentry.glitchtipWebhook(...hook(c.webhookPath), alert("962"));
+  // While the import of 962 waits for GlitchTip, 961 is resolved here and another tick sends it.
+  let sentMeanwhile = false;
+  f.during.hook = async (call) => {
+    assert.match(call.url, /\/issues\/962\/$/);
+    await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+    await f.sentry.tick();
+    sentMeanwhile = f.remote.get("961")!.status === "resolved";
+  };
+  await f.sentry.tick();
+  assert.equal(sentMeanwhile, true);
+  assert.equal((await projectIssues(f)).length, 2);
 });

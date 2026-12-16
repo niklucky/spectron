@@ -498,15 +498,15 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     return found?.link;
   }
 
+  /** What a link looked like before GlitchTip was read. */
+  type LinkSnapshot = Pick<typeof s.sentryIssue.$inferSelect, "remoteStatus" | "pendingStatus" | "generation">;
   /**
-   * A status read from GlitchTip at `readAt`, for a link locked by the caller. A link
-   * that changed since (a send that landed, another reading) may know better: the next
-   * reading settles it.
+   * Whether a link is as it was before a read. If not (a send landed, a local change was
+   * queued), the reading may be older than what the link knows, and the next one settles it.
+   * Compared by value, not by time: workers' clocks needn't agree.
    */
-  async function applyRead(tx: Tx, c: Integration, link: typeof s.sentryIssue.$inferSelect, status: SentryStatus | null, readAt: Date) {
-    if (!status || status === link.remoteStatus || link.updatedAt > readAt) return;
-    await applyStatus(tx, c, link, status);
-  }
+  const unchangedSince = (link: LinkSnapshot, before: LinkSnapshot) =>
+    link.remoteStatus === before.remoteStatus && link.pendingStatus === before.pendingStatus && link.generation === before.generation;
 
   const importKey = (row: { integrationId: string; sentryIssueId: string }) =>
     and(eq(s.sentryImport.integrationId, row.integrationId), eq(s.sentryImport.sentryIssueId, row.sentryIssueId));
@@ -536,7 +536,6 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     if (!claimed) return false;
     const { item, integration: c } = claimed;
     const mine = and(importKey(item), eq(s.sentryImport.nextAttemptAt, item.nextAttemptAt));
-    const readAt = new Date();
     let remote: SentryIssuePayload | null;
     try {
       remote = readIssue(await request(c, open(c.encryptedToken!, c, "token"),
@@ -570,10 +569,12 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       // Gone means another worker took it over after this lease ran out.
       const [gone] = await tx.delete(s.sentryImport).where(mine).returning();
       if (!gone || !remote || remote.id !== item.sentryIssueId || !covers(fresh, remote.projectId, remote.project)) return;
-      let link = await linkInProject(tx, fresh, remote.id);
+      // Read from another server or organization than the integration names now: its ID means another issue there.
+      if (fresh.baseUrl !== c.baseUrl || fresh.organization !== c.organization) return;
+      const link = await linkInProject(tx, fresh, remote.id);
       if (link) {
-        if (link.integrationId !== fresh.id) link = await moveLink(tx, link, fresh.id, remote.projectId ?? link.sentryProjectId);
-        await applyRead(tx, fresh, link, remote.status, readAt);
+        // Already here. Its status is the status check's to follow.
+        if (link.integrationId !== fresh.id) await moveLink(tx, link, fresh.id, remote.projectId ?? link.sentryProjectId);
         return;
       }
       // Resolved or ignored before it got here: nothing left to do about it.
@@ -600,43 +601,57 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         .limit(1)
         .for("update", { of: s.sentryIntegration, skipLocked: true });
       if (!row) return null;
-      // Also the lease: no other process reads this integration until then.
-      await tx.update(s.sentryIntegration).set({ nextCheckAt: new Date(now.getTime() + CHECK_MS) }).where(eq(s.sentryIntegration.id, row.c.id));
-      return row.c;
+      // Also the lease, and this claim's token: no other process reads this integration until then,
+      // and saving a token ends it.
+      const lease = new Date(now.getTime() + CHECK_MS);
+      await tx.update(s.sentryIntegration).set({ nextCheckAt: lease }).where(eq(s.sentryIntegration.id, row.c.id));
+      return { ...row.c, nextCheckAt: lease };
     });
     if (!c) return false;
+    const lease = c.nextCheckAt!;
+    const mine = and(eq(s.sentryIntegration.id, c.id), eq(s.sentryIntegration.nextCheckAt, lease));
     let failure: string | null = null;
+    let lost = false;
     try {
       const token = open(c.encryptedToken!, c, "token");
-      const links = await db.select({ id: s.sentryIssue.sentryIssueId, remoteStatus: s.sentryIssue.remoteStatus }).from(s.sentryIssue)
+      const links = await db.select({
+        id: s.sentryIssue.sentryIssueId,
+        remoteStatus: s.sentryIssue.remoteStatus,
+        pendingStatus: s.sentryIssue.pendingStatus,
+        generation: s.sentryIssue.generation,
+      }).from(s.sentryIssue)
         .innerJoin(s.issue, and(eq(s.issue.id, s.sentryIssue.issueId), isNull(s.issue.deletedAt)))
         .where(eq(s.sentryIssue.integrationId, c.id))
         .orderBy(asc(s.sentryIssue.sentryIssueId));
-      for (let i = 0; i < links.length && !stopped; i += CHECK_BATCH) {
-        const batch = new Map(links.slice(i, i + CHECK_BATCH).map(link => [link.id, link.remoteStatus]));
-        const readAt = new Date();
+      for (let i = 0; i < links.length && !stopped && !lost; i += CHECK_BATCH) {
+        // Taken before the request, so a reading never counts for a link that changed after it.
+        const batch = new Map(links.slice(i, i + CHECK_BATCH).map(link => [link.id, link]));
         const ids = [...batch.keys()].map(id => `id=${encodeURIComponent(id)}`).join("&");
         const rows = await request(c, token, `/organizations/${encodeURIComponent(c.organization)}/issues/?limit=${CHECK_BATCH}&${ids}`);
         if (!Array.isArray(rows)) throw new SentryApiError(0, "GlitchTip answered with something other than a list of issues.");
         for (const row of rows) {
           const remote = readIssue(row);
+          const before = remote && batch.get(remote.id);
           // Issues deleted in GlitchTip are left out of the answer, and stay as they are here.
-          if (!remote?.status || !batch.has(remote.id) || batch.get(remote.id) === remote.status) continue;
+          if (!remote?.status || !before || before.remoteStatus === remote.status || lost) continue;
           await db.transaction(async tx => {
             const [p] = await tx.select().from(s.project).where(eq(s.project.id, c.projectId)).for("update");
             const [fresh] = await tx.select().from(s.sentryIntegration).where(eq(s.sentryIntegration.id, c.id)).for("update");
-            if (!p || p.state !== "active" || !fresh?.encryptedToken) return;
+            // A new token or disconnecting ended this claim: whoever holds the next one reads again.
+            if (!fresh?.encryptedToken || fresh.nextCheckAt?.getTime() !== lease.getTime()) { lost = true; return; }
+            if (!p || p.state !== "active") return;
             const [link] = await tx.select().from(s.sentryIssue)
               .where(and(eq(s.sentryIssue.integrationId, c.id), eq(s.sentryIssue.sentryIssueId, remote.id)))
               .for("update");
-            if (link) await applyRead(tx, fresh, link, remote.status, readAt);
+            if (link && unchangedSince(link, before)) await applyStatus(tx, fresh, link, remote.status!);
           });
         }
       }
     } catch (error) {
       failure = (error instanceof Error ? error.message : "Reading GlitchTip failed.").slice(0, 500);
     }
-    await db.update(s.sentryIntegration).set({ checkedAt: new Date(), checkError: failure }).where(eq(s.sentryIntegration.id, c.id));
+    // Only while the claim holds: a newer check's outcome stays.
+    if (!lost) await db.update(s.sentryIntegration).set({ checkedAt: new Date(), checkError: failure }).where(mine);
     return true;
   }
 
@@ -650,14 +665,26 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
     } finally { checking = false; }
   }
 
+  let importing = false;
+  /** Imports the GlitchTip issues alerts named. Apart from sending, so a slow GlitchTip doesn't hold up Sentry. */
+  async function importTick() {
+    if (importing || stopped) return;
+    importing = true;
+    try {
+      for (let i = 0; i < 20 && !stopped; i++) if (!await importOne()) break;
+    } finally { importing = false; }
+  }
+
   let running = false;
   let stopped = false;
-  /** Imports the GlitchTip issues alerts named, then sends Spectron's status changes, one claimed row at a time. */
+  /** Imports what GlitchTip alerts named, and sends Spectron's status changes, one claimed row at a time. */
   async function tick() {
+    await Promise.all([importTick(), sendTick()]);
+  }
+  async function sendTick() {
     if (running || stopped) return;
     running = true;
     try {
-      for (let i = 0; i < 20 && !stopped; i++) if (!await importOne()) break;
       for (let i = 0; i < 20 && !stopped; i++) {
         // The lease outlasts the request timeout, so no other process sends this row meanwhile.
         const claimed = await db.transaction(async tx => {
@@ -739,9 +766,13 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       const newToken = input.token?.trim() ?? "";
       // GlitchTip has no client secret: Spectron makes the one in its webhook URL.
       const newSecret = kind === "sentry" ? input.clientSecret?.trim() ?? "" : "";
+      // Another organization or server: issue IDs queued for the old one would name other issues there.
+      const moved = current.organization !== organization || current.baseUrl !== baseUrl;
+      const dropQueued = (tx: Tx) => moved ? tx.delete(s.sentryImport).where(eq(s.sentryImport.integrationId, current.id)) : undefined;
       if (!current.encryptedToken && !newToken && !newSecret) {
         await db.transaction(async tx => {
           await check(tx);
+          await dropQueued(tx);
           // IDs are looked up again when connecting.
           await tx.update(s.sentryIntegration).set({ baseUrl, organization, sentryProjects: projects, sentryProjectIds: [], updatedAt: new Date() })
             .where(eq(s.sentryIntegration.id, current.id));
@@ -749,7 +780,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         return;
       }
       // Another organization or region means another Sentry integration: neither saved value carries over.
-      const same = current.organization === organization && current.baseUrl === baseUrl;
+      const same = !moved;
       const token = newToken || (current.encryptedToken && same ? open(current.encryptedToken, current, "token") : "");
       // A new GlitchTip token keeps the webhook URL, so alerts in GlitchTip keep working.
       const clientSecret = newSecret || (current.encryptedSecret && same ? open(current.encryptedSecret, current, "secret") : "")
@@ -781,6 +812,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
       if (missing.length) throw new IssueInputError(`${name} has no project ${missing.join(", ")} in ${organization}, or the token can't see it.`);
       await db.transaction(async tx => {
         await check(tx, ids);
+        await dropQueued(tx);
         await tx.update(s.sentryIntegration).set({
           actorId: actor, baseUrl, organization, sentryProjects: projects, sentryProjectIds: ids,
           encryptedToken: seal(token, current, "token"), encryptedSecret: seal(clientSecret, current, "secret"), updatedAt: new Date(),
@@ -921,7 +953,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
         stopped = true;
         clearInterval(timer);
         clearInterval(checks);
-        while (running || checking) await new Promise(resolve => setTimeout(resolve, 50));
+        while (running || importing || checking) await new Promise(resolve => setTimeout(resolve, 50));
       };
     },
   };

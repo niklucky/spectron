@@ -10,6 +10,14 @@ export class NonPublicAddressError extends Error {
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
+/** A `Response` for what the server answered. Statuses that can't carry a body get none. */
+export function responseFrom(statusCode: number | undefined, contentType: string | string[] | undefined, body: Buffer) {
+  const raw = statusCode ?? 502;
+  const status = raw < 200 || raw > 599 ? 502 : raw;
+  const empty = status === 204 || status === 205 || status === 304;
+  return new Response(empty ? null : new Uint8Array(body), { status, headers: contentType ? { "content-type": String(contentType) } : {} });
+}
+
 /**
  * A `fetch` for servers a user names, such as a self-hosted GlitchTip: HTTPS only,
  * connects only to the public address it resolved (so DNS can't be turned against
@@ -74,13 +82,9 @@ export function createPublicFetch({
           else chunks.push(chunk);
         });
         res.on("end", () => {
-          const status = res.statusCode ?? 502;
-          const type = res.headers["content-type"];
-          const empty = status === 204 || status === 304 || status < 200;
-          done(new Response(empty ? null : Buffer.concat(chunks), {
-            status: status < 200 || status > 599 ? 502 : status,
-            headers: type ? { "content-type": String(type) } : {},
-          }));
+          // Thrown in this callback, an error would escape the promise and end the process.
+          try { done(responseFrom(res.statusCode, res.headers["content-type"], Buffer.concat(chunks))); }
+          catch (error) { fail(error); }
         });
       });
       req.on("error", fail);
