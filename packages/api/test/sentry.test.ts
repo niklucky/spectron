@@ -105,7 +105,7 @@ async function linked(f: Awaited<ReturnType<typeof fixture>>, sentryIssueId: str
     .where(eq(schema.sentryIssue.sentryIssueId, sentryIssueId));
   return row;
 }
-const integrationId = (path: string) => path.split("/").pop()!;
+const integrationId = (path: string | null) => path!.split("/").pop()!;
 
 test("an integration is created first, then connected with a checked token", async (t) => {
   const f = await fixture(t);

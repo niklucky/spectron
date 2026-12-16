@@ -1421,12 +1421,15 @@ export const gitWebhookDelivery = pgTable("git_webhook_deliveries", {
  * reconnecting picks the links up again.
  */
 /**
- * One Sentry internal integration. A project can have several. It is created
- * first without credentials, so its webhook URL can go into Sentry; the token
- * and client secret come after. Disconnecting clears them and keeps the row.
+ * One Sentry internal integration, or one GlitchTip organization. A project can
+ * have several. It is created first without credentials, so its webhook URL can
+ * go into Sentry; the token and client secret come after. A GlitchTip one keeps
+ * the secret of its webhook URL in `encryptedSecret`, made when it connects.
+ * Disconnecting clears them and keeps the row.
  */
 export const sentryIntegration = pgTable("sentry_integrations", {
   id: text("id").$defaultFn(createId).primaryKey(),
+  kind: text("kind").$type<import("@spectron/shared").SentryKind>().default("sentry").notNull(),
   projectId: text("project_id").notNull().references(() => project.id, { onDelete: "restrict" }),
   /** The owner who connected Sentry; issue history records changes from Sentry as theirs. */
   actorId: text("actor_id").notNull().references(() => user.id, { onDelete: "restrict" }),
@@ -1439,10 +1442,15 @@ export const sentryIntegration = pgTable("sentry_integrations", {
   /** Sentry's IDs for those projects, looked up when connecting; slugs can be renamed. */
   sentryProjectIds: text("sentry_project_ids").array().default(sql`'{}'::text[]`).notNull(),
   lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
+  /** GlitchTip: when the status of its issues is read next. Also the lease of the worker reading it. */
+  nextCheckAt: timestamp("next_check_at", { withTimezone: true }),
+  checkedAt: timestamp("checked_at", { withTimezone: true }),
+  checkError: text("check_error"),
   ...dates(),
 }, t => [
   index("sentry_integrations_project").on(t.projectId),
   check("sentry_integrations_connected", sql`(${t.encryptedToken} IS NULL) = (${t.encryptedSecret} IS NULL)`),
+  check("sentry_integrations_kind", sql`${t.kind} IN ('sentry', 'glitchtip')`),
 ]);
 /**
  * One Sentry issue (a group of events) per Spectron issue. `pendingStatus` is a
@@ -1469,6 +1477,23 @@ export const sentryIssue = pgTable("sentry_issues", {
 }, t => [
   primaryKey({ columns: [t.integrationId, t.sentryIssueId] }),
   index("sentry_issues_pending").on(t.nextAttemptAt).where(sql`${t.pendingStatus} IS NOT NULL`),
+]);
+/**
+ * A GlitchTip issue an alert named, waiting to be read through the API and imported.
+ * `nextAttemptAt` is null once it stopped retrying; while a worker reads it, it is the lease.
+ */
+export const sentryImport = pgTable("sentry_imports", {
+  integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "cascade" }),
+  sentryIssueId: text("sentry_issue_id").notNull(),
+  /** The alert's title, shown if the import gives up. */
+  title: text("title").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  error: text("error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  primaryKey({ columns: [t.integrationId, t.sentryIssueId] }),
+  index("sentry_imports_due").on(t.nextAttemptAt),
 ]);
 export const sentryDelivery = pgTable("sentry_deliveries", {
   integrationId: text("integration_id").notNull().references(() => sentryIntegration.id, { onDelete: "cascade" }),

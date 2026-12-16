@@ -421,6 +421,13 @@
       "when": 1797258285222,
       "tag": "0059_board_rank",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797453762476,
+      "tag": "0060_glitchtip",
+      "breakpoints": true
     }
   ]
 }

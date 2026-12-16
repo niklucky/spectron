@@ -58,6 +58,7 @@ const providerDescriptions: Record<string, string> = {
   github: "Connect an account and choose the repositories this project’s agents may work in.",
   gitlab: "Connect your GitLab instance and choose the repositories this project’s agents may work in.",
   sentry: "Every new Sentry issue becomes an issue here, and resolving it on either side resolves it on the other.",
+  glitchtip: "Issues your GlitchTip alerts on become issues here, and resolving them on either side resolves them on the other.",
 };
 
 export function ProjectSettingsPage({
@@ -74,7 +75,7 @@ export function ProjectSettingsPage({
   loadIntegrations: () => Promise<IntegrationSummary[]>;
   /** Owner-only. Archives the project; the caller navigates away afterwards. */
   onArchive?: (() => Promise<void>) | undefined;
-  sentrySettings?: ReactNode;
+  sentrySettings?: (kind: "sentry" | "glitchtip") => ReactNode;
   gitSettings?: (provider: "github" | "gitlab") => ReactNode;
   localAppSettings?: ReactNode;
   externalBusy?: boolean;
@@ -168,8 +169,8 @@ export function ProjectSettingsPage({
             <JiraSettings actions={actions.jira} owner={owner} onBusyChange={setBusy} />
           ) : provider === "github" || provider === "gitlab" ? (
             gitSettings?.(provider)
-          ) : provider === "sentry" ? (
-            sentrySettings
+          ) : provider === "sentry" || provider === "glitchtip" ? (
+            sentrySettings?.(provider)
           ) : (
             <YandexSettings actions={actions.yandex} owner={owner} onBusyChange={setBusy} />
           )
