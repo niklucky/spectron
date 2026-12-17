@@ -2,10 +2,17 @@ import { webhookTestEmitter } from "./webhook-test-emitter";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { createDatabase, migrateDatabase, schema } from "@spectron/db";
 import { createId } from "@spectron/shared";
-import { createIssueService, createSentryService } from "@spectron/backend";
+import { createIssueService, createSentryService, createJiraService, createFileService } from "@spectron/backend";
+import { createTrackerService, sealToken } from "../../backend/src/integrations/tracker";
+import { encryptToken } from "../../backend/src/integrations/jira";
+import { textToAdf, type JiraIssue } from "../../backend/src/integrations/jira-client";
+import { YandexTrackerClient, YTApiError, type YTIssue } from "../../backend/src/integrations/yandex-client";
 
 const secret = "sentry-test-secret-at-least-32-characters";
 const clientSecret = "c0ffee".repeat(10);
@@ -482,4 +489,180 @@ test("a retried creation doesn't reopen an issue resolved since", async (t) => {
   const { issue } = (await linked(f, "1600"))!;
   assert.equal(issue.stateId, f.states.done);
   assert.equal((await f.db.select().from(schema.issueComment).where(eq(schema.issueComment.issueId, issue.id))).length, 0);
+});
+
+const puts = (f: Fixture) => f.calls.filter(c => c.method === "PUT").map(c => (c.body as { status: string }).status);
+
+test("a Sentry issue closed or cancelled in Yandex Tracker is closed in Sentry, and nothing echoes", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f)).webhookPath);
+  // A second finished state that Tracker's "released" maps to.
+  const released = createId();
+  await f.db.insert(schema.issueState).values({ id: released, projectId: f.projectId, name: "Released", trigger: "finished", position: 4 });
+  const secret = Buffer.alloc(32, 5).toString("base64");
+  await f.db.insert(schema.projectIntegration).values({
+    projectId: f.projectId, token: sealToken("token", secret), organizationId: "org", organizationType: "cloud", queue: "TEAM",
+    mappings: { statuses: { open: f.states.open, closed: f.states.done, released, cancelled: f.states.cancelled }, priorities: {}, fields: {}, users: {} },
+  });
+  let version = 0;
+  const stamp = () => `2026-01-01T10:${String(Math.floor(++version / 60)).padStart(2, "0")}:${String(version % 60).padStart(2, "0")}.000+0300`;
+  const remote = new Map<string, YTIssue>();
+  const status = (key: string) => ({ id: key, key, display: key });
+  class Fake extends YandexTrackerClient {
+    override async getIssue(key: string) {
+      const found = [...remote.values()].find(r => r.key === key || r.id === key);
+      if (!found) throw new YTApiError(404, "Not found", `/issues/${key}`);
+      return { ...found };
+    }
+    override async findByUnique(unique: string) { return [...remote.values()].find(r => r.unique === unique); }
+    override async createIssue(input: Parameters<YandexTrackerClient["createIssue"]>[0]) {
+      const created = { id: "r1", key: "TEAM-1", version: 1, summary: input.summary, unique: input.unique, queue: { key: "TEAM" },
+        status: status("open"), createdAt: stamp(), updatedAt: stamp() } as unknown as YTIssue;
+      remote.set(created.key, created);
+      return { ...created };
+    }
+    override async updateIssue(key: string) {
+      const found = remote.get(key)!;
+      found.updatedAt = stamp();
+      return { ...found };
+    }
+    override async getTransitions() { return ["open", "closed", "cancelled"].map(key => ({ id: `to-${key}`, to: status(key) })) as never; }
+    override async executeTransition(key: string, transitionId: string) {
+      Object.assign(remote.get(key)!, { status: status(transitionId.slice(3)), updatedAt: stamp() });
+    }
+    override async getComments() { return []; }
+    // Sentry's "happening again" comment goes to Tracker too.
+    override async createComment(_key: string, text: string) { return { id: "c1", text, createdAt: stamp(), updatedAt: stamp() } as never; }
+    override async getWorklogs() { return []; }
+    override async getAttachments() { return []; }
+  }
+  const tracker = createTrackerService(f.db, secret, () => new Fake("unused"), undefined, webhookTestEmitter());
+  const inTracker = (key: string) => Object.assign(remote.get("TEAM-1")!, { status: status(key), updatedAt: stamp() });
+
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("1600")));
+  const { issue } = (await linked(f, "1600"))!;
+  await tracker.syncIssue(f.owner, f.projectId, issue.id); // Exported to Tracker.
+  assert.equal(remote.get("TEAM-1")!.status!.key, "open");
+
+  // Closed in Tracker: the sync moves it to Done, and Sentry hears about it.
+  inTracker("closed");
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.done);
+  assert.equal((await linked(f, "1600"))!.link.pendingStatus, "resolved");
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved"]);
+  // Sentry's webhook for that change moves nothing, so nothing goes back to Tracker.
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("1600", { status: "resolved" })));
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.done);
+  assert.equal((await tracker.syncIssue(f.owner, f.projectId, issue.id)).conflict, false);
+
+  // Cancelled in Tracker: ignored in Sentry.
+  inTracker("cancelled");
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.cancelled);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored"]);
+
+  // Reopened in Sentry: Spectron follows, and Tracker gets it on the next sync.
+  await f.sentry.webhook(id, ...delivery("unresolved", sentryIssue("1600", { status: "unresolved" })));
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.open);
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal(remote.get("TEAM-1")!.status!.key, "open");
+  // Resolved in Sentry: Done in Spectron, closed in Tracker, then Tracker's workflow
+  // moves it on to Released. The import changes the state but Sentry already agrees.
+  await f.sentry.webhook(id, ...delivery("resolved", sentryIssue("1600", { status: "resolved" })));
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.done);
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal(remote.get("TEAM-1")!.status!.key, "closed");
+  inTracker("released");
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal((await linked(f, "1600"))!.issue.stateId, released);
+  assert.equal((await linked(f, "1600"))!.link.pendingStatus, null);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored"], "Nothing Sentry sent comes back to it");
+
+  // Without a Cancelled state, an archive in Sentry can only show as Finished here.
+  // Tracker moving the issue between Finished states must not turn it into resolved.
+  await f.db.update(schema.issueState).set({ deletedAt: new Date() }).where(eq(schema.issueState.id, f.states.cancelled));
+  await f.db.update(schema.projectIntegration).set({ mappings: { statuses: { open: f.states.open, closed: f.states.done, released }, priorities: {}, fields: {}, users: {} } })
+    .where(eq(schema.projectIntegration.projectId, f.projectId));
+  await f.sentry.webhook(id, ...delivery("archived", sentryIssue("1600", { status: "ignored" })));
+  assert.equal((await linked(f, "1600"))!.link.remoteStatus, "ignored");
+  inTracker("closed");
+  await tracker.syncIssue(f.owner, f.projectId, issue.id);
+  assert.equal((await linked(f, "1600"))!.issue.stateId, f.states.done);
+  assert.equal((await linked(f, "1600"))!.link.pendingStatus, null);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored"], "The archive stays");
+});
+
+test("a Sentry issue closed in Jira is resolved in Sentry", async (t) => {
+  const f = await fixture(t);
+  const id = integrationId((await connect(f)).webhookPath);
+  const root = await mkdtemp(join(tmpdir(), "spectron-sentry-jira-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const secret = "test-integration-secret-at-least-32-characters";
+  const released = createId();
+  await f.db.insert(schema.issueState).values({ id: released, projectId: f.projectId, name: "Released", trigger: "finished", position: 4 });
+  const [jiraConnection] = await f.db.insert(schema.jiraIntegration).values({
+    projectId: f.projectId, baseUrl: "https://team.atlassian.net", projectKey: "TEAM", email: "jira@example.test",
+    encryptedToken: encryptToken("token", secret), issueTypeId: "10001",
+    mappings: { statuses: { "1": f.states.open, "3": f.states.done, "4": f.states.cancelled, "5": released }, priorities: {}, fields: {}, users: {} },
+  }).returning();
+  await f.sentry.webhook(id, ...delivery("created", sentryIssue("1700")));
+  const { issue } = (await linked(f, "1700"))!;
+  const remote: JiraIssue = {
+    id: "100", key: "TEAM-1",
+    fields: { project: { key: "TEAM" }, summary: issue.title, description: textToAdf(issue.description), status: { id: "1", name: "Open" }, created: "2026-12-01T10:00:00Z" },
+  };
+  await f.db.insert(schema.integrationRecord).values({ integrationId: jiraConnection!.id, kind: "issue", localId: issue.id, externalId: remote.id });
+  await f.db.update(schema.issue).set({ externalId: remote.id, externalKey: remote.key }).where(eq(schema.issue.id, issue.id));
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/rest/api/3/issue/100") return Response.json(remote);
+    throw new Error(`Unexpected Jira request ${path}`);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = fetchBefore; });
+  const jira = createJiraService(f.db, createFileService(f.db, { root }), secret, webhookTestEmitter());
+  const reimport = async () => {
+    const row = (await linked(f, "1700"))!.issue;
+    await jira.reimportIssue(f.owner, f.projectId, row.id, row.updatedAt.toISOString());
+    return (await linked(f, "1700"))!;
+  };
+
+  remote.fields.status = { id: "3", name: "Done" };
+  assert.equal((await reimport()).issue.stateId, f.states.done);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved"]);
+  remote.fields.status = { id: "4", name: "Won't do" };
+  assert.equal((await reimport()).issue.stateId, f.states.cancelled);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored"]);
+  // A status change made here that Sentry refused stays given up: re-importing the
+  // same status, or another state with the same Sentry status, doesn't try again.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.done });
+  f.replies.push(403);
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved"]);
+  assert.equal((await linked(f, "1700"))!.link.nextAttemptAt, null);
+  remote.fields.status = { id: "3", name: "Done" };
+  assert.equal((await reimport()).link.nextAttemptAt, null);
+  remote.fields.status = { id: "5", name: "Released" };
+  const after = await reimport();
+  assert.equal(after.issue.stateId, released);
+  assert.equal(after.link.nextAttemptAt, null);
+  assert.equal(after.link.pendingStatus, "resolved");
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved"]);
+  // A status still queued that the issue no longer has is replaced, even by a move
+  // within one Sentry status. Here an import from before this change moved it from
+  // Cancelled to Done without queueing anything.
+  await f.issues.update(f.owner, { projectId: f.projectId, id: issue.id, stateId: f.states.cancelled });
+  assert.equal((await linked(f, "1700"))!.link.pendingStatus, "ignored");
+  await f.db.update(schema.issue).set({ stateId: f.states.done }).where(eq(schema.issue.id, issue.id));
+  remote.fields.status = { id: "5", name: "Released" };
+  assert.equal((await reimport()).link.pendingStatus, "resolved");
+  await f.sentry.tick();
+  assert.deepEqual(puts(f), ["resolved", "ignored", "resolved", "resolved"]);
 });

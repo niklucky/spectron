@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { schema as s, type Database } from "@spectron/db";
 import type { IssueTrigger, SentryStatus } from "@spectron/shared";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -38,4 +38,24 @@ export async function queueSentryStatus(tx: Tx, issueId: string, stateId: string
     .update(s.sentryIssue)
     .set({ pendingStatus: status, generation: sql`${s.sentryIssue.generation} + 1`, attempts: 0, error: null, nextAttemptAt: new Date(), updatedAt: new Date() })
     .where(and(eq(s.sentryIssue.integrationId, link.link.integrationId), eq(s.sentryIssue.sentryIssueId, link.link.sentryIssueId)));
+}
+
+/**
+ * Called by the Jira and Yandex Tracker imports, inside the import's transaction,
+ * after they moved an issue from one state to another. A move within one Sentry
+ * status (Done → Released) tells Sentry nothing, and must not undo an archive that
+ * Spectron could only show as a Finished state, or retry a send that gave up.
+ * It still replaces a different status that is queued: the issue no longer has it.
+ */
+export async function queueSyncedSentryStatus(tx: Tx, issueId: string, fromStateId: string, toStateId: string) {
+  if (fromStateId === toStateId) return;
+  const states = await tx.select({ id: s.issueState.id, trigger: s.issueState.trigger }).from(s.issueState)
+    .where(inArray(s.issueState.id, [fromStateId, toStateId]));
+  const from = states.find(state => state.id === fromStateId), to = states.find(state => state.id === toStateId);
+  if (from && to && sentryStatusFor(from.trigger) === sentryStatusFor(to.trigger)) {
+    const [link] = await tx.select({ pendingStatus: s.sentryIssue.pendingStatus }).from(s.sentryIssue)
+      .where(eq(s.sentryIssue.issueId, issueId)).for("update");
+    if (!link?.pendingStatus || link.pendingStatus === sentryStatusFor(to.trigger)) return;
+  }
+  await queueSentryStatus(tx, issueId, toStateId);
 }

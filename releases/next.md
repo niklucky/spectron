@@ -15,3 +15,4 @@ Projects that use a self-hosted GlitchTip can connect it in **Project settings â
 ## Smaller improvements
 
 - Board columns now follow the order you set for statuses in project settings. Before, the board grouped statuses by type (open, in progress, blocked, finished, cancelled) and used your order only within each group.
+- When an issue that came from Sentry or GlitchTip is closed or cancelled in Jira or Yandex Tracker, the error is now marked resolved or ignored there too. Before, only a status change made in Spectron got back to them.
