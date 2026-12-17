@@ -15,6 +15,7 @@ import {
   type AICredentialCheck,
   createExportService,
   createSentryService,
+  createPublicFetch,
   createTrackerService,
   createFieldService,
   createSprintService,
@@ -105,7 +106,7 @@ export function createAPI(
   const sprints = createSprintService(db, emitter);
   const jira = createJiraService(db, files, integrationSecret, emitter);
   const exports = createExportService(db, jira, tracker);
-  const sentry = createSentryService(db, integrationSecret, undefined, emitter);
+  const sentry = createSentryService(db, integrationSecret, undefined, emitter, { glitchtipFetch: createPublicFetch({ dns: gitProviderDNS }) });
   const projects = createProjectService(db);
   const invitations = createInvitationService(db, {
     appURL,
@@ -135,7 +136,7 @@ export function createAPI(
               ? 3 * 1024 * 1024
               // A 128×128 RGBA PNG can exceed the small default once base64-encoded.
               : c.req.path === "/api/auth/update-user" ? 128 * 1024
-              : c.req.path.startsWith("/api/git/webhooks/") || c.req.path.startsWith("/api/integrations/sentry/") ? 1024 * 1024 : 16 * 1024,
+              : c.req.path.startsWith("/api/git/webhooks/") || c.req.path.startsWith("/api/integrations/sentry/") || c.req.path.startsWith("/api/integrations/glitchtip/") ? 1024 * 1024 : 16 * 1024,
           // Hono's default throws, which the error handler below would turn into a 500.
           onError: (c: Context) =>
             c.req.path.startsWith("/api/v1/")
@@ -183,6 +184,16 @@ export function createAPI(
       if (error instanceof ProjectAccessError) return c.json({ error: "Webhook rejected" }, 403);
       if (error instanceof IssueInputError) return c.json({ error: "Webhook rejected" }, 400);
       console.error("Sentry webhook failed.");
+      return c.json({ error: "Try again later" }, 503);
+    }
+  });
+  // GlitchTip alerts: unsigned, so the path carries the integration's secret. GlitchTip doesn't retry.
+  api.post("/api/integrations/glitchtip/:integrationId/:secret", async c => {
+    try { await sentry.glitchtipWebhook(c.req.param("integrationId"), c.req.param("secret"), await c.req.text()); return c.json({ accepted: true }); }
+    catch (error) {
+      if (error instanceof ProjectAccessError) return c.json({ error: "Webhook rejected" }, 403);
+      if (error instanceof IssueInputError) return c.json({ error: "Webhook rejected" }, 400);
+      console.error("GlitchTip webhook failed.");
       return c.json({ error: "Try again later" }, 503);
     }
   });

@@ -53,6 +53,7 @@ export { startTrackerScheduler } from "./integrations/tracker-scheduler";
 export { YTApiError as TrackerRequestError } from "./integrations/yandex-client";
 export { createExportService, type ExportService } from "./integrations/export-sync";
 export { createSentryService, type SentryService } from "./integrations/sentry";
+export { createPublicFetch, responseFrom } from "./network/public-fetch";
 
 export { createGitService, type GitService } from "./git/service";
 export { createGitAdapterFactory, type GitAdapterFactory, type GitAdapter } from "./git/provider";

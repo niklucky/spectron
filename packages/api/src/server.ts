@@ -14,6 +14,7 @@ import {
   createAgentWorker, createDockerAgentRuntime, createGitAdapterFactory, createGitTransport,
   createExportService,
   createSentryService,
+  createPublicFetch,
   createTrackerService,
   startTrackerScheduler,
   createFileService,
@@ -105,7 +106,7 @@ const jira = createJiraService(db, files, apiOptions.integrationSecret, webhookE
 const tracker = createTrackerService(db, undefined, undefined, files, webhookEmitter);
 const stopScheduler = createJiraScheduler(db, jira).start();
 const stopTracker = startTrackerScheduler(tracker);
-const stopSentry = createSentryService(db, apiOptions.integrationSecret, undefined, webhookEmitter).start();
+const stopSentry = createSentryService(db, apiOptions.integrationSecret, undefined, webhookEmitter, { glitchtipFetch: createPublicFetch({ dns: apiOptions.gitProviderDNS }) }).start();
 const stopExports = createExportService(db, jira, tracker).start();
 const stopWebhooks = webhookOptions && process.env.SPECTRON_WEBHOOKS_WORKER_ENABLED !== "false"
   ? createWebhookWorker(db, webhookOptions, { connectionString }).start()

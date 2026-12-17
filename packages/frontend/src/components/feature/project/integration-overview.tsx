@@ -29,6 +29,7 @@ export const integrationProviders = [
   { id: "gitlab", name: "GitLab", description: "Repositories from your own GitLab instance, for agents." },
   { id: "github", name: "GitHub", description: "Repositories your project’s agents can work in." },
   { id: "sentry", name: "Sentry", description: "New errors arrive as issues; resolving syncs both ways." },
+  { id: "glitchtip", name: "GlitchTip", description: "Errors your GlitchTip alerts on arrive as issues; resolving syncs both ways." },
 ] as const;
 export const integrationName = (provider: string) =>
   integrationProviders.find((p) => p.id === provider)?.name ?? provider;
@@ -42,7 +43,7 @@ function host(url: string) {
 }
 function lastSync(connection: IntegrationSummary) {
   if (connection.provider === "github" || connection.provider === "gitlab") return null;
-  if (connection.provider === "yandex" || connection.provider === "sentry") return null;
+  if (connection.provider === "yandex" || connection.provider === "sentry" || connection.provider === "glitchtip") return null;
   return connection.lastSyncAt ? `Last sync ${formatDateTime(connection.lastSyncAt)}` : "Never synced";
 }
 
@@ -167,6 +168,12 @@ export function IntegrationLogo({ provider, size = "md", className = "" }: { pro
     return (
       <span className={box} aria-hidden="true">
         <img className={cn(img, "scale-[2.4]")} src="/assets/integrations/gitlab.svg" alt="" />
+      </span>
+    );
+  if (provider === "glitchtip")
+    return (
+      <span className={box} aria-hidden="true">
+        <img className={cn(img, "scale-90")} src="/assets/integrations/glitchtip.svg" alt="" />
       </span>
     );
   if (provider === "jira" || provider === "yandex")

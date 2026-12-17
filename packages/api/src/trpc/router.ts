@@ -26,6 +26,7 @@ import {
   projectFieldTypes,
   normalizeProjectURL,
   apiTokenLifetimes,
+  sentryKinds,
 } from "@spectron/shared";
 import type { Context } from "./context";
 
@@ -139,6 +140,8 @@ const issueScope = z.object({ projectId: applicationId }).strict();
 const issueRef = issueScope.extend({ id: applicationId });
 const sprintDate = z.iso.datetime({ offset: true }).nullable();
 const sentrySettings = issueScope.extend({
+  /** Used when creating; an integration keeps its kind. */
+  kind: z.enum(sentryKinds).optional(),
   baseUrl: z.string().trim().max(200),
   organization: z.string().trim().min(1).max(64),
   projects: z.array(z.string().trim().min(1).max(64)).max(100),
