@@ -730,7 +730,7 @@ export function ComposerShell({
     <form
       {...props}
       className={cn(
-        "relative mx-auto w-full max-w-[764px] rounded-2xl bg-surface shadow-soft hairline transition-shadow focus-within:border-line focus-within:shadow-pop",
+        "@container/composer relative mx-auto w-full max-w-[764px] rounded-2xl bg-surface shadow-soft hairline transition-shadow focus-within:border-line focus-within:shadow-pop",
         className,
       )}
     >
@@ -762,7 +762,7 @@ export function SendButton({
       aria-label={label}
       title={label}
       disabled={disabled}
-      className="ml-1 grid size-[30px] place-items-center rounded-full bg-accent text-white transition hover:not-disabled:brightness-105 disabled:opacity-35"
+      className="ml-auto grid size-[30px] shrink-0 @min-[430px]/composer:ml-1 place-items-center rounded-full bg-accent text-white transition hover:not-disabled:brightness-105 disabled:opacity-35"
     >
       <Icon name="arrow" size={15} strokeWidth={2.2} />
     </button>

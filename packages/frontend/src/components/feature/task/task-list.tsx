@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { issueSnoozed, type IssueSettings } from "@spectron/shared";
 import { ProjectMark } from "../project";
-import { TaskFiltersSelect, type TaskFilters } from "./task-filters";
+import { taskFilterCount, TaskFiltersSelect, type TaskFilters } from "./task-filters";
 import { Icon } from "../../ui/icon";
 import { IconButton } from "../../ui/button";
 import { ListGroup } from "../../ui/list";
@@ -182,14 +182,7 @@ export function TaskList({
 }: TaskListProps) {
   const current = projects.find((p) => p.id === project);
   const projectName = current?.name || "Project";
-  const filtered =
-    !!query ||
-    filter.values.length > 0 ||
-    !!filter.typeIds?.length ||
-    filter.deleted ||
-    !!filter.projectIds?.length ||
-    !!filter.dateFrom ||
-    !!filter.dateTo;
+  const filtered = !!query || taskFilterCount(filter) > 0;
   // Lives here, not in the row: a row can leave the list (its snooze ends) while the form is open.
   const [customSnooze, setCustomSnooze] = useState<TaskListItem | null>(null);
   const activeTasks: TaskListItem[] = [];

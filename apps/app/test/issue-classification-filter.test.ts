@@ -15,12 +15,14 @@ const settings: Record<string, IssueSettings> = {
   first: {
     issueTypes: [option("first", "bug"), option("first", "story")],
     states: [state("first", "todo", "opened"), state("first", "done", "finished")],
-    priorities: [],
+    priorities: [option("first", "urgent"), option("first", "low")],
+    tags: [option("first", "ui"), option("first", "api")],
   },
   second: {
     issueTypes: [option("second", "task")],
     states: [state("second", "ready", "opened"), state("second", "shipped", "finished")],
-    priorities: [],
+    priorities: [option("second", "high")],
+    tags: [option("second", "mobile")],
   },
   third: {
     states: [state("third", "queue", "opened")],
@@ -28,9 +30,9 @@ const settings: Record<string, IssueSettings> = {
   },
 };
 
-const first = { projectId: "first", issueTypeId: "bug", stateId: "todo", statusTrigger: "opened" } as const;
-const second = { projectId: "second", stateId: "ready", statusTrigger: "opened" } as const;
-const third = { projectId: "third", issueTypeId: null, stateId: "queue", statusTrigger: "opened" } as const;
+const first = { projectId: "first", issueTypeId: "bug", stateId: "todo", statusTrigger: "opened", priorityId: null } as const;
+const second = { projectId: "second", stateId: "ready", statusTrigger: "opened", priorityId: null } as const;
+const third = { projectId: "third", issueTypeId: null, stateId: "queue", statusTrigger: "opened", priorityId: null } as const;
 
 test("Flow includes issues from projects with no selected types, including untyped issues", () => {
   const matches = createIssueClassificationFilter({ field: "trigger", values: ["opened"], typeIds: ["bug"] }, settings);
@@ -69,6 +71,33 @@ test("Without Flow settings, explicit type and state selections still restrict t
   assert.ok(matches(first));
   assert.ok(!matches({ ...first, issueTypeId: null }));
   assert.ok(!matches({ ...first, stateId: "done", statusTrigger: "finished" }));
+});
+
+test("Board matches any selected tag and any selected priority, requiring both groups", () => {
+  const matches = createIssueClassificationFilter({
+    field: "trigger", values: ["opened"], priorityIds: ["urgent", "low"], tagIds: ["ui", "api"],
+  });
+  const tagged = { ...first, priorityId: "urgent", tagIds: ["other", "api"] };
+
+  assert.ok(matches(tagged));
+  assert.ok(matches({ ...tagged, priorityId: "low", tagIds: ["ui"] }));
+  assert.ok(!matches({ ...tagged, priorityId: null }));
+  assert.ok(!matches({ ...tagged, priorityId: "medium" }));
+  assert.ok(!matches({ ...tagged, tagIds: ["other"] }));
+  assert.ok(!matches({ ...first, priorityId: "urgent" }));
+  assert.ok(!matches({ ...tagged, statusTrigger: "finished" }));
+});
+
+test("Flow scopes priorities and tags independently to their projects", () => {
+  const matches = createIssueClassificationFilter({
+    field: "trigger", values: [], priorityIds: ["urgent"], tagIds: ["mobile"],
+  }, settings);
+
+  assert.ok(matches({ ...first, priorityId: "urgent" }));
+  assert.ok(!matches({ ...first, priorityId: "low" }));
+  assert.ok(matches({ ...second, tagIds: ["mobile"] }));
+  assert.ok(!matches({ ...second, tagIds: [] }));
+  assert.ok(matches(third));
 });
 
 test("The sprint filter treats closed sprints as history", () => {

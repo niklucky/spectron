@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { compareSprints, issueTriggers, type IssueSettings } from "@spectron/shared";
 import { Icon } from "../../ui/icon";
+import { OptionMark } from "../../ui/option";
 import { Button } from "../../ui/button";
 import { resolveDatePeriod } from "./date-period";
 import { cn } from "../../ui/cn";
@@ -11,6 +12,8 @@ export type TaskFilters = {
   field: "trigger" | "state" | "type";
   values: string[];
   typeIds?: string[];
+  priorityIds?: string[];
+  tagIds?: string[];
   /** `active`, `none` (in no planned or active sprint), or a sprint's id. */
   sprint?: string;
   projectIds?: string[];
@@ -39,6 +42,21 @@ export function defaultTaskFiltersForView(isFlow: boolean): TaskFilters {
 const openTriggers = ["opened", "in_progress", "blocked"];
 /** The Gantt starts with work that is still planned: finished and cancelled issues are a filter away. */
 export const defaultGanttFilters: TaskFilters = { ...defaultTaskFilters, values: openTriggers };
+
+const optionGroups = [
+  { label: "Issue types", kind: "type", options: "issueTypes", field: "typeIds", plural: "types" },
+  { label: "Priority", kind: "priority", options: "priorities", field: "priorityIds", plural: "priorities" },
+  { label: "Tags", kind: "tag", options: "tags", field: "tagIds", plural: "tags" },
+] as const;
+
+export function taskFilterCount(value: TaskFilters) {
+  return value.values.length +
+    optionGroups.reduce((count, group) => count + (value[group.field]?.length ?? 0), 0) +
+    (value.projectIds?.length ?? 0) +
+    (value.sprint ? 1 : 0) +
+    (value.dateFrom || value.dateTo ? 1 : 0) +
+    (value.deleted ? 1 : 0);
+}
 
 const check = "inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-sm text-ink hover:bg-surface-2 [&_input]:accent-accent";
 const select = "h-7 rounded-md bg-surface px-2 text-sm text-ink hairline focus:outline-none";
@@ -75,33 +93,44 @@ export function TaskFiltersSelect({
     // Placed for the layout it opened in: crossing to the other one puts it away.
     if (panel.current?.matches(":popover-open")) panel.current.hidePopover();
   }, [phone]);
-  const toggle = (id: string) =>
-    onChange({
-      ...value,
-      values: value.values.includes(id) ? value.values.filter((v) => v !== id) : [...value.values, id],
-    });
-  const active =
-    value.values.length + (value.typeIds?.length ?? 0) + (value.projectIds?.length ?? 0) + (value.sprint ? 1 : 0) + (value.dateFrom || value.dateTo ? 1 : 0) + (value.deleted ? 1 : 0);
+  const toggle = (field: "values" | "projectIds" | typeof optionGroups[number]["field"], id: string) => {
+    const ids = value[field] ?? [];
+    onChange({ ...value, [field]: ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id] });
+  };
+  const active = taskFilterCount(value);
   // One project's sprints can be picked by name; across projects only "active" and "none" mean something.
   const sprints = (projects.length === 1 && !isFlow ? settings[projects[0]!.id]?.sprints ?? [] : []).filter((sprint) => !sprint.deletedAt).sort(compareSprints);
   const hasSprints = projects.some((project) => settings[project.id]?.sprints?.some((sprint) => !sprint.deletedAt));
   const sprintSummary = value.sprint === "active" ? "Active sprint" : value.sprint === "none" ? "No sprint" : value.sprint ? sprints.find((sprint) => sprint.id === value.sprint)?.name ?? "Sprint" : "";
   const openOnly = value.field === "trigger" && value.values.length === openTriggers.length && openTriggers.every((trigger) => value.values.includes(trigger));
   // "Only deleted" changes what every other choice means, so it names the button first.
-  const summary = value.deleted
+  const statusSummary = value.deleted
     ? "Deleted issues"
     : openOnly
       ? "Open issues"
       : value.values.length
         ? `${value.values.length} ${value.field === "trigger" ? "triggers" : value.field === "type" ? "types" : "states"}`
         : emptyLabel;
+  const summary = [
+    statusSummary,
+    ...optionGroups.map(({ field, options, plural, label }) => {
+      const ids = value[field];
+      if (!ids?.length) return "";
+      if (ids.length > 1) return `${ids.length} ${plural}`;
+      return Object.values(settings).flatMap(project => project[options] ?? []).find(option => option.id === ids[0])?.name ?? label;
+    }),
+    sprintSummary,
+    value.projectIds?.length ? `${value.projectIds.length} projects` : "",
+    value.dateFrom || value.dateTo ? "Date range" : "",
+  ].filter(Boolean).join(" · ");
   return (
     <>
       <button
         ref={button}
         type="button"
         className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink max-[700px]:h-8",
+          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-3 hover:text-ink max-[700px]:h-8",
+          compact && "shrink-0",
           active ? "font-medium text-accent-ink" : "text-ink-3",
         )}
         aria-label="Filter tasks"
@@ -116,13 +145,7 @@ export function TaskFiltersSelect({
       >
         <Icon name="filter" size={compact ? 15 : 13} />
         {compact ? (active > 0 && <span className="tabular-nums">{active}</span>) : (
-          <>
-            {summary}
-            {value.typeIds?.length ? ` · ${value.typeIds.length === 1 ? Object.values(settings).flatMap((s) => s.issueTypes ?? []).find((t) => t.id === value.typeIds![0])?.name ?? "Type" : `${value.typeIds.length} types`}` : ""}
-            {sprintSummary ? ` · ${sprintSummary}` : ""}
-            {value.projectIds?.length ? ` · ${value.projectIds.length} projects` : ""}
-            {value.dateFrom || value.dateTo ? " · Date range" : ""}
-          </>
+          <span className="truncate" title={summary}>{summary}</span>
         )}
       </button>
       <div
@@ -149,7 +172,7 @@ export function TaskFiltersSelect({
               {projects.map((project) => (
                 <label key={project.id} className={check}>
                   <input type="checkbox" checked={value.projectIds?.includes(project.id) ?? false}
-                    onChange={() => onChange({ ...value, projectIds: value.projectIds?.includes(project.id) ? value.projectIds.filter((id) => id !== project.id) : [...(value.projectIds ?? []), project.id] })} />
+                    onChange={() => toggle("projectIds", project.id)} />
                   {project.name}
                 </label>
               ))}
@@ -169,7 +192,7 @@ export function TaskFiltersSelect({
             {value.field === "trigger"
               ? issueTriggers.map((trigger) => (
                   <label key={trigger} className={check}>
-                    <input type="checkbox" checked={value.values.includes(trigger)} onChange={() => toggle(trigger)} />
+                    <input type="checkbox" checked={value.values.includes(trigger)} onChange={() => toggle("values", trigger)} />
                     {trigger.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())}
                   </label>
                 ))
@@ -179,7 +202,7 @@ export function TaskFiltersSelect({
                     <div className="flex flex-wrap gap-1">
                       {((value.field === "type" ? settings[project.id]?.issueTypes : settings[project.id]?.states) ?? []).map((state) => (
                         <label key={state.id} className={check}>
-                          <input type="checkbox" checked={value.values.includes(state.id)} onChange={() => toggle(state.id)} />
+                          <input type="checkbox" checked={value.values.includes(state.id)} onChange={() => toggle("values", state.id)} />
                           {state.name}{state.deletedAt ? " (removed)" : ""}
                         </label>
                       ))}
@@ -193,26 +216,34 @@ export function TaskFiltersSelect({
               : "Any selected state matches."}
           </p>
         </div>
-        <div className="mb-3" role="group" aria-label="Issue types">
-          <div className="label-caps mb-1">Issue types</div>
-          {projects.map((project) => (
-            <fieldset key={project.id} className="min-w-0 border-0 p-0">
-              {projects.length > 1 && <legend className="mb-0.5 text-xs text-ink-3">{project.name}</legend>}
-              <div className="flex flex-wrap gap-1">
-                {(settings[project.id]?.issueTypes ?? []).map((type) => (
-                  <label key={type.id} className={check}>
-                    <input type="checkbox" checked={value.typeIds?.includes(type.id) ?? false}
-                      onChange={() => onChange({ ...value, typeIds: value.typeIds?.includes(type.id) ? value.typeIds.filter((id) => id !== type.id) : [...(value.typeIds ?? []), type.id] })} />
-                    {type.name}{type.deletedAt ? " (removed)" : ""}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          ))}
-          <p className="mt-1 text-xs text-ink-3">
-            {isFlow ? "Leave a project’s types unchecked to include issues with any type or no type." : "Leave empty for all types."}
-          </p>
-        </div>
+        {optionGroups.map(({ label, field, kind, options }) => {
+          const available = projects.filter(project => settings[project.id]?.[options]?.length);
+          if (!available.length) return null;
+          return (
+            <div key={field} className="mb-3" role="group" aria-label={label}>
+              <div className="label-caps mb-1">{label}</div>
+              {available.map(project => (
+                <fieldset key={project.id} className="min-w-0 border-0 p-0">
+                  {projects.length > 1 && <legend className="mb-0.5 text-xs text-ink-3">{project.name}</legend>}
+                  <div className="flex flex-wrap gap-1">
+                    {settings[project.id]?.[options]?.map(option => (
+                      <label key={option.id} className={check}>
+                        <input type="checkbox" checked={value[field]?.includes(option.id) ?? false}
+                          onChange={() => toggle(field, option.id)} />
+                        <OptionMark kind={kind} option={option} size={13} />
+                        <span className="min-w-0 wrap-anywhere">{option.name}{option.deletedAt ? " (removed)" : ""}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              ))}
+              {kind === "tag" && <p className="mt-1 text-xs text-ink-3">Any selected tag matches.</p>}
+            </div>
+          );
+        })}
+        {isFlow && projects.length > 1 && (
+          <p className="mb-3 text-xs text-ink-3">Types, priorities and tags only filter the project you select them in.</p>
+        )}
         {(hasSprints || value.sprint) && (
           <div className="mb-3">
             <label className="flex items-center justify-between gap-3">

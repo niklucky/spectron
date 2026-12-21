@@ -1,3 +1,4 @@
+import { useMarkdownToolbar } from "./markdown-toolbar";
 import { formatDateTime } from "../../../lib/date-format";
 import { AttachmentMarkdown } from "./attachment-markdown";
 import { clipboardFiles, fileLink, uploadedLinkInsertion } from "./attachment-input";
@@ -219,6 +220,11 @@ export function CommentEditor({
   const area = useRef<HTMLTextAreaElement>(null),
     upload = useRef<HTMLInputElement>(null),
     active = useRef(true);
+  const markdown = useMarkdownToolbar(area, ({ text, mentions, start }) => {
+    setDraft({ text, mentions });
+    setCaret(start);
+    setDismissed(true);
+  }, { mentions: draft.mentions, disabled: busy || voice.listening, enterSends: true });
   useEffect(() => {
     active.current = true;
     return () => {
@@ -319,6 +325,7 @@ export function CommentEditor({
           )) : <p className="px-2.5 py-2 text-sm text-ink-3">No matching people.</p>}
         </div>
       )}
+      {markdown.toolbar}
       <textarea
         ref={area}
         aria-label="Edit message"
@@ -345,6 +352,7 @@ export function CommentEditor({
         }}
         onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
         onKeyDown={(event) => {
+          markdown.onKeyDown(event);
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !match) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();

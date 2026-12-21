@@ -22,7 +22,7 @@ import { usePhone } from "../../../hooks/use-phone";
 import { sprintPeriod } from "../sprint/sprint-format";
 import type { ParentRef } from "../task/issue-parent";
 import { QuickSearch } from "../task/quick-search";
-import { TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
+import { taskFilterCount, TaskFiltersSelect, type TaskFilters } from "../task/task-filters";
 import type { Project, TaskListItem } from "../task/types";
 import { BoardCard } from "./board-card";
 
@@ -147,14 +147,7 @@ export function IssueBoard({
   const [revealed, setRevealed] = useState<Record<string, number>>({});
   useEffect(() => setRevealed({}), [project.id, doneLimit]);
 
-  const filtered =
-    !!query ||
-    filter.values.length > 0 ||
-    !!filter.typeIds?.length ||
-    filter.deleted ||
-    !!filter.sprint ||
-    !!filter.dateFrom ||
-    !!filter.dateTo;
+  const filtered = !!query || taskFilterCount(filter) > 0;
   const sprints = settings?.sprints;
   const openSprints = useMemo(
     () => (sprints ?? []).filter((sprint) => !sprint.deletedAt && sprint.state !== "closed").sort(compareSprints),
