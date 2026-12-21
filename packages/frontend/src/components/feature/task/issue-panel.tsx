@@ -5,7 +5,7 @@ import { AttachmentGallery } from "./attachment-gallery";
 import { ISSUE_TITLE_MAX_LENGTH, equalJson, type IssueAttachmentSummary } from "@spectron/shared";
 import { Menu } from "../../ui/menu";
 import { OptionMark } from "../../ui/option";
-import { AttachmentMarkdown } from "./attachment-markdown";
+import { DescriptionText, InlineDescription, type DescriptionLocation } from "./inline-description";
 import { useDraftFiles } from "./draft-files";
 import { fileDropOutline, useFileDrop } from "./use-file-drop";
 import { useFlowRevision, watchFlowQuery } from "./flow-updates";
@@ -152,8 +152,16 @@ export function IssuePanel({
   // On a phone the details cover the conversation, so each issue starts on its conversation.
   const [phoneDetails, setPhoneDetails] = useState(false);
   useEffect(() => setPhoneDetails(false), [issue.id]);
-  const detailsOpen = phone ? phoneDetails : drawer;
-  const showDetails = (open: boolean) => (phone ? setPhoneDetails(open) : toggleDrawer(open));
+  const [descriptionEditor, setDescriptionEditor] = useState<DescriptionLocation | null>(null);
+  const detailsOpen = (phone ? phoneDetails : drawer) || descriptionEditor === "details";
+  const showDetails = (open: boolean) => {
+    const toggle = () => {
+      if (!open && descriptionEditor === "details") setDescriptionEditor(null);
+      if (phone) setPhoneDetails(open);
+      else toggleDrawer(open);
+    };
+    if (open || descriptionEditor !== "details" || canLeave(toggle)) toggle();
+  };
   // The page takes focus when it opens and hands it back to the header when it closes.
   const detailsPage = useRef<HTMLElement>(null);
   const detailsOpener = useRef<HTMLButtonElement>(null);
@@ -190,9 +198,13 @@ export function IssuePanel({
   const startEdit = () => {
     // Asked again while the form is open (it can float over the conversation): the form keeps the version it started from.
     if (editing) return;
-    draftFiles.reset();
-    editBaseline.current = issue;
-    setEditing(true);
+    const open = () => {
+      setDescriptionEditor(null);
+      draftFiles.reset();
+      editBaseline.current = issue;
+      setEditing(true);
+    };
+    if (!descriptionEditor || canLeave(open)) open();
   };
   const [drawerWidth, setDrawerWidth] = useState(readDetailsWidth);
   const clampDrawer = (width: number) => Math.round(Math.max(detailsWidth.min, Math.min(detailsWidth.max, width)));
@@ -216,6 +228,17 @@ export function IssuePanel({
     cause => setAttachmentError(cause instanceof Error ? cause.message : "Could not load attachments."),
   ), [actions.files, issue.projectId, issue.id, localRevision, live]);
   const descriptionFiles = attachments.filter((file) => file.inDescription);
+  const renderDescription = (location: DescriptionLocation) => {
+    if (descriptionEditor === location) return (
+      <InlineDescription issue={issue} files={descriptionFiles} actions={actions}
+        onClose={() => setDescriptionEditor(null)} onUploaded={() => setReload(n => n + 1)} />
+    );
+    const edit = () => {
+      const open = () => setDescriptionEditor(location);
+      if (!descriptionEditor || canLeave(open)) open();
+    };
+    return <DescriptionText issue={issue} files={descriptionFiles} onEdit={issue.deletedAt || editing ? undefined : edit} />;
+  };
   const state = settings.states.find((s) => s.id === issue.stateId);
   const priority = settings.priorities.find((s) => s.id === issue.priorityId);
   const parent = issues.find((i) => i.id === issue.parentId);
@@ -426,6 +449,14 @@ export function IssuePanel({
       setBusy(false);
     }
   };
+  const toggleDeleted = async () => {
+    setDescriptionEditor(null);
+    setBusy(true);
+    setError("");
+    try { await actions.setDeleted(issue, !issue.deletedAt); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save issue."); }
+    finally { setBusy(false); }
+  };
   const menuItems = [
     { label: "Refresh chat", icon: "refresh" as const, onSelect: () => setReload((n) => n + 1) },
     { label: "Copy issue link", icon: "link" as const, onSelect: onCopy },
@@ -445,11 +476,8 @@ export function IssuePanel({
     ...(!issue.deletedAt && actions.syncTracker && actions.canPublishTracker?.(issue.projectId)
       ? [{ label: issue.trackerKey ? "Sync with Yandex Tracker" : "Create in Yandex Tracker", icon: "external" as const, onSelect: () => void syncTracker() }]
       : []),
-    { label: issue.deletedAt ? "Restore issue" : "Delete issue", icon: "trash" as const, danger: !issue.deletedAt, onSelect: async () => {
-        setBusy(true); setError("");
-        try { await actions.setDeleted(issue, !issue.deletedAt); }
-        catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save issue."); }
-        finally { setBusy(false); }
+    { label: issue.deletedAt ? "Restore issue" : "Delete issue", icon: "trash" as const, danger: !issue.deletedAt, onSelect: () => {
+        if (!descriptionEditor || canLeave(toggleDeleted)) void toggleDeleted();
       } },
   ];
   const snoozed = issue.snooze && issueSnoozed(issue) ? issue.snooze : null;
@@ -545,7 +573,7 @@ export function IssuePanel({
       aria-label={`${issue.key} issue`} {...dropHandlers}>
       {frame(<>
       {/* Under the phone's details page the conversation is out of reach, for a keyboard too. */}
-      <div inert={phone && phoneDetails} className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
+      <div inert={phone && detailsOpen} className="@container/chat relative flex min-w-0 flex-1 flex-col" data-view={detail}>
         <header data-peek-drag className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center gap-2.5 py-2.5 pr-3.5 pl-5 glass max-[700px]:gap-1 max-[700px]:py-1.5 max-[700px]:pr-1.5 max-[700px]:pl-3">
           {onClose
             ? <PeekControls onClose={onClose} closeLabel="Close issue" />
@@ -610,7 +638,7 @@ export function IssuePanel({
                   onUnsnooze={() => void actions.snooze!.unsnooze(issue.projectId, issue.id)}
                 />
               )}
-              <IconButton icon="panel" label={drawer ? "Hide issue details" : "Show issue details"} active={drawer} onClick={() => toggleDrawer(!drawer)} />
+              <IconButton icon="panel" label={drawer ? "Hide issue details" : "Show issue details"} active={drawer} onClick={() => showDetails(!detailsOpen)} />
               <Menu compact label="Issue actions" items={menuItems} align="end" disabled={busy} />
             </div>
             </>
@@ -624,8 +652,10 @@ export function IssuePanel({
           actions={actions}
           attachments={attachments}
           attachmentError={attachmentError}
+          renderDescription={renderDescription}
+          descriptionEditor={descriptionEditor}
           panelDropRef={commentDrop}
-          revealComposer={editing || chatTool === "worklog" ? undefined : () => {
+          revealComposer={editing || (phone && descriptionEditor === "details") || chatTool === "worklog" ? undefined : () => {
             if (!panel.current?.getClientRects().length) return false;
             setChatTool(null);
             if (phone) setPhoneDetails(false);
@@ -812,10 +842,10 @@ export function IssuePanel({
               </section>
               <section className="px-4 py-4 hairline-t">
                 <div className="label-caps mb-2.5 flex items-center justify-between">Description
-                  {issue.description.length > 240 && <button type="button" className="text-xs font-medium normal-case tracking-normal text-ink-3 hover:text-ink" onClick={() => setDescriptionOpen((v) => !v)}>{descriptionOpen ? "Collapse" : "Expand"}</button>}
+                  {descriptionEditor !== "details" && issue.description.length > 240 && <button type="button" className="text-xs font-medium normal-case tracking-normal text-ink-3 hover:text-ink" onClick={() => setDescriptionOpen((v) => !v)}>{descriptionOpen ? "Collapse" : "Expand"}</button>}
                 </div>
-                <div className={cn("prose-chat text-base text-ink-2", !descriptionOpen && "max-h-28 overflow-hidden [mask-image:linear-gradient(#000_60%,transparent)]")}>
-                  <AttachmentMarkdown text={issue.description || "No description yet."} files={descriptionFiles} />
+                <div className={cn("text-base text-ink-2", descriptionEditor !== "details" && !descriptionOpen && issue.description.length > 240 && "max-h-28 overflow-hidden [mask-image:linear-gradient(#000_60%,transparent)]")}>
+                  {renderDescription("details")}
                 </div>
               </section>
               {!!children.length && (

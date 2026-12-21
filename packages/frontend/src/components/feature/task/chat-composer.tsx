@@ -1,3 +1,4 @@
+import { MarkdownBar, useMarkdownToolbar } from "./markdown-toolbar";
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { useUnsavedChanges } from "../../../hooks/use-unsaved-changes";
 import {
@@ -150,6 +151,11 @@ export function ChatComposer({
   const area = useRef<HTMLTextAreaElement>(null),
     upload = useRef<HTMLInputElement>(null),
     active = useRef(true);
+  const markdown = useMarkdownToolbar(area, ({ text, mentions, start }) => {
+    setDraft({ text, mentions });
+    setCaret(start);
+    setDismissed(true);
+  }, { mentions: draft.mentions, disabled: busy || voice.listening || preview, enterSends: true });
   useEffect(() => {
     active.current = true;
     return () => {
@@ -501,16 +507,14 @@ export function ChatComposer({
                 <option value="ru-RU">RU</option>
               </select>
             )}
-            <button type="button" className={cn("ml-1 rounded-sm px-1.5 py-0.5 text-xs text-ink-3 hover:text-ink", preview && "bg-surface-3 text-ink")} aria-pressed={preview} onClick={() => setPreview((v) => !v)}>
-              {preview ? "Edit" : "Preview"}
-            </button>
-            <span className="ml-auto mr-1.5 hidden text-xs text-ink-3 md:inline">
+            <span className="ml-auto mr-1.5 hidden text-xs text-ink-3 @min-[430px]/composer:inline">
               <kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">↵</kbd> send · <kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">⇧↵</kbd> newline
             </span>
             <SendButton disabled={busy || voice.listening || !canSend} label={agent?.localApp ? `Pass to ${agent.name}` : agent && command !== "discuss" ? `Run /${command}` : "Send"} />
           </>
         }
       >
+        <MarkdownBar className="px-2 pt-2" preview={preview} onPreview={setPreview}>{markdown.toolbar}</MarkdownBar>
         {preview ? (
           <div className="composer-writing-area prose-chat max-h-60 overflow-y-auto px-3.5 pt-2.5 pb-1 text-base" aria-label="Message preview">
             <AttachmentMarkdown text={draft.text || "Your message preview appears here."} files={files} />
@@ -544,6 +548,7 @@ export function ChatComposer({
             }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
             onKeyDown={(event) => {
+              markdown.onKeyDown(event);
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !match && !(slash && slashCommands.length)) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();

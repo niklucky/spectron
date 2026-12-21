@@ -1,3 +1,4 @@
+import { MarkdownBar, useMarkdownToolbar } from "./markdown-toolbar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ISSUE_DESCRIPTION_MAX_LENGTH,
@@ -287,6 +288,7 @@ export function IssueForm({
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const description = useRef<HTMLTextAreaElement>(null);
+  const markdown = useMarkdownToolbar(description, ({ text }) => set("description", text), { disabled: busy || preview });
   const fileInput = useRef<HTMLInputElement>(null);
   const { dragging, dropHandlers } = useFileDrop(() => !busy && !!draftFiles, (files) => draftFiles?.add(files));
 
@@ -494,6 +496,7 @@ export function IssueForm({
               value={fields.title}
               onChange={(event) => set("title", event.target.value)}
             />
+            <MarkdownBar className="my-1" preview={preview} onPreview={setPreview}>{markdown.toolbar}</MarkdownBar>
             {preview ? (
               <div aria-label="Description preview" className="prose-chat mt-1 min-h-48 text-base text-ink">
                 <AttachmentMarkdown text={fields.description || "Nothing to preview yet."} files={descriptionFiles} draft={draftFiles} />
@@ -501,6 +504,7 @@ export function IssueForm({
             ) : (
               <textarea
                 ref={description}
+                onKeyDown={markdown.onKeyDown}
                 aria-label="Description"
                 placeholder="Add a description…"
                 maxLength={ISSUE_DESCRIPTION_MAX_LENGTH}
@@ -619,9 +623,6 @@ export function IssueForm({
                 <IconButton icon="paperclip" label="Add attachments" className="text-ink-3" disabled={busy} onClick={() => fileInput.current?.click()} />
               </>
             )}
-            <button type="button" className={cn("rounded-sm px-1.5 py-0.5 text-xs text-ink-3 hover:text-ink", preview && "bg-surface-3 text-ink")} aria-pressed={preview} onClick={() => setPreview((v) => !v)}>
-              {preview ? "Write" : "Preview"}
-            </button>
             <span className="min-w-0 flex-1 truncate px-1 text-sm">
               {error ? <span role="alert" className="text-bad" title={error}>{error}</span> : status ? <span role="status" className="text-ink-3">{status}</span> : null}
             </span>

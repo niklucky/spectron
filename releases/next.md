@@ -1,0 +1,15 @@
+## Filter issues by tag and priority
+
+Select one or more tags and priorities to narrow down issues in Flow, Board, the issue list and Gantt. In Flow, each selection applies only to its project.
+
+## Edit descriptions right on the issue
+
+Click the description in the conversation, expanded pin or details sidebar to make changes. Save with Ctrl+Enter or ⌘+Enter.
+
+## Format descriptions and comments
+
+Use the toolbar to make text bold or italic and turn lines into bulleted or numbered lists. Shift+Enter continues a list in a comment without sending it.
+
+## Smaller improvements
+
+- Fixed overlapping text beneath sprint burndown charts.

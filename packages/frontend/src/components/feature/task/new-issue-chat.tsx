@@ -1,3 +1,4 @@
+import { MarkdownBar, useMarkdownToolbar } from "./markdown-toolbar";
 import { ISSUE_DESCRIPTION_MAX_LENGTH } from "@spectron/shared";
 import { ComposerShell, SendButton } from "../../ui/chat";
 import { IconButton } from "../../ui/button";
@@ -71,6 +72,7 @@ export function NewIssueChat({
     const previous = latestDraft.current;
     onDraftChange(`${previous}${previous && !/\s$/.test(previous) ? " " : ""}${text}`.slice(0, ISSUE_DESCRIPTION_MAX_LENGTH));
   });
+  const markdown = useMarkdownToolbar(editor, ({ text }) => onDraftChange(text), { disabled: busy || voice.listening || preview, enterSends: true });
   const fileInput = useRef<HTMLInputElement>(null);
   const files = attached.files;
   const previews = attached.previews;
@@ -212,12 +214,12 @@ export function NewIssueChat({
                   <option value="ru-RU">RU</option>
                 </select>
               )}
-              <button type="button" className={`ml-1 rounded-sm px-1.5 py-0.5 text-xs text-ink-3 hover:text-ink ${preview ? "bg-surface-3 text-ink" : ""}`} aria-pressed={preview} onClick={() => setPreview((v) => !v)}>{preview ? "Edit" : "Preview"}</button>
-              <span className="ml-auto mr-1.5 hidden text-xs text-ink-3 md:inline"><kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">↵</kbd> create · <kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">⇧↵</kbd> newline</span>
+              <span className="ml-auto mr-1.5 hidden text-xs text-ink-3 @min-[430px]/composer:inline"><kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">↵</kbd> create · <kbd className="mono rounded-sm border border-line-soft bg-surface-2 px-1 text-2xs">⇧↵</kbd> newline</span>
               <SendButton disabled={busy || voice.listening || (!draft.trim() && !files.length)} label="Create issue" />
             </>
           }
         >
+          <MarkdownBar className="px-2 pt-2" preview={preview} onPreview={setPreview}>{markdown.toolbar}</MarkdownBar>
           {preview ? (
             <div className="composer-writing-area prose-chat max-h-60 overflow-y-auto px-3.5 pt-2.5 pb-1 text-base" aria-label="Message preview">
               <AttachmentMarkdown text={draft || "Your message preview appears here."} files={[]} draft={attached} />
@@ -245,6 +247,7 @@ export function NewIssueChat({
                 addInlineFiles(Array.from(event.dataTransfer.files), event.currentTarget);
               }}
               onKeyDown={(e) => {
+                markdown.onKeyDown(e);
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();

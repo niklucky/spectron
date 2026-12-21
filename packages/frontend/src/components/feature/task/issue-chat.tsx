@@ -6,7 +6,7 @@ import { LocalHandoffCard } from "./local-handoff-card";
 import type { LocalHandoffView } from "@spectron/shared";
 import { equalJson, linkHistoryText, type AgentRunView, type SubscribeToFlow } from "@spectron/shared";
 import { formatDateTime } from "../../../lib/date-format";
-import { AttachmentMarkdown } from "./attachment-markdown";
+import type { DescriptionLocation } from "./inline-description";
 import { nonInlineFiles } from "./issue-comments";
 import { descriptionPreview } from "./description-preview";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -70,6 +70,8 @@ export function IssueChat({
   attachmentError,
   revealComposer,
   panelDropRef,
+  renderDescription,
+  descriptionEditor,
 }: {
   issue: IssueSummary;
   settings: IssueSettings;
@@ -91,6 +93,8 @@ export function IssueChat({
   attachmentError: string;
   revealComposer?: (() => boolean) | undefined;
   panelDropRef?: CommentFileDrop | undefined;
+  renderDescription: (location: DescriptionLocation) => ReactNode;
+  descriptionEditor: DescriptionLocation | null;
 }) {
   const issueRevision = useFlowRevision(live, issue.id, "issue");
   const activityRevision = useFlowRevision(live, issue.id, "activity");
@@ -263,6 +267,10 @@ export function IssueChat({
   const descriptionMessage = useRef<HTMLDivElement>(null);
   const [descriptionHidden, setDescriptionHidden] = useState(false);
   const [pinOpen, setPinOpen] = useState(false);
+  // An open editor must stay mounted even if scrolling moves the description across the pin threshold.
+  const editingPin = descriptionEditor === "pin";
+  const editingMessage = descriptionEditor === "message";
+  const showPin = editingPin || (descriptionHidden && !editingMessage);
   const hasDescription = !!issue.description.trim() || attachments.some((f) => f.inDescription);
   useEffect(() => {
     const element = descriptionMessage.current, root = stream.current;
@@ -277,7 +285,7 @@ export function IssueChat({
     }, { root, rootMargin: "-56px 0px 0px 0px" });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [active, hasDescription, issue.id]);
+  }, [active, hasDescription, issue.id, editingMessage]);
   useEffect(() => { if (!descriptionHidden) setPinOpen(false); }, [descriptionHidden]);
   // Keyboard focus follows the pin when it is opened or closed by hand.
   const pinStrip = useRef<HTMLButtonElement>(null), pinPanel = useRef<HTMLDivElement>(null), pinToggled = useRef(false);
@@ -340,7 +348,9 @@ export function IssueChat({
     <section className="issue-chat relative flex min-h-0 min-w-0 flex-1 flex-col" hidden={!active} aria-label={`${issue.key} chat`}>
       <div className="min-h-0 flex-1 overflow-y-auto pt-16 pb-6" ref={stream}>
         <div className="mx-auto flex max-w-[820px] flex-col gap-0.5 px-7">
-          {hasDescription && (
+          {editingMessage || (!hasDescription && !issue.deletedAt) ? (
+            <div ref={descriptionMessage}>{renderDescription("message")}</div>
+          ) : hasDescription && (
             <>
               {day(issue.createdAt)}
               <div ref={descriptionMessage}>
@@ -352,7 +362,7 @@ export function IssueChat({
                 state={<span className="inline-flex items-center gap-1 text-xs text-ink-3"><Icon name="pin" size={11} />Description</span>}
               >
                 <MessageText>
-                  {issue.description.trim() && <AttachmentMarkdown text={issue.description.trim()} files={descriptionFiles} />}
+                  {renderDescription("message")}
                   {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
                 </MessageText>
               </MessageRow>
@@ -499,12 +509,12 @@ export function IssueChat({
           )}
         </div>
       </div>
-      {(notice || descriptionHidden) && (
+      {(notice || showPin) && (
         <div className="pointer-events-none absolute inset-x-0 top-14 z-10 flex flex-col items-center gap-2 px-7 pt-2">
           {notice && <div className="pointer-events-auto">{notice}</div>}
-          {descriptionHidden && (
+          {showPin && (
           <div className="pointer-events-auto w-full max-w-[764px] rounded-xl bg-surface shadow-soft hairline">
-            {pinOpen ? (
+            {pinOpen || editingPin ? (
               <div className="relative" onKeyDown={(e) => {
                 // An attachment viewer opened from the pin closes first: it listens on window while focus stays here.
                 // Otherwise handled, so a peek around the issue does not close as well.
@@ -515,16 +525,18 @@ export function IssueChat({
                 togglePin(false);
               }}>
                 <div ref={pinPanel} role="region" aria-label="Issue description" tabIndex={-1} className="max-h-[min(50vh,420px)] overflow-y-auto rounded-xl py-2.5 pr-10 pl-3.5 outline-none">
-                <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
-                  <Icon name="pin" size={11} />
-                  <span>Description · {authorName}</span>
+                  <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-3">
+                    <Icon name="pin" size={11} />
+                    <span>Description · {authorName}</span>
+                  </div>
+                  {editingPin ? renderDescription("pin") : (
+                    <MessageText className="max-w-none text-sm">
+                      {renderDescription("pin")}
+                      {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
+                    </MessageText>
+                  )}
                 </div>
-                <MessageText className="max-w-none text-sm">
-                  {issue.description.trim() && <AttachmentMarkdown text={issue.description.trim()} files={descriptionFiles} />}
-                  {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
-                </MessageText>
-                </div>
-                <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => togglePin(false)} />
+                {!editingPin && <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => togglePin(false)} />}
               </div>
             ) : (
               <button ref={pinStrip} type="button" className="flex w-full items-start gap-2.5 rounded-xl px-3.5 py-2 text-left hover:bg-surface-2" aria-expanded={false} title="Show the full description" onClick={() => togglePin(true)}>

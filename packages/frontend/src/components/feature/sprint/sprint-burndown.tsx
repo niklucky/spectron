@@ -125,15 +125,18 @@ export function SprintBurndownChart({ data }: { data: SprintBurndown }) {
           )}
         </div>
       )}
-      <table className="sr-only">
-        <caption>Open issues by day</caption>
-        <thead><tr><th>Day</th><th>Open</th><th>Ideal</th></tr></thead>
-        <tbody>
-          {points.filter((point) => point.remaining !== null).map((point, index) => (
-            <tr key={index}><td>{point.label}</td><td>{point.remaining}</td><td>{point.ideal ?? ""}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      {/* Clip the whole table, including the caption outside its grid. */}
+      <div className="sr-only">
+        <table>
+          <caption>Open issues by day</caption>
+          <thead><tr><th>Day</th><th>Open</th><th>Ideal</th></tr></thead>
+          <tbody>
+            {points.filter((point) => point.remaining !== null).map((point, index) => (
+              <tr key={index}><td>{point.label}</td><td>{point.remaining}</td><td>{point.ideal ?? ""}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

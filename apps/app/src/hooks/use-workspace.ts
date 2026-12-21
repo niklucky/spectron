@@ -26,6 +26,10 @@ import type { Task, Project } from "@spectron/frontend/components/feature/task";
 import { defaultProjectSection, isProjectSection, type ProjectSection } from "@spectron/frontend/components/feature/project";
 import { trpc } from "../lib/trpc";
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(id => typeof id === "string");
+}
+
 export type WorkspaceView = "flow" | "overview" | "project";
 type Route = {
   view: WorkspaceView;
@@ -123,11 +127,11 @@ export function useWorkspace(projects: Project[], userId: string) {
           ([, v]) =>
             v &&
             (v.field === "state" || v.field === "trigger" || v.field === "type") &&
-            Array.isArray(v.values) &&
-            v.values.every((id: unknown) => typeof id === "string") &&
+            isStringArray(v.values) &&
             typeof v.deleted === "boolean" &&
-            Array.isArray(v.typeIds) &&
-            v.typeIds.every((id: unknown) => typeof id === "string") &&
+            isStringArray(v.typeIds) &&
+            (v.priorityIds === undefined || isStringArray(v.priorityIds)) &&
+            (v.tagIds === undefined || isStringArray(v.tagIds)) &&
             (v.sprint === undefined || typeof v.sprint === "string"),
         ),
       );
