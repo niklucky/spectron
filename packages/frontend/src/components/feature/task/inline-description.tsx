@@ -12,18 +12,20 @@ import { MarkdownBar, useMarkdownToolbar } from "./markdown-toolbar";
 
 export type DescriptionLocation = "details" | "message" | "pin";
 
-export function DescriptionText({ issue, files, onEdit }: {
+export function DescriptionText({ issue, files, onEdit, focusRef }: {
   issue: IssueSummary;
   files: ProjectFileSummary[];
+  focusRef: (element: HTMLElement | null) => void;
   onEdit?: (() => void) | undefined;
 }) {
   if (!issue.description.trim()) return onEdit
-    ? <button type="button" className="rounded-md py-1 text-sm text-ink-3 hover:text-ink" onClick={onEdit}>Add a description…</button>
+    ? <button ref={focusRef} type="button" className="rounded-md py-1 text-sm text-ink-3 hover:text-ink" onClick={onEdit}>Add a description…</button>
     : <span>No description yet.</span>;
   const content = <AttachmentMarkdown text={issue.description} files={files} />;
   if (!onEdit) return content;
   return (
     <div
+      ref={focusRef}
       className="cursor-text rounded-md hover:bg-surface-2"
       tabIndex={0}
       role="group"
@@ -51,7 +53,7 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
   issue: IssueSummary;
   files: ProjectFileSummary[];
   actions: Pick<IssuePanelActions, "save" | "files">;
-  onClose: () => void;
+  onClose: (restoreFocus: boolean) => void;
   onUploaded: () => void;
 }) {
   const [original] = useState(issue.description);
@@ -60,13 +62,22 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"cancel" | "leave" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const draft = useDraftFiles(actions.files);
   const dirty = text !== original || draft.files.length > 0;
   useUnsavedChanges(dirty);
-  const guard = useLeaveGuard(dirty, () => setConfirming(true), busy);
-  const keep = () => { guard.keep(); setConfirming(false); };
+  const guard = useLeaveGuard(dirty, () => setConfirming("leave"), busy);
+  const keep = () => { guard.keep(); setConfirming(null); };
+  const cancel = () => {
+    if (busy) return;
+    if (dirty) setConfirming("cancel");
+    else onClose(true);
+  };
+  const discard = () => {
+    onClose(confirming === "cancel");
+    if (confirming === "leave") guard.discard(() => {});
+  };
   const markdown = useMarkdownToolbar(area, result => setText(result.text), { disabled: busy || preview });
   const changed = issue.description !== original;
   const save = async () => {
@@ -78,7 +89,7 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
       setProgress("");
       await actions.save(issue, { description: prepared.description }, prepared.projectFileIds);
       if (prepared.projectFileIds.length) onUploaded();
-      onClose();
+      onClose(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save description.");
       setBusy(false);
@@ -105,7 +116,7 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy) onClose();
+            cancel();
           } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             void save();
@@ -151,7 +162,7 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
           </p>
         )}
         <div className="flex justify-end gap-1">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
           <Button size="sm" type="submit" disabled={busy || changed || !!issue.deletedAt || !dirty} title="Save (Ctrl/⌘+Enter)">{busy ? "Saving…" : "Save"}</Button>
         </div>
       </form>
@@ -160,7 +171,7 @@ export function InlineDescription({ issue, files, actions, onClose, onUploaded }
           <p>Your changes to the description haven’t been saved.</p>
           <DialogFooter>
             <Button variant="ghost" onClick={keep}>Keep editing</Button>
-            <Button variant="danger" onClick={() => { onClose(); guard.discard(() => {}); }}>Discard</Button>
+            <Button variant="danger" onClick={discard}>Discard</Button>
           </DialogFooter>
         </Dialog>
       )}

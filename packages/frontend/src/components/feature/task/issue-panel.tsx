@@ -228,16 +228,30 @@ export function IssuePanel({
     cause => setAttachmentError(cause instanceof Error ? cause.message : "Could not load attachments."),
   ), [actions.files, issue.projectId, issue.id, localRevision, live]);
   const descriptionFiles = attachments.filter((file) => file.inDescription);
+  const focusDescription = useRef<DescriptionLocation | null>(null);
   const renderDescription = (location: DescriptionLocation) => {
     if (descriptionEditor === location) return (
       <InlineDescription issue={issue} files={descriptionFiles} actions={actions}
-        onClose={() => setDescriptionEditor(null)} onUploaded={() => setReload(n => n + 1)} />
+        onClose={restoreFocus => {
+          focusDescription.current = restoreFocus ? location : null;
+          setDescriptionEditor(null);
+        }}
+        onUploaded={() => setReload(n => n + 1)}
+      />
     );
     const edit = () => {
       const open = () => setDescriptionEditor(location);
       if (!descriptionEditor || canLeave(open)) open();
     };
-    return <DescriptionText issue={issue} files={descriptionFiles} onEdit={issue.deletedAt || editing ? undefined : edit} />;
+    return (
+      <DescriptionText issue={issue} files={descriptionFiles} onEdit={issue.deletedAt || editing ? undefined : edit}
+        focusRef={element => {
+          if (!element || focusDescription.current !== location) return;
+          focusDescription.current = null;
+          element.focus({ preventScroll: true });
+        }}
+      />
+    );
   };
   const state = settings.states.find((s) => s.id === issue.stateId);
   const priority = settings.priorities.find((s) => s.id === issue.priorityId);

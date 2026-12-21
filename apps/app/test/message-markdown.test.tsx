@@ -111,3 +111,27 @@ test("formatting preserves mentions and inline file URLs across multiple lines",
   assert.deepEqual(bold.mentions.map(m => [m.userId, bold.text.slice(m.start, m.end)]), [["a", "@Nik"], ["b", "@Sam"]]);
   assert.match(render(bold.text), /href="\/api\/files\/project\/file"/);
 });
+
+test("emphasis joins separate spans instead of stripping mismatched ends", () => {
+  for (const format of ["bold", "italic"] as const) {
+    const marker = format === "bold" ? "**" : "*";
+    const text = `${marker}a${marker} and ${marker}b${marker}`;
+    const joined = `${marker}a and b${marker}`;
+    assert.equal(formatMarkdown(text, 0, text.length, format).text, joined);
+    assert.equal(formatMarkdown(text, marker.length, text.length - marker.length, format).text, joined);
+  }
+});
+
+test("unwrapping emphasis preserves literal stars in text and code", () => {
+  for (const body of ["2 * 3 * 4", "`a* + *b`", "a\\* and \\*b"]) {
+    assert.equal(formatMarkdown(`*${body}*`, 0, body.length + 2, "italic").text, body);
+  }
+});
+
+test("emphasis respects list markers and paragraph breaks across a selection", () => {
+  const source = "- one\n- two\n\n1. three\n2. four";
+  const bold = formatMarkdown(source, 0, source.length, "bold");
+  assert.equal(bold.text, "- **one**\n- **two**\n\n1. **three**\n2. **four**");
+  assert.equal(formatMarkdown(bold.text, bold.start, bold.end, "bold").text, source);
+  assert.equal(formatMarkdown("one\n\ntwo", 0, 8, "italic").text, "*one*\n\n*two*");
+});

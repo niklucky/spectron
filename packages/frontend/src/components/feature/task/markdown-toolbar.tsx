@@ -34,7 +34,24 @@ export function useMarkdownToolbar(
       ? start === end && continueList(value, start, mentions)
       : formatMarkdown(value, start, end, action, mentions);
     if (!result) return false;
-    if (editor.maxLength >= 0 && result.text.length > editor.maxLength) return true;
+    if (result.text === value || (editor.maxLength >= 0 && result.text.length > editor.maxLength)) return true;
+    // A native edit keeps the textarea's undo history. The controlled update
+    // below also covers browsers without insertText and restores the mentions.
+    if (document.execCommand) {
+      let from = 0, to = value.length, nextEnd = result.text.length;
+      while (from < to && value[from] === result.text[from]) from++;
+      while (to > from && nextEnd > from && value[to - 1] === result.text[nextEnd - 1]) {
+        to--;
+        nextEnd--;
+      }
+      editor.focus();
+      editor.setSelectionRange(from, to);
+      try {
+        document.execCommand("insertText", false, result.text.slice(from, nextEnd));
+      } catch {
+        // Some browsers expose execCommand but reject scripted edits.
+      }
+    }
     pending.current = result;
     onChange(result);
     return true;
@@ -42,7 +59,9 @@ export function useMarkdownToolbar(
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.altKey || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey) {
-      const shortcut = tools.find(([, , , key]) => key && (event.key.toUpperCase() === key || event.code === `Key${key}`));
+      // Prefer the typed letter on alternate Latin layouts (e.g. Dvorak).
+      const letter = /^[a-z]$/i.test(event.key) ? event.key.toUpperCase() : event.code.replace(/^Key/, "");
+      const shortcut = tools.find(([, , , key]) => key === letter);
       if (shortcut && !event.shiftKey && run(shortcut[0])) event.preventDefault();
     } else if (event.key === "Enter" && event.shiftKey === enterSends && run("newline")) {
       event.preventDefault();

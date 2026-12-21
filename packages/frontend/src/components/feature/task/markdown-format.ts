@@ -28,42 +28,74 @@ function apply(text: string, edits: Edit[], start: number, end: number, mentions
 
 const listPrefix = /^([ \t]*)(?:(\d{1,9}[.)]|[-+*])[ \t]+)?/;
 
-export function formatMarkdown(text: string, start: number, end: number, format: Format, mentions: MentionRange[] = []) {
-  if (format === "bold" || format === "italic") {
-    const marker = format === "bold" ? "**" : "*";
-    const length = marker.length;
-    // Keep whitespace outside emphasis so the result renders as Markdown.
-    const selected = text.slice(start, end);
-    if (selected.trim()) {
-      start += selected.length - selected.trimStart().length;
-      end -= selected.length - selected.trimEnd().length;
-    }
-    function marked(index: number, direction: 1 | -1) {
+function emphasis(text: string, start: number, end: number, marker: string, mentions: MentionRange[]) {
+  const size = marker.length;
+  const edits: Edit[] = [];
+  let selectionStart = start, selectionEnd = end, delta = 0;
+  let offset = start;
+  const lines = text.slice(start, end).split("\n");
+  for (const line of lines) {
+    // Emphasis cannot cross blocks. Leave whitespace and list markers outside.
+    const lineStart = offset;
+    offset += line.length + 1;
+    const prefix = lineStart === 0 || text[lineStart - 1] === "\n" ? listPrefix.exec(line)![0] : "";
+    const content = line.slice(prefix.length);
+    if (!content.trim() && start !== end) continue;
+    let left = lineStart + prefix.length + content.length - content.trimStart().length;
+    let right = lineStart + prefix.length + content.trimEnd().length;
+    const marked = (index: number, step: 1 | -1) => {
       let count = 0;
       while (text[index] === "*") {
         count++;
-        index += direction;
+        index += step;
       }
-      return length === 2 ? count >= 2 : count % 2 === 1;
+      return size === 2 ? count >= 2 : count % 2 === 1;
+    };
+    const outside = marked(left - 1, -1) && marked(right, 1);
+    const inside = right - left >= 2 * size && marked(left, 1) && marked(right - 1, -1);
+    if (inside && !outside) {
+      left += size;
+      right -= size;
     }
-    // A user may select the markers too, for example with Select All.
-    const outside = marked(start - 1, -1) && marked(end, 1);
-    const inside = end - start >= 2 * length && marked(start, 1) && marked(end - 1, -1);
-    if (outside || inside) {
-      if (!outside) {
-        start += length;
-        end -= length;
+    const unwrap = outside || inside;
+    const shift = unwrap ? -size : size;
+    if (unwrap) {
+      // Separate spans such as "**a** and **b**" aren't one outer pair.
+      // Join them by formatting the gap instead of stripping the ends.
+      const body = text.slice(left, right);
+      const inner = [...body.matchAll(/\*+/g)].filter(run => run[0] === marker);
+      // Be conservative around code, escaped characters, links and literal
+      // multiplication signs. Only remove a clear closing/opening sequence.
+      const separate = inner.length > 0 && inner.length % 2 === 0 && !/[`\\[\]]/.test(body) &&
+        inner.every(({ index }, i) => i % 2 === 0
+          ? /\S/.test(body[index - 1] ?? "") && /[\s.,;:!?]/.test(body[index + size] ?? "")
+          : /[\s.,;:!?]/.test(body[index - 1] ?? "") && /\S/.test(body[index + size] ?? ""));
+      if (separate) {
+        for (const run of inner) {
+          const from = left + run.index;
+          edits.push({ from, to: from + size, insert: "" });
+          delta -= size;
+        }
+        selectionEnd = end + delta;
+        continue;
       }
-      return apply(text, [
-        { from: start - length, to: start, insert: "" },
-        { from: end, to: end + length, insert: "" },
-      ], start - length, end - length, mentions);
+      edits.push({ from: left - size, to: left, insert: "" }, { from: right, to: right + size, insert: "" });
+    } else {
+      edits.push({ from: left, to: left, insert: marker }, { from: right, to: right, insert: marker });
     }
-    return apply(text, [
-      { from: start, to: start, insert: marker },
-      { from: end, to: end, insert: marker },
-    ], start + length, end + length, mentions);
+    if (lineStart === start) selectionStart = left + shift;
+    selectionEnd = right + delta + shift;
+    delta += 2 * shift;
   }
+  // Include all delimiters when reselecting several lines, so toggling
+  // again sees both markers on the first and last lines too.
+  if (lines.length > 1) return apply(text, edits, start, end + delta, mentions);
+  return apply(text, edits, selectionStart, selectionEnd, mentions);
+}
+
+export function formatMarkdown(text: string, start: number, end: number, format: Format, mentions: MentionRange[] = []) {
+  if (format === "bold" || format === "italic")
+    return emphasis(text, start, end, format === "bold" ? "**" : "*", mentions);
 
   const first = start === 0 ? 0 : text.lastIndexOf("\n", start - 1) + 1;
   const last = text.indexOf("\n", end > start ? end - 1 : end);

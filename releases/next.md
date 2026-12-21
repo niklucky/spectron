@@ -4,7 +4,7 @@ Select one or more tags and priorities to narrow down issues in Flow, Board, the
 
 ## Edit descriptions right on the issue
 
-Click the description in the conversation, expanded pin or details sidebar to make changes. Save with Ctrl+Enter or ⌘+Enter.
+Click the description in the conversation, expanded pin or details sidebar to make changes. Save with Ctrl+Enter or ⌘+Enter, or press Escape to choose whether to keep editing.
 
 ## Format descriptions and comments
 
