@@ -135,3 +135,36 @@ test("emphasis respects list markers and paragraph breaks across a selection", (
   assert.equal(formatMarkdown(bold.text, bold.start, bold.end, "bold").text, source);
   assert.equal(formatMarkdown("one\n\ntwo", 0, 8, "italic").text, "*one*\n\n*two*");
 });
+
+test("emphasis uses matching spans around links, code, escapes and punctuation", () => {
+  for (const marker of ["*", "**"]) {
+    for (const gap of [" [link](https://x.io/a*b) ", " `x*y` and ", " \\* ", "/"]) {
+      const source = `${marker}a${marker}${gap}${marker}b${marker}`;
+      const format = marker === "*" ? "italic" : "bold";
+      const result = formatMarkdown(source, 0, source.length, format);
+      assert.equal(result.text, `${marker}a${gap}b${marker}`);
+      assert.equal(formatMarkdown(result.text, result.start, result.end, format).text, `a${gap}b`);
+    }
+  }
+});
+
+test("emphasis formats mixed lines together and skips empty lines", () => {
+  for (const marker of ["*", "**"]) {
+    const source = `${marker}one${marker}\n\ntwo`;
+    const format = marker === "*" ? "italic" : "bold";
+    const result = formatMarkdown(source, 0, source.length, format);
+    assert.equal(result.text, `${marker}one${marker}\n\n${marker}two${marker}`);
+    assert.equal(formatMarkdown(result.text, result.start, result.end, format).text, "one\n\ntwo");
+  }
+});
+
+test("emphasis preserves task boxes, headings and quotes", () => {
+  const source = "- [ ] task\n- [x] done\n\n# Head\n\n> quote";
+  const bold = formatMarkdown(source, 0, source.length, "bold");
+  assert.equal(bold.text, "- [ ] **task**\n- [x] **done**\n\n# **Head**\n\n> **quote**");
+  const html = render(bold.text);
+  assert.match(html, /type="checkbox"/);
+  assert.match(html, /<h1><strong>Head<\/strong><\/h1>/);
+  assert.match(html, /<blockquote>/);
+  assert.equal(formatMarkdown(bold.text, bold.start, bold.end, "bold").text, source);
+});

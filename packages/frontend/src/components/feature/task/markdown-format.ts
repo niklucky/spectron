@@ -1,3 +1,4 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type { MentionRange } from "@spectron/shared";
 
 export type Format = "bold" | "italic" | "bullets" | "numbers";
@@ -28,69 +29,94 @@ function apply(text: string, edits: Edit[], start: number, end: number, mentions
 
 const listPrefix = /^([ \t]*)(?:(\d{1,9}[.)]|[-+*])[ \t]+)?/;
 
-function emphasis(text: string, start: number, end: number, marker: string, mentions: MentionRange[]) {
+// Keep quotes, list markers, task boxes and headings outside emphasis.
+const blockPrefix = /^[ \t]*(?:>[ \t]*)*(?:(?:\d{1,9}[.)]|[-+*])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?/;
+
+type EmphasisLine = { action: "wrap" | "unwrap" | "join"; edits: Edit[] };
+
+function emphasisLine(text: string, left: number, right: number, marker: string): EmphasisLine | null {
   const size = marker.length;
-  const edits: Edit[] = [];
-  let selectionStart = start, selectionEnd = end, delta = 0;
-  let offset = start;
-  const lines = text.slice(start, end).split("\n");
-  for (const line of lines) {
-    // Emphasis cannot cross blocks. Leave whitespace and list markers outside.
-    const lineStart = offset;
-    offset += line.length + 1;
-    const prefix = lineStart === 0 || text[lineStart - 1] === "\n" ? listPrefix.exec(line)![0] : "";
-    const content = line.slice(prefix.length);
-    if (!content.trim() && start !== end) continue;
-    let left = lineStart + prefix.length + content.length - content.trimStart().length;
-    let right = lineStart + prefix.length + content.trimEnd().length;
-    const marked = (index: number, step: 1 | -1) => {
-      let count = 0;
-      while (text[index] === "*") {
-        count++;
-        index += step;
-      }
-      return size === 2 ? count >= 2 : count % 2 === 1;
-    };
-    const outside = marked(left - 1, -1) && marked(right, 1);
-    const inside = right - left >= 2 * size && marked(left, 1) && marked(right - 1, -1);
-    if (inside && !outside) {
-      left += size;
-      right -= size;
+  const marked = (index: number, step: 1 | -1) => {
+    let count = 0;
+    while (text[index] === "*") {
+      count++;
+      index += step;
     }
-    const unwrap = outside || inside;
-    const shift = unwrap ? -size : size;
-    if (unwrap) {
-      // Separate spans such as "**a** and **b**" aren't one outer pair.
-      // Join them by formatting the gap instead of stripping the ends.
-      const body = text.slice(left, right);
-      const inner = [...body.matchAll(/\*+/g)].filter(run => run[0] === marker);
-      // Be conservative around code, escaped characters, links and literal
-      // multiplication signs. Only remove a clear closing/opening sequence.
-      const separate = inner.length > 0 && inner.length % 2 === 0 && !/[`\\[\]]/.test(body) &&
-        inner.every(({ index }, i) => i % 2 === 0
-          ? /\S/.test(body[index - 1] ?? "") && /[\s.,;:!?]/.test(body[index + size] ?? "")
-          : /[\s.,;:!?]/.test(body[index - 1] ?? "") && /\S/.test(body[index + size] ?? ""));
-      if (separate) {
-        for (const run of inner) {
-          const from = left + run.index;
-          edits.push({ from, to: from + size, insert: "" });
-          delta -= size;
-        }
-        selectionEnd = end + delta;
-        continue;
-      }
-      edits.push({ from: left - size, to: left, insert: "" }, { from: right, to: right + size, insert: "" });
-    } else {
-      edits.push({ from: left, to: left, insert: marker }, { from: right, to: right, insert: marker });
-    }
-    if (lineStart === start) selectionStart = left + shift;
-    selectionEnd = right + delta + shift;
-    delta += 2 * shift;
+    return size === 2 ? count >= 2 : count % 2 === 1;
+  };
+  // The selection may include the markers, or just the text between them.
+  if (marked(left - 1, -1) && marked(right, 1)) {
+    left -= size;
+    right += size;
+  } else if (right - left < 2 * size || !marked(left, 1) || !marked(right - 1, -1)) {
+    return { action: "wrap", edits: [
+      { from: left, to: left, insert: marker },
+      { from: right, to: right, insert: marker },
+    ] };
   }
-  // Include all delimiters when reselecting several lines, so toggling
-  // again sees both markers on the first and last lines too.
-  if (lines.length > 1) return apply(text, edits, start, end + delta, mentions);
-  return apply(text, edits, selectionStart, selectionEnd, mentions);
+
+  const remove = (from: number): Edit => ({ from, to: from + size, insert: "" });
+  const unwrap: EmphasisLine = { action: "unwrap", edits: [remove(left), remove(right - size)] };
+  if (right - left === 2 * size) return unwrap; // Empty pair at the caret.
+
+  // Ask the Markdown parser which markers actually pair. In particular,
+  // stars in code, escapes and link destinations must never be removed.
+  const source = text.slice(left, right);
+  // Plain wrapped text has no other candidate delimiters. Avoid parsing
+  // every item separately when toggling a long list back to plain text.
+  if (!/[*\\]/.test(source.slice(size, -size))) return unwrap;
+  const block = fromMarkdown(source).children[0];
+  if (block?.type !== "paragraph") return null;
+  const kind = size === 2 ? "strong" : "emphasis";
+  const nodes = block.children;
+  const first = nodes[0];
+  const last = nodes.at(-1);
+  if (first?.position?.start.offset !== 0 || last?.position?.end.offset !== source.length) return null;
+  if (nodes.length === 1) {
+    if (first.type === kind) return unwrap;
+    // Triple stars parse as emphasis around strong text.
+    if (first.type === "emphasis" && first.children.length === 1 && first.children[0]?.type === kind) return unwrap;
+    return null;
+  }
+  if (first.type !== kind || last.type !== kind) return null;
+  // Join separate spans by removing only their inner delimiters.
+  const edits: Edit[] = [];
+  for (const node of nodes) {
+    if (node.type !== kind) continue;
+    const start = node.position?.start.offset, end = node.position?.end.offset;
+    if (start === undefined || end === undefined || !source.startsWith(marker, start)) return null;
+    if (node !== first) edits.push(remove(left + start));
+    if (node !== last) edits.push(remove(left + end - size));
+  }
+  return { action: "join", edits };
+}
+
+function emphasis(text: string, start: number, end: number, marker: string, mentions: MentionRange[]) {
+  const lines = text.slice(start, end).split("\n");
+  const changes: EmphasisLine[] = [];
+  let offset = start;
+  for (const line of lines) {
+    const prefix = offset === 0 || text[offset - 1] === "\n" ? blockPrefix.exec(line)![0] : "";
+    const content = line.slice(prefix.length);
+    if (content.trim() || start === end) {
+      const left = offset + line.length - content.trimStart().length;
+      const right = offset + prefix.length + content.trimEnd().length;
+      const change = emphasisLine(text, left, right, marker);
+      if (change) changes.push(change);
+    }
+    offset += line.length + 1;
+  }
+
+  // With a mixed selection, format the remaining lines. A second press
+  // removes the formatting from all lines together.
+  const unwrap = changes.every(change => change.action === "unwrap");
+  const edits = changes.flatMap(change => (unwrap || change.action !== "unwrap") ? change.edits : []);
+  if (lines.length === 1 && edits.length && changes[0]?.action !== "join") {
+    const first = edits[0]!, last = edits[1]!;
+    return apply(text, edits, first.from + first.insert.length, last.from + first.insert.length - (first.to - first.from), mentions);
+  }
+  const delta = edits.reduce((sum, edit) => sum + edit.insert.length - (edit.to - edit.from), 0);
+  return apply(text, edits, start, end + delta, mentions);
 }
 
 export function formatMarkdown(text: string, start: number, end: number, format: Format, mentions: MentionRange[] = []) {

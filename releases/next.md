@@ -8,7 +8,7 @@ Click the description in the conversation, expanded pin or details sidebar to ma
 
 ## Format descriptions and comments
 
-Use the toolbar to make text bold or italic and turn lines into bulleted or numbered lists. Shift+Enter continues a list in a comment without sending it.
+Use the toolbar to apply bold or italic across several lines, or turn them into bulleted or numbered lists. Shift+Enter continues a list in a comment without sending it.
 
 ## Smaller improvements
 
