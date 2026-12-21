@@ -122,6 +122,39 @@ test("emphasis joins separate spans instead of stripping mismatched ends", () =>
   }
 });
 
+test("emphasis extends existing spans across plain text on either side", () => {
+  for (const format of ["bold", "italic"] as const) {
+    const marker = format === "bold" ? "**" : "*";
+    for (const source of [
+      `hello ${marker}@Nik${marker} there`,
+      `${marker}hello${marker} @Nik there`,
+      `hello @Nik ${marker}there${marker}`,
+      `hello ${marker.replaceAll("*", "_")}@Nik${marker.replaceAll("*", "_")} there`,
+    ]) {
+      const start = source.indexOf("@Nik");
+      const result = formatMarkdown(source, 0, source.length, format, [{ start, end: start + 4, label: "Nik", userId: "a" }]);
+      assert.equal(result.text, `${marker}hello @Nik there${marker}`);
+      assert.deepEqual(result.mentions.map(m => result.text.slice(m.start, m.end)), ["@Nik"]);
+      assert.equal(formatMarkdown(result.text, result.start, result.end, format).text, "hello @Nik there");
+    }
+  }
+});
+
+test("list buttons preserve task items and continue them unchecked", () => {
+  const tasks = "- [ ] task\n  * [x] done\n1. [X] complete";
+  for (const format of ["bullets", "numbers"] as const) {
+    const result = formatMarkdown(tasks, 0, tasks.length, format);
+    assert.deepEqual(result, { text: tasks, start: 0, end: tasks.length, mentions: [] });
+    const mixed = tasks + "\nplain";
+    const list = formatMarkdown(mixed, 0, mixed.length, format);
+    assert.equal(list.text, tasks + (format === "bullets" ? "\n- plain" : "\n1. plain"));
+    assert.equal(formatMarkdown(list.text, list.start, list.end, format).text, mixed);
+  }
+  assert.equal(continueList("- [x] done", 10)?.text, "- [x] done\n- [ ] ");
+  assert.equal(continueList("- [ ] ", 6)?.text, "");
+  assert.equal(formatMarkdown("- [ ] task", 2, 10, "bold").text, "- [ ] **task**");
+});
+
 test("unwrapping emphasis preserves literal stars in text and code", () => {
   for (const body of ["2 * 3 * 4", "`a* + *b`", "a\\* and \\*b"]) {
     assert.equal(formatMarkdown(`*${body}*`, 0, body.length + 2, "italic").text, body);

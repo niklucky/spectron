@@ -317,6 +317,12 @@ export function IssueChat({
     changed,
   };
   const descriptionFiles = attachments.filter((f) => f.inDescription);
+  const descriptionWithFiles = (location: "message" | "pin") => (
+    <>
+      {renderDescription(location)}
+      {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
+    </>
+  );
   const closed =
     !!issue.deletedAt ||
     settings.states.some((s) => s.id === issue.stateId && ["finished", "cancelled"].includes(s.trigger));
@@ -349,7 +355,7 @@ export function IssueChat({
       <div className="min-h-0 flex-1 overflow-y-auto pt-16 pb-6" ref={stream}>
         <div className="mx-auto flex max-w-[820px] flex-col gap-0.5 px-7">
           {editingMessage || (!hasDescription && !issue.deletedAt) ? (
-            <div ref={descriptionMessage}>{renderDescription("message")}</div>
+            <div ref={descriptionMessage}>{descriptionWithFiles("message")}</div>
           ) : hasDescription && (
             <>
               {day(issue.createdAt)}
@@ -361,10 +367,7 @@ export function IssueChat({
                 timeTitle={formatDateTime(issue.createdAt)}
                 state={<span className="inline-flex items-center gap-1 text-xs text-ink-3"><Icon name="pin" size={11} />Description</span>}
               >
-                <MessageText>
-                  {renderDescription("message")}
-                  {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
-                </MessageText>
+                <MessageText>{descriptionWithFiles("message")}</MessageText>
               </MessageRow>
               </div>
             </>
@@ -529,11 +532,8 @@ export function IssueChat({
                     <Icon name="pin" size={11} />
                     <span>Description · {authorName}</span>
                   </div>
-                  {editingPin ? renderDescription("pin") : (
-                    <MessageText className="max-w-none text-sm">
-                      {renderDescription("pin")}
-                      {descriptionFiles.length > 0 && <CommentMedia files={nonInlineFiles(issue.description, descriptionFiles)} />}
-                    </MessageText>
+                  {editingPin ? descriptionWithFiles("pin") : (
+                    <MessageText className="max-w-none text-sm">{descriptionWithFiles("pin")}</MessageText>
                   )}
                 </div>
                 {!editingPin && <IconButton icon="close" label="Collapse description" className="absolute top-1.5 right-1.5" onClick={() => togglePin(false)} />}

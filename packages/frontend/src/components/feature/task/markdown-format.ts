@@ -27,7 +27,7 @@ function apply(text: string, edits: Edit[], start: number, end: number, mentions
   return { text: next, start, end, mentions: shifted };
 }
 
-const listPrefix = /^([ \t]*)(?:(\d{1,9}[.)]|[-+*])[ \t]+)?/;
+const listPrefix = /^([ \t]*)(?:(\d{1,9}[.)]|[-+*])[ \t]+(\[[ xX]\](?:[ \t]+|$))?)?/;
 
 // Keep quotes, list markers, task boxes and headings outside emphasis.
 const blockPrefix = /^[ \t]*(?:>[ \t]*)*(?:(?:\d{1,9}[.)]|[-+*])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?/;
@@ -48,25 +48,23 @@ function emphasisLine(text: string, left: number, right: number, marker: string)
   if (marked(left - 1, -1) && marked(right, 1)) {
     left -= size;
     right += size;
-  } else if (right - left < 2 * size || !marked(left, 1) || !marked(right - 1, -1)) {
-    return { action: "wrap", edits: [
-      { from: left, to: left, insert: marker },
-      { from: right, to: right, insert: marker },
-    ] };
   }
 
+  const insert = (from: number): Edit => ({ from, to: from, insert: marker });
+  const wrap: EmphasisLine = { action: "wrap", edits: [insert(left), insert(right)] };
   const remove = (from: number): Edit => ({ from, to: from + size, insert: "" });
   const unwrap: EmphasisLine = { action: "unwrap", edits: [remove(left), remove(right - size)] };
-  if (right - left === 2 * size) return unwrap; // Empty pair at the caret.
+  const source = text.slice(left, right);
+  const wrapped = source.length >= 2 * size && marked(left, 1) && marked(right - 1, -1);
+  if (wrapped && source.length === 2 * size) return unwrap; // Empty pair at the caret.
 
   // Ask the Markdown parser which markers actually pair. In particular,
   // stars in code, escapes and link destinations must never be removed.
-  const source = text.slice(left, right);
-  // Plain wrapped text has no other candidate delimiters. Avoid parsing
-  // every item separately when toggling a long list back to plain text.
-  if (!/[*\\]/.test(source.slice(size, -size))) return unwrap;
+  // Avoid parsing each line of a long list when no other pairs are possible.
+  if (wrapped && !/[*\\]/.test(source.slice(size, -size))) return unwrap;
+  if (!wrapped && !source.includes(marker) && !source.includes("_".repeat(size))) return wrap;
   const block = fromMarkdown(source).children[0];
-  if (block?.type !== "paragraph") return null;
+  if (block?.type !== "paragraph") return wrapped ? null : wrap;
   const kind = size === 2 ? "strong" : "emphasis";
   const nodes = block.children;
   const first = nodes[0];
@@ -75,19 +73,22 @@ function emphasisLine(text: string, left: number, right: number, marker: string)
   if (nodes.length === 1) {
     if (first.type === kind) return unwrap;
     // Triple stars parse as emphasis around strong text.
-    if (first.type === "emphasis" && first.children.length === 1 && first.children[0]?.type === kind) return unwrap;
-    return null;
+    if (wrapped && first.type === "emphasis" && first.children.length === 1 && first.children[0]?.type === kind) return unwrap;
+    return wrapped ? null : wrap;
   }
-  if (first.type !== kind || last.type !== kind) return null;
-  // Join separate spans by removing only their inner delimiters.
+  // Extend existing spans to cover plain text at either end as well as
+  // between spans. Keep code, links and the other emphasis style intact.
+  if (!nodes.some(node => node.type === kind)) return wrapped ? null : wrap;
   const edits: Edit[] = [];
+  if (first.type !== kind) edits.push(insert(left));
   for (const node of nodes) {
     if (node.type !== kind) continue;
     const start = node.position?.start.offset, end = node.position?.end.offset;
-    if (start === undefined || end === undefined || !source.startsWith(marker, start)) return null;
-    if (node !== first) edits.push(remove(left + start));
-    if (node !== last) edits.push(remove(left + end - size));
+    if (start === undefined || end === undefined) return null;
+    edits.push({ ...remove(left + start), insert: node === first ? marker : "" });
+    edits.push({ ...remove(left + end - size), insert: node === last ? marker : "" });
   }
+  if (last.type !== kind) edits.push(insert(right));
   return { action: "join", edits };
 }
 
@@ -96,11 +97,13 @@ function emphasis(text: string, start: number, end: number, marker: string, ment
   const changes: EmphasisLine[] = [];
   let offset = start;
   for (const line of lines) {
-    const prefix = offset === 0 || text[offset - 1] === "\n" ? blockPrefix.exec(line)![0] : "";
-    const content = line.slice(prefix.length);
+    const lineStart = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+    const prefix = blockPrefix.exec(text.slice(lineStart, offset + line.length))![0];
+    const skip = Math.max(0, lineStart + prefix.length - offset);
+    const content = line.slice(skip);
     if (content.trim() || start === end) {
       const left = offset + line.length - content.trimStart().length;
-      const right = offset + prefix.length + content.trimEnd().length;
+      const right = offset + skip + content.trimEnd().length;
       const change = emphasisLine(text, left, right, marker);
       if (change) changes.push(change);
     }
@@ -128,14 +131,17 @@ export function formatMarkdown(text: string, start: number, end: number, format:
   const lines = text.slice(first, last < 0 ? text.length : last).split("\n");
   const prefixes = lines.map(line => listPrefix.exec(line)!);
   const numbered = format === "numbers";
-  const remove = prefixes.every(([, , marker]) => marker && /^\d/.test(marker) === numbered);
+  // Task items keep their original marker and checked state.
+  const remove = prefixes.every(([, , marker, box]) => box || (marker && /^\d/.test(marker) === numbered));
   let offset = first;
-  const edits = prefixes.map(([prefix, indent], index) => {
-    const insert = remove ? "" : numbered ? `${index + 1}. ` : "- ";
-    const edit = { from: offset + indent!.length, to: offset + prefix.length, insert };
+  const edits: Edit[] = [];
+  for (const [index, [prefix, indent, , box]] of prefixes.entries()) {
+    if (!box) {
+      const insert = remove ? "" : numbered ? `${edits.length + 1}. ` : "- ";
+      edits.push({ from: offset + indent!.length, to: offset + prefix.length, insert });
+    }
     offset += lines[index]!.length + 1;
-    return edit;
-  });
+  }
   const position = (pos: number) => edits.reduce((result, edit) =>
     pos < edit.from ? result : result + edit.insert.length - (Math.min(pos, edit.to) - edit.from), pos);
   return apply(text, edits, position(start), position(end), mentions);
@@ -146,11 +152,11 @@ export function continueList(text: string, caret: number, mentions: MentionRange
   if (!caret) return null;
   const start = text.lastIndexOf("\n", caret - 1) + 1;
   const line = text.slice(start, caret);
-  const [prefix, indent, marker] = listPrefix.exec(line)!;
+  const [prefix, indent, marker, box] = listPrefix.exec(line)!;
   if (!marker) return null;
   if (line === prefix && (!text[caret] || text[caret] === "\n"))
     return apply(text, [{ from: start, to: caret, insert: "" }], start, start, mentions);
   const next = marker.replace(/^\d+/, number => String(Number(number) + 1));
-  const insert = `\n${indent}${next} `;
+  const insert = `\n${indent}${next} ${box ? "[ ] " : ""}`;
   return apply(text, [{ from: caret, to: caret, insert }], caret + insert.length, caret + insert.length, mentions);
 }
