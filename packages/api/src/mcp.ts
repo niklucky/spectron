@@ -231,7 +231,7 @@ function buildServer(ops: Operations, files: FileService, actor: Actor, webhooks
     "list_sprints",
     {
       description:
-        "A project's sprints with their dates, goal and progress (issues total, done, open, cancelled): the active one first, then planned ones, then closed ones from the latest. state narrows the list; \"open\" is planned and active together.",
+        "A project's sprints with their dates, goal and progress (issues total, done, open, cancelled, and estimateSeconds total, done, open; a closed sprint keeps them as of its close): the active one first, then planned ones, then closed ones from the latest. state narrows the list; \"open\" is planned and active together.",
       inputSchema: z.object({
         project: projectRef,
         state: sprintStateFilter.optional(),

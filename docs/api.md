@@ -157,9 +157,12 @@ Sprints are returned as:
 {
   "id": "…", "name": "Week 50", "state": "active", "goal": "Ship sprints",
   "startAt": "2026-12-07T00:00:00.000Z", "endAt": "2026-12-11T23:59:59.000Z", "completedAt": null,
-  "issues": { "total": 7, "done": 3, "open": 4, "cancelled": 0 }
+  "issues": { "total": 7, "done": 3, "open": 4, "cancelled": 0 },
+  "estimateSeconds": { "total": 144000, "done": 36000, "open": 108000 }
 }
 ```
+
+`issues` and `estimateSeconds` tell how much of the sprint is done. A closed sprint keeps them as they were when it was closed: an issue that was carried over and finished later still counts as `open` in it. `estimateSeconds` leaves out cancelled issues. In a sprint from Jira, work that Jira completed before the close counts as `done` even if it was imported after. For issues imported after their sprint was closed, the recorded completion time decides; without one, an issue that is also in a later sprint counts as `open`.
 
 `GET /projects/{project}/sprints` returns `{ "sprints": […], "total": n }`: the active sprint first, then planned ones, then closed ones from the latest. `state=open` is planned and active together.
 

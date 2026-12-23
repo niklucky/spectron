@@ -15,6 +15,7 @@ import {
 } from "@spectron/shared";
 import { issueAccess, IssueInputError } from "../issues";
 import { ProjectAccessError } from "../projects";
+import { keepSprintResults } from "../sprints";
 import { decryptGitToken, encryptGitToken } from "../git/credentials";
 import { historyChanges } from "../history-changes";
 import { enqueueExport } from "./export-events";
@@ -394,6 +395,7 @@ export function createSentryService(db: Database, secret?: string, fetchImpl: Fe
   }
 
   async function moveIssue(tx: Tx, c: Integration, issue: typeof s.issue.$inferSelect, stateId: string) {
+    await keepSprintResults(tx, issue.projectId, { issueId: issue.id });
     await tx.update(s.issue)
       .set({ stateId, updatedAt: new Date(Math.max(Date.now(), issue.updatedAt.getTime() + 1)) })
       .where(eq(s.issue.id, issue.id));

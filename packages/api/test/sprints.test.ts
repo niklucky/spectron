@@ -27,6 +27,7 @@ import {
 } from "@spectron/shared";
 import { createAPI } from "../src/index";
 import type { JiraIssue } from "../../backend/src/integrations/jira-client";
+import { importJiraSprints } from "../../backend/src/sprints";
 import { textToAdf } from "../../backend/src/integrations/jira-client";
 import { webhookTestEmitter } from "./webhook-test-emitter";
 
@@ -460,6 +461,42 @@ test("Sprints from Jira: the stored JSON becomes sprints, and imports keep them 
   await issues.update("owner", { projectId: p.id, id: last.id, expectedUpdatedAt: last.updatedAt, title: "Stale, edited here", sprintIds: [] });
   assert.equal(await queued(), 1);
   assert.equal(writes.length, 0, "nothing was written to Jira by the imports");
+
+  // What a closed sprint did, through imports.
+  const { states } = await issues.settings("owner", p.id);
+  const doneState = states.find((state) => state.trigger === "finished")!.id, openState = states.find((state) => state.trigger === "opened")!.id;
+  const { mappings } = (await jira.get("owner", p.id))!;
+  await jira.mappings("owner", p.id, { ...mappings, statuses: { ...mappings.statuses, "1": openState, "2": doneState } });
+  const isDone = { id: "2", name: "Done" }, isOpen = { id: "1", name: "Open" };
+  const add = (id: string, title: string, field: unknown, extra: Record<string, unknown> = {}) => {
+    const issue = remoteIssue(id, `TEAM-${id}`, title, field);
+    Object.assign(issue.fields, { status: isDone }, extra);
+    remotes.set(id, issue);
+    return issue;
+  };
+  const week3 = jiraSprint(3, "Week 3", "active");
+  const results = async (title: string) => {
+    const issue = (await byTitle()).get(title)!;
+    const { sprints: all } = await issues.settings("owner", p.id);
+    return Object.fromEntries(Object.entries(issue.sprintResults!).map(([id, result]) => [all!.find((item) => item.id === id)!.name, result.outcome]));
+  };
+  // Closed without any date, by the same import: the close is before what the import writes.
+  add("201", "Carried, undated", [jiraSprint(5, "Week 5", "closed"), week3]);
+  await jira.import("owner", p.id, "201");
+  assert.deepEqual(await results("Carried, undated"), { "Week 5": "open" });
+  // Reopened in Jira, for one whose result wasn't saved yet: its completion time is used before it is cleared.
+  const reopened = add("202", "Done in time, then reopened", [jiraSprint(6, "Week 6", "closed", { completeDate: "2026-11-20T15:00:00.000Z" }), week3], { resolutiondate: "2026-11-18T10:00:00.000Z" });
+  await jira.import("owner", p.id, "202");
+  assert.deepEqual(await results("Done in time, then reopened"), { "Week 6": "done" });
+  await pool.query("UPDATE issue_sprints SET result = NULL, result_estimate = NULL, result_at = NULL");
+  Object.assign(reopened.fields, { status: isOpen, resolutiondate: null });
+  await jira.import("owner", p.id, "202");
+  assert.equal((await byTitle()).get("Done in time, then reopened")!.stateId, openState);
+  assert.deepEqual(await results("Done in time, then reopened"), { "Week 6": "done" });
+  // A closed sprint that has only its end keeps it as the close when Jira sends a later one.
+  await pool.query("UPDATE sprints SET completed_at = NULL, end_at = '2026-11-19T00:00:00Z' WHERE external_id = '6'");
+  await jira.import("owner", p.id, "202");
+  assert.equal(week("Week 6", (await issues.settings("owner", p.id)).sprints!).completedAt, "2026-11-19T00:00:00.000Z");
 });
 
 test("Burndown: what was left at the end of each day, against a straight line to the planned end", () => {
@@ -559,6 +596,7 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
   };
   type Progress = { total: number; done: number; open: number; cancelled: number };
   type PublicSprint = { id: string; name: string; state: string; goal: string; startAt: string | null; endAt: string | null; completedAt: string | null; issues: Progress };
+  type Estimated = { estimateSeconds: { total: number; done: number; open: number } };
   type Detail = PublicSprint & { burndown: { startScope: number; added: number; approximate: boolean; days: { date: string; remaining: number | null; ideal: number | null }[] } | null };
   type Failure = { error: { code: string; message: string } };
   const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
@@ -590,8 +628,8 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
 
   // Issues created into a sprint say so in their webhook; a later change of sprints is an event of its own.
   type PublicIssue = { id: string; key: string; sprints: { id: string; name: string; state: string }[] };
-  const done = await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Done in time", sprints: ["Week 50"] }, 201);
-  const late = await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Runs late", sprints: ["Week 50"] }, 201);
+  const done = await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Done in time", sprints: ["Week 50"], estimateSeconds: 3600 }, 201);
+  const late = await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Runs late", sprints: ["Week 50"], estimateSeconds: 7200 }, 201);
   const dropped = await v1<PublicIssue>("POST", "/issues", { project: "SP", title: "Dropped" }, 201);
   let seen = (await events()).length;
   const created = (await events()).filter((event) => event.type === "issue.created");
@@ -659,6 +697,8 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
     "POST", "/projects/SP/sprints/active/close", { moveUnfinishedTo: "week 51" });
   assert.deepEqual([closed.state, closed.issues, closed.carriedOver], ["closed", { total: 3, done: 1, open: 1, cancelled: 1 }, { count: 1, to: { id: week51.id, name: "Week 51" } }]);
   assert.ok(closed.completedAt);
+  // Finished in the next sprint: not in this one, which keeps its numbers.
+  assert.deepEqual((closed as unknown as Estimated).estimateSeconds, { total: 10800, done: 3600, open: 7200 });
   fresh = await newEvents(seen);
   assert.deepEqual(fresh.map((event) => event.type), ["issue.sprint_changed", "sprint.closed"]);
   assert.deepEqual(
@@ -671,6 +711,11 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
     carried_over: { count: 1, to: { id: week51.id, name: "Week 51", state: "planned" } },
   });
   seen += fresh.length;
+  await v1("PATCH", `/issues/${late.key}`, { status: state("finished") });
+  const kept = await v1<Detail & Estimated>("GET", `/projects/SP/sprints/${week50.id}`);
+  assert.deepEqual([kept.issues, kept.estimateSeconds, kept.burndown!.days.find((item) => item.date === day(0))!.remaining], [closed.issues, { total: 10800, done: 3600, open: 7200 }, 1]);
+  await v1("PATCH", `/issues/${late.key}`, { status: state("opened") });
+  seen = (await events()).length;
   // Closing without a body moves nothing.
   await v1<PublicSprint>("POST", `/projects/SP/sprints/${week51.id}/start`);
   const second = await v1<PublicSprint & { carriedOver: unknown }>("POST", "/projects/SP/sprints/active/close");
@@ -689,4 +734,164 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
     ["issue.sprint_changed", late.id, ["Week 51"], ["Week 50"]],
   ]);
   assert.deepEqual((await v1<PublicIssue>("GET", `/issues/${late.key}`)).sprints.map((sprint) => sprint.name), ["Week 50"]);
+});
+
+test("A closed sprint keeps how its issues stood when it was closed", async (t) => {
+  const { db, pool } = await testDatabase(t, "test_sprint_results");
+  await db.insert(s.user).values({ id: "owner", name: "Owner", email: "owner@example.test", emailVerified: true });
+  const p = await createProjectService(db).create("owner", { name: "Spectron", key: "SP" });
+  const issues = createIssueService(db), sprints = createSprintService(db);
+  const { states } = await issues.settings("owner", p.id);
+  const state = (trigger: string) => states.find((item) => item.trigger === trigger)!.id;
+  const scope = (id: string) => ({ projectId: p.id, id });
+  const first = await sprints.save("owner", { projectId: p.id, name: "Week 50" });
+  const second = await sprints.save("owner", { projectId: p.id, name: "Week 51" });
+  await sprints.start("owner", scope(first.id));
+  const hour = 3600;
+  const create = (title: string, hours: number | null, sprintIds = [first.id]) =>
+    issues.create("owner", { projectId: p.id, title, sprintIds, estimateTime: hours && hours * hour });
+  const listed = async (id: string) => (await issues.list("owner", p.id)).find((item) => item.id === id)!;
+  const update = async (id: string, fields: { stateId?: string; estimateTime?: number | null }) =>
+    issues.update("owner", { projectId: p.id, id, expectedUpdatedAt: (await listed(id)).updatedAt, ...fields });
+
+  const done = await create("Done in time", 1), late = await create("Finished in the next sprint", 3);
+  const reopened = await create("Reopened later", 2), dropped = await create("Dropped later", null), cancelled = await create("Cancelled", 8);
+  for (const item of [done, reopened]) await update(item.id, { stateId: state("finished") });
+  await update(cancelled.id, { stateId: state("cancelled") });
+  const running = await sprints.get("owner", scope(first.id));
+  assert.deepEqual([running.issues, running.estimate], [{ total: 5, done: 2, open: 2, cancelled: 1 }, { total: 6 * hour, done: 3 * hour, open: 3 * hour }]);
+  assert.deepEqual((await listed(done.id)).sprintResults, {}, "a running sprint has no results yet");
+  await sprints.close("owner", { ...scope(first.id), moveOpenTo: second.id });
+
+  // Life goes on: none of this changes what the closed sprint did.
+  await update(late.id, { estimateTime: 9 * hour });
+  await update(late.id, { estimateTime: 5 * hour, stateId: state("finished") });
+  await update(reopened.id, { stateId: state("in_progress") });
+  await update(dropped.id, { stateId: state("cancelled"), estimateTime: hour });
+  const closed = await sprints.get("owner", scope(first.id));
+  assert.deepEqual([closed.issues, closed.estimate], [running.issues, running.estimate]);
+  const totals = await sprints.totals("owner", p.id);
+  assert.deepEqual(totals.get(first.id), { issues: running.issues, estimate: running.estimate });
+  assert.deepEqual(totals.get(second.id), { issues: { total: 2, done: 1, open: 0, cancelled: 1 }, estimate: { total: 5 * hour, done: 5 * hour, open: 0 } });
+  const results = async (id: string) => (await listed(id)).sprintResults;
+  assert.deepEqual(await results(done.id), { [first.id]: { outcome: "done", estimate: hour } });
+  assert.deepEqual(await results(late.id), { [first.id]: { outcome: "open", estimate: 3 * hour } });
+  assert.deepEqual(await results(reopened.id), { [first.id]: { outcome: "done", estimate: 2 * hour } });
+  assert.deepEqual(await results(dropped.id), { [first.id]: { outcome: "open", estimate: null } });
+  assert.deepEqual(await results(cancelled.id), { [first.id]: { outcome: "cancelled", estimate: 8 * hour } });
+  // The chart ends with what was not done, and every time in it is a recorded one.
+  const burndown = (await sprints.burndown("owner", scope(first.id)))!;
+  assert.deepEqual([burndown.days.at(-1)!.remaining, burndown.approximate], [2, false]);
+  // All of it was saved by the close, so no later time can move it.
+  const saved = (await pool.query("SELECT result, count(*)::int AS n, count(result_at)::int AS dated FROM issue_sprints WHERE sprint_id = $1 GROUP BY result ORDER BY result", [first.id])).rows;
+  assert.deepEqual(saved, [{ result: "cancelled", n: 1, dated: 1 }, { result: "done", n: 2, dated: 2 }, { result: "open", n: 2, dated: 0 }]);
+
+  // A sprint closed before results were saved reads the same from history.
+  const forget = () => pool.query("UPDATE issue_sprints SET result = NULL, result_estimate = NULL, result_at = NULL WHERE sprint_id = $1", [first.id]);
+  await forget();
+  assert.deepEqual([(await sprints.get("owner", scope(first.id))).issues, (await sprints.get("owner", scope(first.id))).estimate], [running.issues, running.estimate]);
+  assert.deepEqual(await sprints.burndown("owner", scope(first.id)), burndown);
+  // The next change of an issue saves how it stood.
+  await update(late.id, { estimateTime: 7 * hour });
+  assert.deepEqual((await pool.query("SELECT result, result_estimate FROM issue_sprints WHERE sprint_id = $1 AND issue_id = $2", [first.id, late.id])).rows, [{ result: "open", result_estimate: 3 * hour }]);
+  await forget();
+  // A date that arrives later doesn't outweigh what was recorded: it was still open when this sprint was closed.
+  await pool.query("ALTER TABLE issues DISABLE TRIGGER issue_resolved_at");
+  await pool.query("UPDATE issues SET resolved_at = (SELECT completed_at FROM sprints WHERE id = $2) - interval '1 second' WHERE id = $1", [late.id, first.id]);
+  assert.equal((await results(late.id))![first.id]!.outcome, "open");
+  // In a sprint from Jira it does: Jira had it done in time, and only the import came after.
+  await pool.query("UPDATE sprints SET external_id = '50' WHERE id = $1", [first.id]);
+  assert.equal((await results(late.id))![first.id]!.outcome, "done");
+  // Jira closing it again later, or without a date, doesn't move the close.
+  const closedAt = async () => (await pool.query("SELECT completed_at FROM sprints WHERE id = $1", [first.id])).rows[0].completed_at.toISOString();
+  const closeWas = await closedAt();
+  for (const completedAt of [new Date(Date.now() + 86_400_000).toISOString(), null])
+    await db.transaction((tx) => importJiraSprints(tx, p.id, late.id, [{ id: "50", name: "Week 50", goal: "", state: "closed", startAt: null, endAt: null, completedAt }]));
+  assert.equal(await closedAt(), closeWas);
+  await pool.query("UPDATE sprints SET external_id = NULL WHERE id = $1", [first.id]);
+
+  // Edits next to the close count on their side of it, whatever the clocks say.
+  const third = await sprints.save("owner", { projectId: p.id, name: "Week 52" });
+  await sprints.start("owner", scope(third.id));
+  const quick = await create("Finished just before the close", 1, [third.id]), after = await create("Finished just after it", 1, [third.id]);
+  await issues.create("owner", { projectId: p.id, title: "Created cancelled", sprintIds: [third.id], stateId: state("cancelled") });
+  await update(quick.id, { stateId: state("finished") });
+  await sprints.close("owner", scope(third.id));
+  await update(after.id, { stateId: state("finished") });
+  await pool.query("UPDATE sprints SET completed_at = completed_at + interval '1 hour' WHERE id = $1", [third.id]);
+  assert.deepEqual((await sprints.get("owner", scope(third.id))).issues, { total: 3, done: 1, open: 1, cancelled: 1 });
+  // An issue made in its final status was never open: its creation is the time.
+  assert.equal((await sprints.burndown("owner", scope(third.id)))!.approximate, false);
+  await pool.query("ALTER TABLE issue_history DISABLE TRIGGER USER");
+
+  // Issues imported after their sprint was closed have no history from then.
+  const old = async (name: string, closedAt: string) => {
+    const row = await sprints.save("owner", { projectId: p.id, name, startAt: "2026-01-01T00:00:00.000Z" });
+    await pool.query("UPDATE sprints SET state = 'closed', completed_at = $2 WHERE id = $1", [row.id, closedAt]);
+    return row.id;
+  };
+  const january = await old("January", "2026-01-31T00:00:00.000Z"), february = await old("February", "2026-02-28T00:00:00.000Z");
+  // The completion time is kept by a trigger once it is set (switched off above); an import brings its own.
+  const imported = async (title: string, trigger: string, resolvedAt: string | null, sprintIds: string[]) => {
+    const row = await issues.create("owner", { projectId: p.id, title, sprintIds, stateId: state(trigger) });
+    await pool.query("UPDATE issues SET resolved_at = $2 WHERE id = $1", [row.id, resolvedAt]);
+    return Object.fromEntries(Object.entries((await results(row.id))!).map(([id, result]) => [id === january ? "january" : "february", result.outcome]));
+  };
+  assert.deepEqual(await imported("Dated", "finished", "2026-02-10T00:00:00.000Z", [january, february]), { january: "open", february: "done" });
+  assert.deepEqual(await imported("Undated", "finished", null, [january, february]), { january: "open", february: "done" });
+  assert.deepEqual(await imported("Dated in the first", "finished", "2026-01-10T00:00:00.000Z", [january, february]), { january: "done", february: "done" });
+  assert.deepEqual(await imported("Only in one", "finished", null, [january]), { january: "done" });
+  assert.deepEqual(await imported("Never finished", "opened", null, [january]), { january: "open" });
+  const chart = (await sprints.burndown("owner", scope(january)))!;
+  assert.deepEqual([chart.days.at(-1)!.remaining, (await sprints.get("owner", scope(january))).issues.open, chart.approximate], [3, 3, true]);
+
+  // Edits after the import don't change what was imported.
+  const outcomes = async (id: string) => {
+    const found = (await results(id))!;
+    return [found[january]?.outcome, found[february]?.outcome];
+  };
+  const importedAs = async (trigger: string, resolvedAt: string | null, sprintIds: string[]) => {
+    await pool.query("ALTER TABLE issues DISABLE TRIGGER issue_resolved_at");
+    const row = await issues.create("owner", { projectId: p.id, title: "Imported", sprintIds, stateId: state(trigger) });
+    await pool.query("UPDATE issues SET resolved_at = $2 WHERE id = $1", [row.id, resolvedAt]);
+    // Made here a creation records the number; an import's doesn't.
+    await pool.query("UPDATE issue_history SET changes = changes - 'number' WHERE issue_id = $1", [row.id]);
+    await pool.query("ALTER TABLE issues ENABLE TRIGGER issue_resolved_at");
+    return row;
+  };
+  for (const [trigger, resolvedAt, sprintIds, to, expected] of [
+    ["finished", null, [january], "in_progress", ["done", undefined]],
+    ["finished", "2026-01-10T00:00:00.000Z", [january, february], "in_progress", ["done", "done"]],
+    ["finished", "2026-02-10T00:00:00.000Z", [january], "in_progress", ["open", undefined]],
+    ["opened", null, [january], "cancelled", ["open", undefined]],
+  ] as const) {
+    const row = await importedAs(trigger, resolvedAt, [...sprintIds]);
+    assert.deepEqual(await outcomes(row.id), expected);
+    await update(row.id, { stateId: state(to) });
+    assert.deepEqual(await outcomes(row.id), expected, `${trigger}, ${resolvedAt}, then ${to}`);
+  }
+  // Moved between two done statuses before results were saved: the completion time is still the import's.
+  const moved = await importedAs("finished", "2026-02-10T00:00:00.000Z", [january]);
+  await pool.query("INSERT INTO issue_history (id, issue_id, actor_user_id, action, changes) VALUES ('moved', $1, 'owner', 'updated', $2)",
+    [moved.id, { stateId: { before: state("finished"), after: state("finished") } }]);
+  assert.deepEqual(await outcomes(moved.id), ["open", undefined]);
+  // Tracker dates an issue's creation to where it came from. Put in a closed sprint later, it has no history from then.
+  const tracker = await importedAs("finished", null, [january, february]);
+  await pool.query("UPDATE issue_history SET created_at = '2025-12-01' WHERE issue_id = $1", [tracker.id]);
+  assert.deepEqual(await outcomes(tracker.id), ["open", "done"]);
+  // One made here keeps its history, also once it was sent to Jira or Tracker.
+  const sent = await issues.create("owner", { projectId: p.id, title: "Sent to Tracker", sprintIds: [january, february], stateId: state("finished") });
+  await pool.query("UPDATE issues SET external_id = 'T-1' WHERE id = $1", [sent.id]);
+  await pool.query("UPDATE issue_history SET created_at = '2025-12-01' WHERE issue_id = $1", [sent.id]);
+  assert.deepEqual(await outcomes(sent.id), ["done", "done"]);
+
+  // A close that was never dated: its end stands in, and stays the close when the end is taken away.
+  await pool.query("UPDATE sprints SET completed_at = NULL, end_at = '2026-01-31' WHERE id = $1", [january]);
+  const before = (await sprints.get("owner", scope(january))).issues;
+  const chartEnds = async () => (await sprints.burndown("owner", scope(january)))!.days.at(-1)!.date;
+  assert.equal(await chartEnds(), "2026-01-31");
+  const undated = await sprints.save("owner", { projectId: p.id, id: january, name: "January", endAt: null });
+  assert.equal(undated.completedAt, "2026-01-31T00:00:00.000Z");
+  assert.deepEqual((await sprints.get("owner", scope(january))).issues, before);
+  assert.equal(await chartEnds(), "2026-01-31");
 });

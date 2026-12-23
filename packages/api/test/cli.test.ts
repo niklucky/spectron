@@ -322,10 +322,10 @@ test("CLI: login, issues, comments, files and raw API calls", async (t) => {
   assert.deepEqual([renamed.name, renamed.goal, renamed.startAt, renamed.endAt], ["Week 52b", "", "2026-12-21T00:00:00.000Z", "2026-12-24T23:59:59.000Z"]);
   assert.equal((await cli(["sprint", "edit", "SP", "Week 52b"])).code, 2);
   assert.equal((await cli(["sprint", "edit", "SP", "Week 52b", "--clear", "name"])).code, 2);
-  await json<Planned>(["issue", "edit", "SP-1", "--sprint", "active"]);
+  await json<Planned>(["issue", "edit", "SP-1", "--sprint", "active", "--estimate", "2h30m"]);
   // No sprint named: the active one.
   const viewed = await ok(["sprint", "view", "SP"]);
-  assert.match(viewed, /^Week 50 · active · 2026-12-07 – 2026-12-11 · 0\/1 done\nIssues: 0 done, 1 open/);
+  assert.match(viewed, /^Week 50 · active · 2026-12-07 – 2026-12-11 · 0\/1 done\nIssues: 0 done, 1 open\nEstimate: 0m of 2h 30m done/);
   assert.match(viewed, /Burndown: /);
   assert.equal((await json<CliSprint & { burndown: { days: unknown[] } | null }>(["sprint", "view", "SP", "Week", "51"])).burndown, null);
   assert.match((await cli(["sprint", "start", "SP", "Week 51"])).err, /Close “Week 50” before starting another sprint/);

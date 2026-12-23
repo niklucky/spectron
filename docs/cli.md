@@ -184,7 +184,7 @@ spectron sprint close SP --move-to "Week 52"
 
 A sprint is named after the project key by its name, its id or `active`; a name with spaces needs no quotes there. `sprint view` and `sprint close` take the active sprint when none is named. `--start` and `--end` take a date (the whole day, UTC) or a date-time. `sprint edit` also takes `-n/--name` and `--clear goal`, `--clear start` or `--clear end`. `sprint list` takes `--state` (`planned`, `active`, `closed`, or `open` for planned and active) and `-L/--limit`.
 
-`sprint view` prints the progress and a burndown: the issues still open at the end of each day next to the ideal pace. A project runs one sprint at a time, so `sprint start` is refused while another one is active. `sprint close` keeps the sprint's issues in it as its record; `--move-to` also adds the unfinished ones to a planned sprint. `sprint delete` asks for confirmation, or takes `--yes`.
+`sprint view` prints the issues and estimate that are done (for a closed sprint, by the time it was closed) and a burndown: the issues still open at the end of each day next to the ideal pace. A project runs one sprint at a time, so `sprint start` is refused while another one is active. `sprint close` keeps the sprint's issues in it as its record; `--move-to` also adds the unfinished ones to a planned sprint. `sprint delete` asks for confirmation, or takes `--yes`.
 
 ### Comments and mentions
 

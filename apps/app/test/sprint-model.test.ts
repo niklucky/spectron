@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IssueSettings, IssueTrigger, Sprint } from "@spectron/shared";
 import {
+  carriedTo,
+  closedSprintIssues,
   estimateLabel,
   hoursLabel,
   issuesBySprint,
@@ -49,13 +51,13 @@ test("Sprint stats: counts, estimate for capacity, and who works in it", () => {
     triggerOf,
   );
   assert.deepEqual(
-    { total: stats.total, done: stats.done, open: stats.open, cancelled: stats.cancelled, estimate: stats.estimate, estimateOpen: stats.estimateOpen, unestimated: stats.unestimated },
-    { total: 6, done: 1, open: 4, cancelled: 1, estimate: 5.5 * 3600, estimateOpen: 3.5 * 3600, unestimated: 2 },
+    { total: stats.total, done: stats.done, open: stats.open, cancelled: stats.cancelled, estimate: stats.estimate, estimateDone: stats.estimateDone, estimateOpen: stats.estimateOpen, unestimated: stats.unestimated },
+    { total: 6, done: 1, open: 4, cancelled: 1, estimate: 5.5 * 3600, estimateDone: 2 * 3600, estimateOpen: 3.5 * 3600, unestimated: 2 },
   );
   assert.deepEqual(stats.assignees.map((person) => [person.name, person.issues]), [["Bob", 2], ["Ann", 1], ["Cy", 1]]);
   // The issues to estimate before the sum can be trusted: the blocked one and the last one, not the dropped one.
   assert.deepEqual(stats.withoutEstimate.map((item) => item.title), ["Issue 4", "Issue 6"]);
-  assert.deepEqual(sprintStats([], triggerOf), { total: 0, done: 0, open: 0, cancelled: 0, estimate: 0, estimateOpen: 0, unestimated: 0, withoutEstimate: [], assignees: [] });
+  assert.deepEqual(sprintStats([], triggerOf), { total: 0, done: 0, open: 0, cancelled: 0, estimate: 0, estimateDone: 0, estimateOpen: 0, unestimated: 0, withoutEstimate: [], assignees: [] });
   assert.deepEqual(
     // A day is eight working hours.
     [0, 45 * 60, 3600, 5.5 * 3600, 8 * 3600, 11.5 * 3600, 45 * 3600].map(estimateLabel),
@@ -116,4 +118,34 @@ test("Order: a sprint reads work in hand first, the unplanned list by priority",
     sortUnplanned([low, none, urgentOld, removed, urgentNew], settings).map((item) => item.id),
     [urgentNew, urgentOld, low, removed, none].map((item) => item.id),
   );
+});
+
+test("A closed sprint counts and lists its issues as they stood when it was closed", () => {
+  const closed = (outcome: "done" | "open" | "cancelled", hours: number | null) => ({ sprintResults: { closed: { outcome, estimate: hours && hours * 3600 } } });
+  // Finished in the next sprint, where its estimate also grew.
+  const carried = issue("done", ["closed", "active"], { estimateTime: 9 * 3600, ...closed("open", 3) });
+  const dropped = issue("dropped", ["closed"], closed("cancelled", 5));
+  const reopened = issue("doing", ["closed", "next"], { estimateTime: 3600, ...closed("done", 1) });
+  const waiting = issue("todo", ["closed"], closed("open", null));
+  const all = [carried, dropped, reopened, waiting];
+  const pick = ({ total, done, open, cancelled, estimate, estimateDone, estimateOpen, unestimated }: ReturnType<typeof sprintStats>) =>
+    ({ total, done, open, cancelled, estimate, estimateDone, estimateOpen, unestimated });
+  assert.deepEqual(pick(sprintStats(all, triggerOf, "closed")), {
+    total: 4, done: 1, open: 2, cancelled: 1, estimate: 4 * 3600, estimateDone: 3600, estimateOpen: 3 * 3600, unestimated: 1,
+  });
+  // The sprint it is in now counts it as it is now.
+  assert.deepEqual(pick(sprintStats([carried], triggerOf, "active")), {
+    total: 1, done: 1, open: 0, cancelled: 0, estimate: 9 * 3600, estimateDone: 9 * 3600, estimateOpen: 0, unestimated: 0,
+  });
+  const lists = closedSprintIssues(all, "closed", triggerOf);
+  assert.deepEqual([lists.done, lists.notDone].map((list) => list.map((item) => item.id)), [[reopened.id], [carried.id, waiting.id, dropped.id]]);
+
+  const at = (id: string, day: number): Sprint => ({ ...sprint(id, "closed"), completedAt: `2026-12-${day}T00:00:00.000Z` });
+  const history = [at("w1", 10), at("w3", 24), at("w2", 17), ...sprints];
+  const to = (from: string, ids: string[]) => carriedTo(issue("todo", ids), history.find((item) => item.id === from)!, history)?.id;
+  assert.equal(to("w1", ["w1", "w3", "w2", "next"]), "w2");
+  assert.equal(to("w3", ["w1", "w3", "next"]), "next");
+  assert.equal(to("closed", ["closed", "w1"]), undefined, "an undated sprint has no later one");
+  // A deleted sprint, or one before it, is not where the work went.
+  assert.equal(to("w3", ["w1", "w3", "gone"]), undefined);
 });

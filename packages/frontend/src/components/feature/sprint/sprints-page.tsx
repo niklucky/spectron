@@ -21,12 +21,15 @@ import { SprintBurndownPanel } from "./sprint-burndown";
 import { sprintDateInput, sprintDateValue, sprintPeriod } from "./sprint-format";
 import { AssigneeStack, SprintIssueList, issueDragType } from "./sprint-issues";
 import {
+  carriedTo,
+  closedSprintIssues,
   estimateLabel,
   hoursLabel,
   issuesBySprint,
   movedSprintIds,
   sortSprintIssues,
   sortUnplanned,
+  sprintResult,
   sprintStats,
   triggersOf,
   unplannedIssues,
@@ -52,7 +55,7 @@ const UNPLANNED_STEP = 50;
 const TWO_COLUMNS_FROM = 1500;
 /** Names the list of unplanned issues as a place to drop an issue. */
 const UNPLANNED = "unplanned";
-type Progress = Pick<SprintStats, "total" | "done" | "open">;
+type Progress = Pick<SprintStats, "total" | "done" | "open" | "estimate" | "estimateDone">;
 type Editing = { sprint: Sprint | null };
 const noStats = sprintStats([], () => undefined);
 
@@ -61,7 +64,9 @@ const noStats = sprintStats([], () => undefined);
  * next, the closed ones, and the open issues that are in no sprint yet.
  *
  * A sprint's row shows who works in it, how much is estimated and how far it
- * is; opened, it shows its burndown and its issues. Issues are dragged from
+ * is; opened, it shows its totals, its burndown and its issues. A closed sprint
+ * is a record: it counts what was done by the time it was closed, lists that
+ * first, and what was not done after it, stepped back. Issues are dragged from
  * one sprint to another, into a sprint from the unplanned ones, and back. On a
  * wide page the unplanned issues stand beside the sprints. An issue opens over
  * the page.
@@ -136,7 +141,7 @@ export function SprintsPage({
     return lists;
   }, [current, settings]);
   const stats = useMemo(
-    () => new Map([...bySprint].map(([id, list]) => [id, sprintStats(list, triggerOf)])),
+    () => new Map([...bySprint].map(([id, list]) => [id, sprintStats(list, triggerOf, id)])),
     [bySprint, triggerOf],
   );
   // What each sprint's burndown was drawn from, as saved: an issue being moved changes it only once the move is stored.
@@ -229,6 +234,23 @@ export function SprintsPage({
     const toggle = () => setExpanded((previous) => ({ ...previous, [sprint.id]: !open }));
     const takesIssues = sprint.state !== "closed";
     const counted = numbers.total - numbers.cancelled;
+    const past = sprint.state === "closed";
+    const record = past && open ? closedSprintIssues(list, sprint.id, triggerOf) : { done: [], notDone: [] };
+    const issueList = (items: SprintIssue[]) => (
+      <SprintIssueList
+        issues={items}
+        parents={parents}
+        settings={settings}
+        selectedId={selectedId}
+        draggingId={drag?.id ?? null}
+        pending={pending}
+        resultOf={past ? (issue) => sprintResult(issue, triggerOf, sprint.id) : undefined}
+        carriedTo={past ? (issue) => (sprintResult(issue, triggerOf, sprint.id).outcome === "open" ? carriedTo(issue, sprint, live) : undefined) : undefined}
+        onOpen={onOpenIssue}
+        onDragStart={dragFrom(sprint.id)}
+        onDragEnd={endDrag}
+      />
+    );
     return (
       <li
         key={sprint.id}
@@ -260,11 +282,10 @@ export function SprintsPage({
           {counted > 0 && (
             <span
               className="flex shrink-0 items-center gap-1 text-sm tabular-nums @max-[640px]/sprints:hidden"
-              title={estimateTitle(numbers, sprint.state !== "closed")}
+              title={estimateTitle(numbers, sprint.state)}
             >
               <Icon name="clock" size={12} className="text-ink-3" />
-              <span className={numbers.estimate ? "text-ink-2" : "text-ink-3"}>{estimateLabel(numbers.estimate)}</span>
-              <span className="sr-only"> estimated</span>
+              <EstimateSum stats={numbers} state={sprint.state} />
             </span>
           )}
           {/* What the sum leaves out matters while the sprint can still be planned. */}
@@ -296,27 +317,31 @@ export function SprintsPage({
             {counted > 0 && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 text-sm text-ink-3 @min-[641px]/sprints:hidden">
                 <AssigneeStack people={numbers.assignees} />
-                <span className="tabular-nums" title={estimateTitle(numbers, sprint.state !== "closed")}>{estimateLabel(numbers.estimate)} estimated</span>
+                {/* A started sprint has its estimate in the totals below. */}
+                {sprint.state === "planned" && <span className="tabular-nums" title={estimateTitle(numbers)}>{estimateLabel(numbers.estimate)} estimated</span>}
                 {takesIssues && <WithoutEstimate issues={numbers.withoutEstimate} onOpen={onOpenIssue} />}
               </div>
             )}
             {sprint.state !== "planned" && (
               <div className="px-3 pt-1 pb-3 @min-[640px]/sprints:pl-[52px]">
+                {numbers.total > 0 && <SprintTotals stats={numbers} closed={sprint.state === "closed"} />}
                 <SprintBurndownPanel sprint={sprint} version={burndownVersion(sprint, saved.get(sprint.id))} load={actions.burndown} />
               </div>
             )}
             {list.length ? (
-              <SprintIssueList
-                issues={list}
-                parents={parents}
-                settings={settings}
-                selectedId={selectedId}
-                draggingId={drag?.id ?? null}
-                pending={pending}
-                onOpen={onOpenIssue}
-                onDragStart={dragFrom(sprint.id)}
-                onDragEnd={endDrag}
-              />
+              sprint.state === "closed" ? (
+                <>
+                  {record.done.length > 0 && issueList(record.done)}
+                  {record.notDone.length > 0 && (
+                    <>
+                      <h3 className="mt-3 mb-1 px-3 text-xs font-medium text-ink-3 @min-[640px]/sprints:pl-[52px]">
+                        Not done<span className="ml-1.5 tabular-nums">{record.notDone.length}</span>
+                      </h3>
+                      {issueList(record.notDone)}
+                    </>
+                  )}
+                </>
+              ) : issueList(list)
             ) : (
               <p className="px-3 pt-1 pb-2.5 text-sm text-ink-3 @min-[640px]/sprints:pl-[52px]">
                 No issues in this sprint.{takesIssues ? " Drag issues here to plan them." : ""}
@@ -351,7 +376,7 @@ export function SprintsPage({
       <div className={cn("mb-1 flex min-h-7 items-center gap-3 pr-1 pl-3", twoColumns && "-mt-[5px]")}>
         <h2 className="label-caps shrink-0">No sprint<span className="ml-1.5 text-ink-3 tabular-nums">{unplanned.length}</span></h2>
         {unplanned.length > 0 && (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-ink-3 tabular-nums" title={estimateTitle(unplannedStats, false)}>
+          <span className="flex shrink-0 items-center gap-1 text-xs text-ink-3 tabular-nums" title={estimateTitle(unplannedStats)}>
             <Icon name="clock" size={11} />
             {estimateLabel(unplannedStats.estimate)}
           </span>
@@ -489,15 +514,65 @@ export function SprintsPage({
   );
 }
 
-/** The estimate spelled out: the sum, also in hours once it reaches a day, what is left of it, and how many issues it leaves out. */
-function estimateTitle(stats: SprintStats, running: boolean) {
+/** The estimate spelled out: the sum, also in hours once it reaches a day, how much of it is done, and how many issues it leaves out. */
+function estimateTitle(stats: SprintStats, state: Sprint["state"] = "planned") {
   const counted = stats.total - stats.cancelled;
-  const sum = estimateLabel(stats.estimate), hours = hoursLabel(stats.estimate);
+  const spelled = (seconds: number) => {
+    const sum = estimateLabel(seconds), hours = hoursLabel(seconds);
+    return `${sum}${hours !== sum && seconds ? ` (${hours})` : ""}`;
+  };
   return [
-    `Estimate: ${sum}${hours !== sum ? ` (${hours})` : ""} in ${counted - stats.unestimated} of ${counted} ${counted === 1 ? "issue" : "issues"}`,
-    running && stats.done > 0 && stats.estimate > 0 ? `${estimateLabel(stats.estimateOpen)} of it still open` : "",
+    `Estimate: ${spelled(stats.estimate)} in ${counted - stats.unestimated} of ${counted} ${counted === 1 ? "issue" : "issues"}`,
+    state !== "planned" && stats.estimate > 0 ? `${spelled(stats.estimateDone)} done, ${spelled(stats.estimateOpen)} ${state === "closed" ? "not done" : "left"}` : "",
     stats.unestimated ? `${stats.unestimated} without an estimate` : "",
   ].filter(Boolean).join(". ");
+}
+
+/** "1d 2h / 5d": the estimate that is done, of the sprint's; a planned sprint has only the sum. */
+function EstimateSum({ stats, state }: { stats: SprintStats; state: Sprint["state"] }) {
+  const split = state !== "planned" && stats.estimate > 0;
+  return (
+    <span className={stats.estimate ? "text-ink-2" : "text-ink-3"}>
+      {split && <>{estimateLabel(stats.estimateDone)}<span className="sr-only"> done of </span><span aria-hidden="true" className="text-ink-3"> / </span></>}
+      {estimateLabel(stats.estimate)}
+      <span className="sr-only"> estimated</span>
+    </span>
+  );
+}
+
+/** What a started sprint held, and how much of it is done: in issues, and in their estimates. */
+function SprintTotals({ stats, closed }: { stats: SprintStats; closed: boolean }) {
+  const figures = [
+    { label: "Done", issues: stats.done, estimate: stats.estimateDone, dot: "var(--sp-ok)" },
+    { label: closed ? "Not done" : "Left", issues: stats.open, estimate: stats.estimateOpen, dot: "var(--sp-line-2)" },
+    ...(stats.cancelled ? [{ label: "Cancelled", issues: stats.cancelled, estimate: null, dot: "" }] : []),
+    { label: "Total", issues: stats.total, estimate: stats.estimate, dot: "" },
+  ];
+  return (
+    <div className="mb-3">
+      <dl className="m-0 flex flex-wrap gap-x-10 gap-y-3">
+        {figures.map((figure) => (
+          <div key={figure.label} className="flex flex-col">
+            <dt className="flex items-center gap-1.5 text-xs text-ink-3">
+              {figure.dot && <span aria-hidden="true" className="size-1.5 rounded-full" style={{ background: figure.dot }} />}
+              {figure.label}
+            </dt>
+            <dd className="m-0 flex items-baseline gap-2 tabular-nums">
+              <span className="text-lg font-semibold text-ink">{figure.issues}<span className="sr-only"> {figure.issues === 1 ? "issue" : "issues"}, </span></span>
+              {figure.estimate !== null && stats.estimate > 0 && (
+                <span className="text-sm text-ink-2" title={`${figure.estimate ? hoursLabel(figure.estimate) : "0h"} estimated`}>
+                  {estimateLabel(figure.estimate)}<span className="sr-only"> estimated</span>
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {closed && stats.estimate > 0 && stats.unestimated > 0 && (
+        <p className="mt-1.5 text-xs text-ink-3">{stats.unestimated} {stats.unestimated === 1 ? "issue" : "issues"} had no estimate.</p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -620,7 +695,7 @@ function CloseSprintDialog({ sprint, stats, targets, onClose, onConfirm }: {
     <ConfirmDialog title={`Close ${sprint.name}`} confirm="Close sprint" danger={false} onClose={onClose} onConfirm={() => onConfirm(stats.open && target ? target : null)}>
       <p className="text-ink-2">
         {stats.total
-          ? `${stats.done} of ${stats.total} ${stats.total === 1 ? "issue is" : "issues are"} done${stats.open ? `, ${stats.open} ${stats.open === 1 ? "is" : "are"} not finished` : ""}.`
+          ? `${stats.done} of ${stats.total} ${stats.total === 1 ? "issue is" : "issues are"} done${stats.open ? `, ${stats.open} ${stats.open === 1 ? "is" : "are"} not finished` : ""}.${stats.estimate ? ` That is ${estimateLabel(stats.estimateDone)} of the ${estimateLabel(stats.estimate)} estimated.` : ""}`
           : "This sprint has no issues."}{" "}
         Every issue stays in this sprint for the record.
       </p>

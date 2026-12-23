@@ -11,6 +11,7 @@ import { schema, type Database } from "@spectron/db";
 import { type CommentBody } from "@spectron/shared";
 import { issueAccess, IssueInputError, IssueConflictError } from "../issues";
 import { ProjectAccessError } from "../projects";
+import { keepSprintResults } from "../sprints";
 import { validateFieldValues } from "../fields";
 import { historyChanges, saveHistorySourceDate } from "../history-changes";
 import { worklogFields } from "../worklogs";
@@ -499,6 +500,7 @@ export function createTrackerService(
             }),
           ) as HistoryChanges;
           if (Object.keys(changes).length) {
+            if (changes.estimateTime) await keepSprintResults(tx, p.id, { issueId: current.id });
             const [row] = await tx.update(issue).set({ ...patch, updatedAt: now }).where(eq(issue.id, current.id)).returning();
             if (!localEdited)
               await tx.update(entity).set({ localUpdatedAt: now }).where(identity(c, "issue", current.id));
@@ -589,6 +591,8 @@ export function createTrackerService(
           `Yandex description has ${values.description.length} characters; Spectron allows ${ISSUE_DESCRIPTION_MAX_LENGTH.toLocaleString("en-US")}.`,
         );
       let row: typeof issue.$inferSelect;
+      if (current && (current.stateId !== values.stateId || current.estimateTime !== values.estimateTime))
+        await keepSprintResults(tx, p.id, { issueId: current.id });
       if (current)
         [row] = (await tx
           .update(issue)

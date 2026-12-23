@@ -339,7 +339,7 @@ export function DesignSystemPage({
           <GanttDemo />
         </Section>
 
-        <Section id="sprints" title="Sprints" lead="A project's iterations as a planning view: the running sprint, what is planned, the closed ones as history, and the open issues that are in no sprint. A sprint's row shows its people, its estimate and its progress; opened, it shows the burndown and its issues as a list, one line each; a sub-issue names its parent after the title, and a click on that opens the parent. Issues are dragged between sprints and in from “No sprint”; on a page wider than 1500px those stand in a second column. One sprint runs at a time. Closing shows what was finished and can add the unfinished issues to the next sprint; an issue can be in several sprints, so carried-over work keeps its trail. On an issue, sprints are chips with a search to add another.">
+        <Section id="sprints" title="Sprints" lead="A project's iterations as a planning view: the running sprint, what is planned, the closed ones as history, and the open issues that are in no sprint. A sprint's row shows its people, its estimate and its progress; opened, it shows how many issues and how much of the estimate are done, the burndown, and its issues as a list, one line each; a sub-issue names its parent after the title, and a click on that opens the parent. Issues are dragged between sprints and in from “No sprint”; on a page wider than 1500px those stand in a second column. One sprint runs at a time. Closing shows what was finished and can add the unfinished issues to the next sprint; an issue can be in several sprints, so carried-over work keeps its trail. A closed sprint is a record: it counts what was done when it closed, and lists what was not at the bottom, stepped back, with the sprint each issue went on to. On an issue, sprints are chips with a search to add another.">
           <SprintsDemo />
           <p className="mt-8 mb-3 max-w-[640px] text-sm text-ink-2">On the board a switch narrows the columns to the running sprint. Cards name the sprint an issue is planned in, the running one with a filled dot; with the switch on, the name would repeat on every card and is left out. A sub-issue's card sits on a plate that names its parent: type, key and title.</p>
           <SprintBoardDemo />
@@ -688,14 +688,23 @@ const demoEpics = [
   demoIssue(282, "Reports", "s1", 30, { issueTypeId: "t1", sprintIds: [] }),
 ];
 const sub = (parent: number, issue: IssueSummary): IssueSummary => ({ ...issue, parentId: `d${parent}`, issueTypeId: "t1" });
+/** Title, hours, person, then for unfinished work the sprint it went on to ("" for none) and its status now. */
+const demoWeek49: [string, number, number, string?, string?][] = [
+  ["Paste a screenshot into a comment", 1, 1], ["Attachment previews in the peek", 1, 2], ["Worklogs from Tracker", 2, 3],
+  ["Retry a failed upload", 1, 1], ["Keep the draft when the network drops", 1, 4], ["Name pasted files by date", 0.5, 2],
+  ["Limit the size of a pasted image", 0.5, 2], ["Tracker worklog authors", 1, 3], ["Copy an issue link", 1, 4], ["Hide deleted attachments", 1, 1],
+  ["Paste several files at once", 3, 1, "w50", "s3"], ["Edit a worklog from Tracker", 4, 3, "w50", "s3"], ["Upload progress in the list", 2, 2, "w50", "s2"],
+  ["Preview for office files", 6, 2, "w50"], ["Worklog totals by person", 3, 4, "w51"], ["Drag files onto a card", 3, 1, "w51"],
+  ["Compress large images", 2, 4, ""], ["Search in attachments", 4, 3, ""], ["Attachment captions", 1, 0, ""], ["Worklog report export", 2, 4, ""],
+];
 const demoSprintIssues = [
   sub(280, sprintIssue("Sprint picker on the issue", "s3", ["w50"], 2, 2, "p3", ["g1"])),
   sub(280, sprintIssue("Sprints from the Jira import", "s3", ["w50"], 3, 3, "p3", ["g3"])),
   sub(280, sprintIssue("Filter issues by sprint", "s3", ["w50"], 2, 1, "p2", ["g1"])),
   sub(280, sprintIssue("Burndown chart", "s2", ["w50"], 1, 0, "p3", ["g1"])),
   sub(281, sprintIssue("Sprint endpoints for agents", "s2", ["w50"], 4, 0, "p2", ["g2"])),
-  sub(280, sprintIssue("Close a sprint and carry work over", "s1", ["w49", "w50"], 3, 5.5, "p2", ["g1", "g2", "g3"])),
-  sub(281, sprintIssue("Sprint events in webhooks", "s1", ["w49", "w50"], 4, 0, "p1", ["g2"])),
+  sub(280, sprintIssue("Close a sprint and carry work over", "s1", ["w50"], 3, 5.5, "p2", ["g1", "g2", "g3"])),
+  sub(281, sprintIssue("Sprint events in webhooks", "s1", ["w50"], 4, 0, "p1", ["g2"])),
   sub(282, sprintIssue("Sprint reports", "s1", ["w51"], 1, 16, "p2")),
   sub(282, sprintIssue("Velocity across sprints", "s1", ["w51"], 2, 8, "p1")),
   sprintIssue("Default sprint length", "s1", ["w51"], 0, 3),
@@ -706,7 +715,13 @@ const demoSprintIssues = [
   sprintIssue("Import parents from Jira", "s1", [], 3, 0, "p1", ["g3"]),
   sprintIssue("Overview widgets", "s1", [], 0, 0),
   ...demoEpics,
-  ...[49, 48, 47, 46, 45, 44, 43, 42, 41, 40].flatMap((week) =>
+  // Week 49 closed with half of its twenty issues done. What was carried over went on: some of it is done by now.
+  ...demoWeek49.map(([title, hours, who, next, stateNow]) => {
+    const done = next === undefined;
+    const issue = sprintIssue(title, stateNow ?? (done ? "s3" : "s1"), ["w49", ...(next ? [next] : [])], who, hours, done ? "p2" : "p1");
+    return { ...issue, sprintResults: { w49: { outcome: done ? "done" as const : "open" as const, estimate: hours * 3600 } } };
+  }),
+  ...[48, 47, 46, 45, 44, 43, 42, 41, 40].flatMap((week) =>
     Array.from({ length: 6 + (week % 4) }, (_, index) =>
       sprintIssue(`Week ${week} work, part ${index + 1}`, index < 5 + (week % 3) ? "s3" : "s1", [`w${week}`], 1 + ((week + index) % 4), 2 + (index % 5), index < 5 + (week % 3) ? (index % 3 ? "p2" : "p3") : "p1"))),
 ];
@@ -769,8 +784,15 @@ function SprintsDemo() {
             close: async (id, moveOpenTo) => {
               await wait();
               const open = issues.filter((issue) => issue.sprintIds?.includes(id) && issue.stateId !== "s3");
-              if (moveOpenTo)
-                setIssues((list) => list.map((issue) => (open.includes(issue) && !issue.sprintIds?.includes(moveOpenTo) ? { ...issue, sprintIds: [...(issue.sprintIds ?? []), moveOpenTo] } : issue)));
+              setIssues((list) => list.map((issue) => {
+                if (!issue.sprintIds?.includes(id)) return issue;
+                const outcome = open.includes(issue) ? "open" as const : "done" as const;
+                return {
+                  ...issue,
+                  sprintIds: outcome === "open" && moveOpenTo && !issue.sprintIds.includes(moveOpenTo) ? [...issue.sprintIds, moveOpenTo] : issue.sprintIds,
+                  sprintResults: { ...issue.sprintResults, [id]: { outcome, estimate: issue.estimateTime ?? null } },
+                };
+              }));
               setSprints((list) => list.map((sprint) => (sprint.id === id ? { ...sprint, state: "closed", completedAt: ganttDay(9) } : sprint)));
               return moveOpenTo ? open.length : 0;
             },
@@ -781,12 +803,14 @@ function SprintsDemo() {
             burndown: async (id) => {
               await wait();
               const sprint = sprints.find((item) => item.id === id)!;
-              // Sample history: the done issues were finished one a day, and two joined on the second day.
+              // Sample history: the done issues were finished at a steady pace, and two joined on the second day.
               const mine = issues.filter((issue) => issue.sprintIds?.includes(id));
+              const isDone = (issue: IssueSummary) => (issue.sprintResults?.[id] ? issue.sprintResults[id].outcome === "done" : issue.stateId === "s3");
+              const pace = Math.min(22, 76 / Math.max(1, mine.filter(isDone).length));
               let finished = 0;
               const result = sprintBurndown(sprint, mine.map((issue, index) => ({
                 addedAt: index >= mine.length - 2 && mine.length > 4 ? new Date(Date.parse(sprint.startAt!) + 30 * 3600_000).toISOString() : null,
-                closedAt: issue.stateId === "s3" ? new Date(Date.parse(sprint.startAt!) + (++finished * 22 + 6) * 3600_000).toISOString() : null,
+                closedAt: isDone(issue) ? new Date(Date.parse(sprint.startAt!) + (++finished * pace + 6) * 3600_000).toISOString() : null,
               })), new Date(Date.UTC(2026, 11, 10, 15)));
               return result && { ...result, approximate: false };
             },

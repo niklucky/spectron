@@ -460,6 +460,11 @@ test("MCP server: OAuth discovery, sign-in, consent, tools and disconnect", asyn
   assert.deepEqual((await ok(access, "get_issue", { issue: "SP-1" })).sprints.map((item: { name: string; state: string }) => [item.name, item.state]), [["Week 51", "active"], ["Week 50", "closed"]]);
   const completed = await ok(access, "update_issue", { issue: "SP-1", status: "Done" });
   assert.ok(completed.resolvedAt);
+  // Finished in the next sprint: the closed one still reports it as not done.
+  const recorded = await ok(access, "get_sprint", { project: "SP", sprint: "Week 50" });
+  assert.deepEqual([recorded.issues, recorded.estimateSeconds], [closedSprint.issues, closedSprint.estimateSeconds]);
+  assert.deepEqual([recorded.issues.done, recorded.issues.open], [0, 1]);
+  assert.equal((await ok(access, "list_sprints", { project: "SP", state: "active" })).sprints[0].issues.done, 1);
   assert.equal((await ok(access, "get_issue", { issue: "SP-1" })).resolvedAt, completed.resolvedAt);
   assert.deepEqual((await ok(access, "search_issues", { resolvedBefore: completed.resolvedAt })).issues, []);
   assert.equal((await ok(access, "search_issues", { resolvedAfter: completed.resolvedAt })).issues[0]?.key, "SP-1");

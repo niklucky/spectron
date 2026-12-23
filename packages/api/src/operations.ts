@@ -15,6 +15,7 @@ import {
   type IssueSortField,
   type PublicApiService,
   type SprintService,
+  type SprintTotals,
 } from "@spectron/backend";
 import {
   applicationIdPattern,
@@ -232,7 +233,10 @@ export function createOperations({
     });
   };
 
-  const emptyProgress = { total: 0, done: 0, open: 0, cancelled: 0 };
+  const sprintTotals = (totals?: SprintTotals) => ({
+    issues: totals?.issues ?? { total: 0, done: 0, open: 0, cancelled: 0 },
+    estimateSeconds: totals?.estimate ?? { total: 0, done: 0, open: 0 },
+  });
   /** A sprint named in a path: unknown is "not found", with the open sprints listed. */
   const sprintIn = async (userId: string, projectRef: string, ref: string) => {
     const p = await publicApi.resolveProject(userId, projectRef);
@@ -396,10 +400,10 @@ export function createOperations({
      */
     async listSprints(userId: string, projectRef: string, options: { state?: z.infer<typeof sprintStateFilter> | undefined; limit?: number | undefined } = {}) {
       const p = await publicApi.resolveProject(userId, projectRef);
-      const [all, progress] = await Promise.all([publicApi.sprints(userId, p.id), sprints.progress(userId, p.id)]);
+      const [all, totals] = await Promise.all([publicApi.sprints(userId, p.id), sprints.totals(userId, p.id)]);
       const wanted = all.filter((s) => !options.state || (options.state === "open" ? s.state !== "closed" : s.state === options.state));
       return {
-        sprints: wanted.slice(0, options.limit ?? 50).map((s) => ({ ...publicApi.presentSprint(s), issues: progress.get(s.id) ?? emptyProgress })),
+        sprints: wanted.slice(0, options.limit ?? 50).map((s) => ({ ...publicApi.presentSprint(s), ...sprintTotals(totals.get(s.id)) })),
         total: wanted.length,
       };
     },
@@ -409,7 +413,7 @@ export function createOperations({
       const { p, sprint } = await sprintIn(userId, projectRef, ref);
       const scope = { projectId: p.id, id: sprint.id };
       const [current, burndown] = await Promise.all([sprints.get(userId, scope), sprints.burndown(userId, scope)]);
-      return { ...publicApi.presentSprint(current), issues: current.issues, burndown };
+      return { ...publicApi.presentSprint(current), ...sprintTotals(current), burndown };
     },
 
     async createSprint(userId: string, projectRef: string, input: z.infer<typeof createSprintInput>) {
@@ -418,7 +422,7 @@ export function createOperations({
         projectId: p.id, name: input.name, goal: input.goal,
         startAt: sprintInstant(input.startAt, "start"), endAt: sprintInstant(input.endAt, "end"),
       });
-      return { ...publicApi.presentSprint(created), issues: emptyProgress };
+      return { ...publicApi.presentSprint(created), ...sprintTotals() };
     },
 
     async updateSprint(userId: string, projectRef: string, ref: string, input: z.infer<typeof updateSprintInput>) {
@@ -427,13 +431,13 @@ export function createOperations({
         projectId: p.id, id: sprint.id, name: input.name ?? sprint.name, goal: input.goal,
         startAt: sprintInstant(input.startAt, "start"), endAt: sprintInstant(input.endAt, "end"),
       });
-      return { ...publicApi.presentSprint(saved), issues: (await sprints.get(userId, { projectId: p.id, id: saved.id })).issues };
+      return { ...publicApi.presentSprint(saved), ...sprintTotals(await sprints.get(userId, { projectId: p.id, id: saved.id })) };
     },
 
     async startSprint(userId: string, projectRef: string, ref: string) {
       const { p, sprint } = await sprintIn(userId, projectRef, ref);
       const started = await sprints.start(userId, { projectId: p.id, id: sprint.id }, "bot");
-      return { ...publicApi.presentSprint(started), issues: (await sprints.get(userId, { projectId: p.id, id: started.id })).issues };
+      return { ...publicApi.presentSprint(started), ...sprintTotals(await sprints.get(userId, { projectId: p.id, id: started.id })) };
     },
 
     /** Closes the active sprint; with `moveUnfinishedTo`, its unfinished issues are also added to that planned sprint. */
@@ -443,7 +447,7 @@ export function createOperations({
       const closed = await sprints.close(userId, { projectId: p.id, id: sprint.id, moveOpenTo: target?.id ?? null }, "bot");
       return {
         ...publicApi.presentSprint(closed.sprint),
-        issues: (await sprints.get(userId, { projectId: p.id, id: sprint.id })).issues,
+        ...sprintTotals(await sprints.get(userId, { projectId: p.id, id: sprint.id })),
         carriedOver: { count: closed.moved, to: target && closed.moved ? { id: target.id, name: target.name } : null },
       };
     },

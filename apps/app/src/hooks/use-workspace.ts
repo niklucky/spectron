@@ -402,12 +402,12 @@ export function useWorkspace(projects: Project[], userId: string) {
     generation.current++;
     setLoading(false);
     setError("");
-    // Mutations return the issue without the caller's read and snooze state, its links or its cover.
+    // Mutations return the issue without the caller's read and snooze state, its links, its cover or its past sprints.
     setIssues((previous) => {
       const old = previous.find((i) => i.id === row.id);
       return [
         ...previous.filter((i) => i.id !== row.id),
-        { ...(old?.readState && { readState: old.readState }), ...(old?.cover && { cover: old.cover }), ...(old?.attachmentCount !== undefined && { attachmentCount: old.attachmentCount }), ...row, snooze: row.snooze ?? old?.snooze ?? null, links: row.links ?? old?.links ?? [] },
+        { ...(old?.readState && { readState: old.readState }), ...(old?.cover && { cover: old.cover }), ...(old?.attachmentCount !== undefined && { attachmentCount: old.attachmentCount }), ...(old?.sprintResults && { sprintResults: old.sprintResults }), ...row, snooze: row.snooze ?? old?.snooze ?? null, links: row.links ?? old?.links ?? [] },
       ];
     });
   }, []);
