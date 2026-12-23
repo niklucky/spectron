@@ -729,6 +729,11 @@ test("Jira project fields, import, publishing, conflicts and retry safety", asyn
     files: [],
   });
   assert.equal(await syncState(), "unsynced");
+  // Switched off, comments say nothing about Jira.
+  await jira.setEnabled("owner", p.id, false);
+  assert.equal(await syncState(), undefined);
+  await jira.setEnabled("owner", p.id, true);
+  assert.equal(await syncState(), "unsynced");
   await jira.pushComment("owner", p.id, comment.id);
   assert.equal(commentCreates, 1);
   assert.equal(await syncState(), "synced");
