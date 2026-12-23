@@ -757,6 +757,10 @@ export function createJiraService(
               priorityId,
               fieldValues,
             });
+        // Reopening clears the completion time that a closed sprint may be counted by. One that arrives
+        // with this import goes first: it can tell that the work was done before its sprint was closed.
+        if (!resolvedAt && (existing.stateId !== stateId || existing.estimateTime !== timing.estimateTime))
+          await keepSprintResults(tx, c.projectId, { issueId: existing.id });
         if (contentUnchanged && !resolvedAt)
           row = existing;
         else

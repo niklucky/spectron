@@ -124,7 +124,9 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
         .where(and(eq(sprint.projectId, projectId), inArray(sprint.externalId, remote.map((item) => item.id))))
     : [];
   const wanted: string[] = [];
-  const now = new Date();
+  // Before anything this import writes, which the database dates from the start of the transaction.
+  const [clock] = (await tx.execute<{ ms: string }>(sql`SELECT extract(epoch FROM now()) * 1000 AS ms`)).rows;
+  const now = new Date(Math.floor(Number(clock!.ms)) - 1);
   for (const item of remote) {
     const values = {
       name: item.name,
@@ -137,7 +139,7 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
     const existing = known.find((row) => row.externalId === item.id);
     // What was done in a sprint is counted as of its close, so the first one known stays. Jira can leave it out.
     if (values.state === "closed") {
-      const first = existing?.state === "closed" ? existing.completedAt : null;
+      const first = existing?.state === "closed" ? existing.completedAt ?? existing.endAt ?? existing.updatedAt : null;
       values.completedAt = first ?? values.completedAt ?? (values.endAt && values.endAt < now ? values.endAt : now);
     }
     if (existing?.deletedAt) continue;
@@ -261,7 +263,8 @@ async function sprintMembers(tx: Tx | Database, projectId: string, where?: SQL, 
 /**
  * Saves how issues stand in closed sprints, where it isn't saved yet: all of
  * a sprint's as it is closed (just before, so nothing depends on comparing
- * times), or one issue's before it is changed and after it is imported.
+ * times), or one issue's before its status or estimate changes and after it is
+ * imported.
  */
 export async function keepSprintResults(tx: Tx, projectId: string, of: { closing: string } | { issueId: string }) {
   const where = "closing" in of ? eq(issueSprint.sprintId, of.closing)

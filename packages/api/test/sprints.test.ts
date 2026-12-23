@@ -461,6 +461,42 @@ test("Sprints from Jira: the stored JSON becomes sprints, and imports keep them 
   await issues.update("owner", { projectId: p.id, id: last.id, expectedUpdatedAt: last.updatedAt, title: "Stale, edited here", sprintIds: [] });
   assert.equal(await queued(), 1);
   assert.equal(writes.length, 0, "nothing was written to Jira by the imports");
+
+  // What a closed sprint did, through imports.
+  const { states } = await issues.settings("owner", p.id);
+  const doneState = states.find((state) => state.trigger === "finished")!.id, openState = states.find((state) => state.trigger === "opened")!.id;
+  const { mappings } = (await jira.get("owner", p.id))!;
+  await jira.mappings("owner", p.id, { ...mappings, statuses: { ...mappings.statuses, "1": openState, "2": doneState } });
+  const isDone = { id: "2", name: "Done" }, isOpen = { id: "1", name: "Open" };
+  const add = (id: string, title: string, field: unknown, extra: Record<string, unknown> = {}) => {
+    const issue = remoteIssue(id, `TEAM-${id}`, title, field);
+    Object.assign(issue.fields, { status: isDone }, extra);
+    remotes.set(id, issue);
+    return issue;
+  };
+  const week3 = jiraSprint(3, "Week 3", "active");
+  const results = async (title: string) => {
+    const issue = (await byTitle()).get(title)!;
+    const { sprints: all } = await issues.settings("owner", p.id);
+    return Object.fromEntries(Object.entries(issue.sprintResults!).map(([id, result]) => [all!.find((item) => item.id === id)!.name, result.outcome]));
+  };
+  // Closed without any date, by the same import: the close is before what the import writes.
+  add("201", "Carried, undated", [jiraSprint(5, "Week 5", "closed"), week3]);
+  await jira.import("owner", p.id, "201");
+  assert.deepEqual(await results("Carried, undated"), { "Week 5": "open" });
+  // Reopened in Jira, for one whose result wasn't saved yet: its completion time is used before it is cleared.
+  const reopened = add("202", "Done in time, then reopened", [jiraSprint(6, "Week 6", "closed", { completeDate: "2026-11-20T15:00:00.000Z" }), week3], { resolutiondate: "2026-11-18T10:00:00.000Z" });
+  await jira.import("owner", p.id, "202");
+  assert.deepEqual(await results("Done in time, then reopened"), { "Week 6": "done" });
+  await pool.query("UPDATE issue_sprints SET result = NULL, result_estimate = NULL, result_at = NULL");
+  Object.assign(reopened.fields, { status: isOpen, resolutiondate: null });
+  await jira.import("owner", p.id, "202");
+  assert.equal((await byTitle()).get("Done in time, then reopened")!.stateId, openState);
+  assert.deepEqual(await results("Done in time, then reopened"), { "Week 6": "done" });
+  // A closed sprint that has only its end keeps it as the close when Jira sends a later one.
+  await pool.query("UPDATE sprints SET completed_at = NULL, end_at = '2026-11-19T00:00:00Z' WHERE external_id = '6'");
+  await jira.import("owner", p.id, "202");
+  assert.equal(week("Week 6", (await issues.settings("owner", p.id)).sprints!).completedAt, "2026-11-19T00:00:00.000Z");
 });
 
 test("Burndown: what was left at the end of each day, against a straight line to the planned end", () => {
