@@ -142,7 +142,8 @@ export function closedSprintIssues<T extends SprintIssue>(issues: T[], sprintId:
 export function carriedTo(issue: SprintIssue, from: Sprint, sprints: Sprint[]): Sprint | undefined {
   const others = sprints.filter((sprint) => sprint.id !== from.id && !sprint.deletedAt && issue.sprintIds?.includes(sprint.id));
   const end = (sprint: Sprint) => Date.parse(sprint.completedAt ?? sprint.endAt ?? "") || 0;
-  return others.filter((sprint) => sprint.state === "closed" && end(sprint) > end(from)).sort((a, b) => end(a) - end(b))[0]
+  // Without a date it can't be told which closed sprint came after it.
+  return others.filter((sprint) => sprint.state === "closed" && end(from) > 0 && end(sprint) > end(from)).sort((a, b) => end(a) - end(b))[0]
     ?? others.filter((sprint) => sprint.state !== "closed").sort(compareSprints)[0];
 }
 

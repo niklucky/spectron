@@ -145,6 +145,7 @@ test("A closed sprint counts and lists its issues as they stood when it was clos
   const to = (from: string, ids: string[]) => carriedTo(issue("todo", ids), history.find((item) => item.id === from)!, history)?.id;
   assert.equal(to("w1", ["w1", "w3", "w2", "next"]), "w2");
   assert.equal(to("w3", ["w1", "w3", "next"]), "next");
+  assert.equal(to("closed", ["closed", "w1"]), undefined, "an undated sprint has no later one");
   // A deleted sprint, or one before it, is not where the work went.
   assert.equal(to("w3", ["w1", "w3", "gone"]), undefined);
 });

@@ -533,7 +533,7 @@ function EstimateSum({ stats, state }: { stats: SprintStats; state: Sprint["stat
   const split = state !== "planned" && stats.estimate > 0;
   return (
     <span className={stats.estimate ? "text-ink-2" : "text-ink-3"}>
-      {split && <>{estimateLabel(stats.estimateDone)}<span className="sr-only"> done of</span><span aria-hidden="true" className="text-ink-3"> / </span></>}
+      {split && <>{estimateLabel(stats.estimateDone)}<span className="sr-only"> done of </span><span aria-hidden="true" className="text-ink-3"> / </span></>}
       {estimateLabel(stats.estimate)}
       <span className="sr-only"> estimated</span>
     </span>
@@ -558,9 +558,11 @@ function SprintTotals({ stats, closed }: { stats: SprintStats; closed: boolean }
               {figure.label}
             </dt>
             <dd className="m-0 flex items-baseline gap-2 tabular-nums">
-              <span className="text-lg font-semibold text-ink">{figure.issues}<span className="sr-only"> issues</span></span>
+              <span className="text-lg font-semibold text-ink">{figure.issues}<span className="sr-only"> {figure.issues === 1 ? "issue" : "issues"}, </span></span>
               {figure.estimate !== null && stats.estimate > 0 && (
-                <span className="text-sm text-ink-2" title={`${hoursLabel(figure.estimate)} estimated`}>{estimateLabel(figure.estimate)}</span>
+                <span className="text-sm text-ink-2" title={`${figure.estimate ? hoursLabel(figure.estimate) : "0h"} estimated`}>
+                  {estimateLabel(figure.estimate)}<span className="sr-only"> estimated</span>
+                </span>
               )}
             </dd>
           </div>

@@ -65,7 +65,8 @@ export type Sprint = Named & {
   endAt: string | null;
   completedAt: string | null;
   issues: { total: number; done: number; open: number; cancelled: number };
-  estimateSeconds: { total: number; done: number; open: number };
+  /** Missing on a server older than this CLI. */
+  estimateSeconds?: { total: number; done: number; open: number };
 };
 export type SprintDetail = Sprint & {
   burndown: {
@@ -240,7 +241,7 @@ export function sprintDetail(s: SprintDetail) {
     sprintLine(s),
     ...(s.goal ? [`Goal: ${s.goal}`] : []),
     ...(issues.total ? [`Issues: ${issues.done} done, ${issues.open} open${issues.cancelled ? `, ${issues.cancelled} cancelled` : ""}`] : []),
-    ...(s.estimateSeconds.total ? [`Estimate: ${duration(s.estimateSeconds.done)} of ${duration(s.estimateSeconds.total)} done`] : []),
+    ...(s.estimateSeconds?.total ? [`Estimate: ${duration(s.estimateSeconds.done)} of ${duration(s.estimateSeconds.total)} done`] : []),
     ...(s.completedAt ? [`Closed: ${day(s.completedAt)}`] : []),
   ];
   if (burndown?.days.length) {
