@@ -8,7 +8,8 @@ const canonical = (value: unknown) => JSON.stringify(value, (_key, v) =>
 export async function commentSyncStates(tx: Tx, projectId: string, rows: {id: string; body: CommentBody}[]) {
   const states = new Map<string, NonNullable<CommentSummary["jiraSync"]>>();
   if (!rows.length) return states;
-  const [connection] = await tx.select({id:s.jiraIntegration.id}).from(s.jiraIntegration).where(eq(s.jiraIntegration.projectId, projectId));
+  // Switched off counts as not connected: comments say nothing about Jira.
+  const [connection] = await tx.select({id:s.jiraIntegration.id}).from(s.jiraIntegration).where(and(eq(s.jiraIntegration.projectId, projectId), eq(s.jiraIntegration.enabled, true)));
   if (!connection) return states;
   const ids = rows.map(r=>r.id);
   const records = await tx.select().from(s.integrationRecord).where(and(eq(s.integrationRecord.integrationId, connection.id), eq(s.integrationRecord.kind,"comment"), inArray(s.integrationRecord.localId, ids)));
