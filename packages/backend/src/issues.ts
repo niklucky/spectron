@@ -35,7 +35,7 @@ import { findExternalIdentity } from "./external-identities";
 import { validateFieldValues } from "./fields";
 import { ProjectAccessError } from "./projects";
 import { attachInTx } from "./files";
-import { issueSprintIds, projectIssueSprints, projectSprintResults, projectSprints, setIssueSprints, validateSprintIds } from "./sprints";
+import { issueSprintIds, keepSprintResults, projectIssueSprints, projectSprintResults, projectSprints, setIssueSprints, validateSprintIds } from "./sprints";
 
 const {
   project,
@@ -1013,6 +1013,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           await attachInTx(tx, userId, { projectId: p.id, issueId: row.id, sourceProjectId: p.id, projectFileId });
         }
         if (!Object.keys(diff).length) return { ...summary(row, p.key), tagIds: oldTagIds, sprintIds: oldSprintIds };
+        if (diff.stateId || diff.estimateTime) await keepSprintResults(tx, p.id, { issueId: row.id });
         const [updated] = await tx
           .update(issue)
           .set({

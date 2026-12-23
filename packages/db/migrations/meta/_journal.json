@@ -428,6 +428,13 @@
       "when": 1797453762476,
       "tag": "0060_glitchtip",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1798031724826,
+      "tag": "0061_sprint_results",
+      "breakpoints": true
     }
   ]
 }

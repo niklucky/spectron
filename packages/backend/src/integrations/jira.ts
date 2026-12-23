@@ -39,7 +39,7 @@ import {
 import { importBuiltIn, exportBuiltIn } from "./jira-fields";
 import { issueAccess, IssueInputError, IssueConflictError, issueTagIds, nextOptionPosition, setIssueTags } from "../issues";
 import { validateFieldValues } from "../fields";
-import { importJiraSprints, recordIssueSprints } from "../sprints";
+import { importJiraSprints, keepSprintResults, recordIssueSprints } from "../sprints";
 import type { FileService } from "../files";
 import {
   JiraClient,
@@ -803,6 +803,8 @@ export function createJiraService(
           },
         });
       else row = await recordSprints(row, sprints);
+      // After its history is written: what the import changed is not how a sprint closed earlier left it.
+      if (remoteSprints) await keepSprintResults(tx, c.projectId, { issueId: row.id });
       await remember(
         tx,
         c,

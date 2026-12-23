@@ -712,7 +712,17 @@ export const issueSprint = pgTable("issue_sprints", {
   issueId: text("issue_id").notNull(),
   sprintId: text("sprint_id").notNull(),
   addedAt: timestamp("added_at", { withTimezone: true }).defaultNow(),
+  /**
+   * How the issue stood when the sprint was closed, saved then or before the
+   * issue next changes. Null in an open sprint, and in one closed before this
+   * was saved: the issue's history tells it until then.
+   */
+  result: text("result").$type<"done" | "open" | "cancelled">(),
+  resultEstimate: integer("result_estimate"),
+  /** When it was finished or cancelled, if known. */
+  resultAt: timestamp("result_at", { withTimezone: true }),
 }, (t) => [
+  check("issue_sprints_result", sql`${t.result} IN ('done', 'open', 'cancelled')`),
   primaryKey({ columns: [t.issueId, t.sprintId] }),
   index("issue_sprints_sprint_idx").on(t.sprintId),
   foreignKey({ columns: [t.projectId, t.issueId], foreignColumns: [issue.projectId, issue.id], name: "issue_sprints_issue_fk" }).onDelete("cascade"),

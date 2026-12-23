@@ -14,6 +14,7 @@ import {
   type SprintBurndown,
   type SprintEstimate,
   type SprintInput,
+  type SprintOutcome,
   type SprintProgress,
   type SprintResult,
   type SprintState,
@@ -134,9 +135,11 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
       completedAt: item.completedAt ? new Date(item.completedAt) : null,
     };
     const existing = known.find((row) => row.externalId === item.id);
-    // Jira can leave out when a sprint was closed. What was done in it is counted as of then, so it is fixed once.
-    if (values.state === "closed")
-      values.completedAt ??= existing?.completedAt ?? (values.endAt && values.endAt < now ? values.endAt : now);
+    // What was done in a sprint is counted as of its close, so the first one known stays. Jira can leave it out.
+    if (values.state === "closed") {
+      const first = existing?.state === "closed" ? existing.completedAt : null;
+      values.completedAt = first ?? values.completedAt ?? (values.endAt && values.endAt < now ? values.endAt : now);
+    }
     if (existing?.deletedAt) continue;
     if (existing && sprintStateRank[existing.state] > sprintStateRank[values.state]) {
       values.state = existing.state;
@@ -167,7 +170,9 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
  * The sprint's issues as the sprint counts them. In an open sprint that is how
  * they stand now. A closed sprint keeps how they stood when it was closed: an
  * issue carried over and finished later was not done in it, and one reopened
- * later was. The issue's history tells its status and estimate at that moment.
+ * later was. That is saved with the close (`keepSprintResults`). For a sprint
+ * closed before it was, or closed in Jira, the issue's history tells its status
+ * and estimate at that moment.
  * Only in a sprint from Jira does a completion time go before it: work finished
  * in Jira just before the sprint was closed can arrive here just after.
  *
@@ -180,11 +185,12 @@ export async function importJiraSprints(tx: Tx, projectId: string, issueId: stri
  */
 async function sprintMembers(tx: Tx | Database, projectId: string, where?: SQL, times = false) {
   const closed = sql`${sprint.state} = 'closed'`;
+  const unsaved = sql`(${closed} AND ${issueSprint.result} IS NULL)`;
   const closedAt = sql`(CASE WHEN ${closed} THEN coalesce(${sprint.completedAt}, ${sprint.endAt}, ${sprint.updatedAt}) END)`;
-  // An import can date an issue's creation to where it came from, before it was here.
-  const imported = sql`(${issue.externalId} IS NOT NULL OR ${issue.externalAuthorId} IS NOT NULL)`;
   const history = sql`${issueHistory} h WHERE h.issue_id = ${issue.id} AND h.entity_type = 'issue'`;
   const updates = sql`${history} AND h.action = 'updated'`;
+  // An import can date an issue's creation to where it came from, before it was here; only one made here records its number.
+  const madeHere = sql`${history} AND h.action = 'created' AND h.changes ? 'number'`;
   // The last of each issue's sprints to be closed; one that is still open is later than any of them.
   const last = tx.select({
     issueId: issueSprint.issueId,
@@ -202,17 +208,22 @@ async function sprintMembers(tx: Tx | Database, projectId: string, where?: SQL, 
     trigger: issueState.trigger,
     closedAt: closedAt.mapWith(sprint.completedAt) as SQL<Date | null>,
     fromJira: sql<boolean>`${sprint.externalId} IS NOT NULL`,
-    recorded: sql<boolean>`CASE WHEN ${closed} THEN NOT (${imported} AND coalesce(${issueSprint.addedAt} > ${closedAt}, false))
-      AND coalesce((SELECT min(h.created_at) FROM ${history} AND h.action = 'created'), ${issue.createdAt}) <= ${closedAt} END`,
+    saved: { outcome: issueSprint.result, estimate: issueSprint.resultEstimate, at: issueSprint.resultAt },
+    recorded: sql<boolean>`CASE WHEN ${unsaved} THEN
+      coalesce((SELECT min(h.created_at) FROM ${history} AND h.action = 'created'), ${issue.createdAt}) <= ${closedAt}
+      AND (coalesce(${issueSprint.addedAt} <= ${closedAt}, true) OR EXISTS (SELECT 1 FROM ${madeHere})) END`,
     // The first change after the sprint was closed names what was there until then.
-    triggerThen: sql<IssueTrigger | null>`CASE WHEN ${closed} THEN (SELECT st.trigger FROM ${issueState} st WHERE st.id = (
-      SELECT h.changes->'stateId'->>'before' FROM ${updates} AND h.changes ? 'stateId' AND h.created_at > ${closedAt}
-      ORDER BY h.created_at, h.id LIMIT 1)) END`,
-    estimateThen: sql<{ value: number | null } | null>`CASE WHEN ${closed} THEN (SELECT jsonb_build_object('value', h.changes->'estimateTime'->'before')
+    changed: sql<{ trigger: IssueTrigger; at: number } | null>`CASE WHEN ${unsaved} THEN (
+      SELECT jsonb_build_object('trigger', st.trigger, 'at', extract(epoch FROM h.created_at) * 1000)
+      FROM ${issueHistory} h JOIN ${issueState} st ON st.id = h.changes->'stateId'->>'before'
+      WHERE h.issue_id = ${issue.id} AND h.entity_type = 'issue' AND h.action = 'updated' AND h.changes ? 'stateId' AND h.created_at > ${closedAt}
+      ORDER BY h.created_at, h.id LIMIT 1) END`,
+    estimateThen: sql<{ value: number | null } | null>`CASE WHEN ${unsaved} THEN (SELECT jsonb_build_object('value', h.changes->'estimateTime'->'before')
       FROM ${updates} AND h.changes ? 'estimateTime' AND h.created_at > ${closedAt} ORDER BY h.created_at, h.id LIMIT 1) END`,
-    // When the issue got the status it had then: changed to it, or created in it here.
-    changedAt: (times ? sql`CASE WHEN ${closed} THEN (SELECT max(h.created_at) FROM ${history} AND h.created_at <= ${closedAt}
-      AND ((h.action = 'updated' AND h.changes ? 'stateId') OR (h.action = 'created' AND NOT ${imported}))) END` : sql`NULL::timestamptz`)
+    // When the issue got the status it had then: changed to it, or was made in it here.
+    changedAt: (times ? sql`CASE WHEN ${issueSprint.result} IS NULL THEN greatest(
+      (SELECT max(h.created_at) FROM ${updates} AND h.changes ? 'stateId' AND h.created_at <= coalesce(${closedAt}, 'infinity')),
+      (SELECT max(h.created_at) FROM ${madeHere} AND h.created_at <= coalesce(${closedAt}, 'infinity'))) END` : sql`NULL::timestamptz`)
       .mapWith(issueHistory.createdAt) as SQL<Date | null>,
     wentOn: sql<boolean>`${last.at} > ${closedAt}`,
   }).from(issueSprint)
@@ -223,23 +234,46 @@ async function sprintMembers(tx: Tx | Database, projectId: string, where?: SQL, 
     .where(and(eq(issueSprint.projectId, projectId), where, isNull(sprint.deletedAt), isNull(issue.deletedAt)));
   return rows.map((row) => {
     const { closedAt } = row;
+    const member = { issueId: row.issueId, sprintId: row.sprintId, addedAt: row.addedAt, updatedAt: row.updatedAt, closedAt };
+    if (closedAt && row.saved.outcome)
+      return { ...member, outcome: row.saved.outcome, estimate: row.saved.estimate, finishedAt: row.saved.at, changedAt: null };
     const resolved = row.trigger === "finished" ? row.resolvedAt : null;
     const inTime = !!resolved && (!closedAt || resolved <= closedAt);
     // As it was then; for an issue imported later, as it was imported.
-    const then = sprintOutcome(row.triggerThen ?? row.trigger);
-    const outcome =
+    const then = sprintOutcome(row.changed?.trigger ?? row.trigger);
+    // A completion time from after a change made here is of that change, not of the import.
+    const importedLate = !!resolved && !inTime && (!row.changed || resolved.getTime() < row.changed.at);
+    const outcome: SprintOutcome =
       !closedAt ? then
       : row.recorded ? (inTime && row.fromJira ? "done" : then)
       : inTime ? "done"
-      : (resolved && !row.triggerThen) || row.wentOn ? "open"
+      : importedLate || row.wentOn ? "open"
       : then;
-    // When it was finished or cancelled, if that was recorded.
-    const finishedAt = inTime ? resolved : row.changedAt;
     return {
-      issueId: row.issueId, sprintId: row.sprintId, addedAt: row.addedAt, updatedAt: row.updatedAt,
-      closedAt, finishedAt, outcome, estimate: closedAt && row.estimateThen ? row.estimateThen.value : row.estimate,
+      ...member, outcome, estimate: row.estimateThen ? row.estimateThen.value : row.estimate,
+      // When it was finished or cancelled, if that was recorded.
+      finishedAt: inTime ? resolved : closedAt ? row.changedAt : null,
+      changedAt: row.changedAt,
     };
   });
+}
+
+/**
+ * Saves how issues stand in closed sprints, where it isn't saved yet: all of
+ * a sprint's as it is closed (just before, so nothing depends on comparing
+ * times), or one issue's before it is changed and after it is imported.
+ */
+export async function keepSprintResults(tx: Tx, projectId: string, of: { closing: string } | { issueId: string }) {
+  const where = "closing" in of ? eq(issueSprint.sprintId, of.closing)
+    : and(eq(issueSprint.issueId, of.issueId), eq(sprint.state, "closed"), isNull(issueSprint.result));
+  const rows = (await sprintMembers(tx, projectId, where, true)).map((row) => ({
+    issue_id: row.issueId, sprint_id: row.sprintId, result: row.outcome, estimate: row.estimate,
+    at: row.outcome === "open" ? null : row.finishedAt ?? row.changedAt,
+  }));
+  if (!rows.length) return;
+  await tx.execute(sql`UPDATE ${issueSprint} AS x SET result = r.result, result_estimate = r.estimate, result_at = r.at
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(issue_id text, sprint_id text, result text, estimate integer, at timestamptz)
+    WHERE x.issue_id = r.issue_id AND x.sprint_id = r.sprint_id`);
 }
 
 export type SprintTotals = { issues: SprintProgress; estimate: SprintEstimate };
@@ -394,14 +428,8 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
             carried = added.map(({ issueId }) => open.find((row) => row.id === issueId)!.issue);
           }
         }
-        // Not before anything that is already recorded of its issues, whichever clock that was timed by:
-        // what was done before the close must not read as done after it.
-        const [latest] = await tx.select({
-          at: sql`greatest(max(${issueHistory.createdAt}), max(${issue.resolvedAt}))`.mapWith(issueHistory.createdAt) as SQL<Date | null>,
-        }).from(issueSprint).innerJoin(issue, eq(issue.id, issueSprint.issueId)).leftJoin(issueHistory, eq(issueHistory.issueId, issue.id))
-          .where(eq(issueSprint.sprintId, before.id));
-        const [row] = await tx.update(sprint)
-          .set({ state: "closed", completedAt: new Date(Math.max(Date.now(), latest?.at ? latest.at.getTime() + 1 : 0)) })
+        await keepSprintResults(tx, input.projectId, { closing: before.id });
+        const [row] = await tx.update(sprint).set({ state: "closed", completedAt: new Date() })
           .where(eq(sprint.id, before.id)).returning();
         // Told once the sprint is closed, so each carried issue names its sprints as they now are.
         for (const item of carried) {
@@ -467,7 +495,10 @@ export function createSprintService(db: Database, webhooks?: WebhookEmitter) {
         const rows = await sprintMembers(tx, row.projectId, eq(issueSprint.sprintId, row.id), true);
         // Nothing of a closed sprint is later than its close, also where a time is only a stand-in.
         const within = (value: Date, closedAt: Date | null) => (closedAt && value > closedAt ? closedAt : value).toISOString();
-        const result = sprintBurndown(presentSprint(row), rows.map((item) => ({
+        const shown = presentSprint(row);
+        // The close that its issues are counted as of, for one that was never dated.
+        if (row.state === "closed") shown.completedAt ??= (row.endAt ?? row.updatedAt).toISOString();
+        const result = sprintBurndown(shown, rows.map((item) => ({
           addedAt: item.addedAt && within(item.addedAt, item.closedAt),
           closedAt: item.outcome === "open" ? null : within(item.finishedAt ?? item.updatedAt, item.closedAt),
         })), now, input.utcOffsetMinutes ?? 0);
