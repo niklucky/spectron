@@ -25,10 +25,10 @@ import type { WorkspaceDialogName } from "@spectron/frontend/components/feature/
 import type { Task, Project } from "@spectron/frontend/components/feature/task";
 import { defaultProjectSection, isProjectSection, type ProjectSection } from "@spectron/frontend/components/feature/project";
 import { trpc } from "../lib/trpc";
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(id => typeof id === "string");
-}
+import {
+  readFilters, readSearch, readSidebarCollapsed,
+  saveFilter, saveSearch, saveSidebarCollapsed,
+} from "../lib/workspace-preferences";
 
 export type WorkspaceView = "flow" | "overview" | "project";
 type Route = {
@@ -91,7 +91,11 @@ function withReadReceipt(issue: IssueSummary, seenThrough: string | null | undef
 }
 
 export function useWorkspace(projects: Project[], userId: string) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(userId));
+  const toggleSidebar = useCallback(() => {
+    setCollapsed(!collapsed);
+    saveSidebarCollapsed(userId, !collapsed);
+  }, [collapsed, userId]);
   const [compactSidebar, setCompactSidebar] = useState(
     () => window.matchMedia("(max-width: 1180px)").matches,
   );
@@ -112,33 +116,8 @@ export function useWorkspace(projects: Project[], userId: string) {
   const [settings, setSettings] = useState<Record<string, IssueSettings>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [query, setQuery] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const storageKey = `spectron:issue-filters:v1:${userId}`;
-  const [filters, setFilters] = useState<Record<string, TaskFilters>>(() => {
-    try {
-      const parsed: unknown = JSON.parse(
-        localStorage.getItem(storageKey) || "{}",
-      );
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        return {};
-      return Object.fromEntries(
-        Object.entries(parsed).map(([key, v]) => [key, v?.field === "type" ? { ...v, field: "trigger", values: [], typeIds: v.values } : { ...v, typeIds: v?.typeIds ?? (v?.typeId ? [v.typeId] : []) }]).filter(
-          ([, v]) =>
-            v &&
-            (v.field === "state" || v.field === "trigger" || v.field === "type") &&
-            isStringArray(v.values) &&
-            typeof v.deleted === "boolean" &&
-            isStringArray(v.typeIds) &&
-            (v.priorityIds === undefined || isStringArray(v.priorityIds)) &&
-            (v.tagIds === undefined || isStringArray(v.tagIds)) &&
-            (v.sprint === undefined || typeof v.sprint === "string"),
-        ),
-      );
-    } catch {
-      return {};
-    }
-  });
+  const [filters, setFilters] = useState(() => readFilters(userId));
+  const [search, setSearch] = useState(() => readSearch(userId));
   /** The board or the Gantt chart, when the route is on one: issues open over it. */
   const peekSection = route.view === "project" && isPeekSection(route.section) ? route.section : null;
   // The board and the Gantt chart keep their own filters: narrowing one must not narrow the issue list.
@@ -151,15 +130,22 @@ export function useWorkspace(projects: Project[], userId: string) {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
   const filter = resolveDatePeriod(filters[filterScope] ?? (peekSection === "gantt" ? defaultGanttFilters : defaultTaskFiltersForView(route.isFlow)), filterClock);
-  const setFilter = (value: TaskFilters) =>
-    setFilters((previous) => ({ ...previous, [filterScope]: value }));
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(filters));
-    } catch {
-      /* Storage may be disabled. */
-    }
-  }, [filters, storageKey]);
+  const setFilter = (value: TaskFilters, scope = filterScope) => {
+    setFilters(previous => ({ ...previous, [scope]: value }));
+    saveFilter(userId, scope, value);
+  };
+  // On reload the project route resolves only after the project list arrives.
+  const searchOpen = search?.scope === filterScope;
+  const query = searchOpen ? search.query : "";
+  const setQuery = (query: string) => {
+    const next = { scope: filterScope, query };
+    setSearch(next);
+    saveSearch(userId, next);
+  };
+  const clearSearch = useCallback(() => {
+    setSearch(null);
+    saveSearch(userId, null);
+  }, [userId]);
   const { theme, setTheme, palette, setPalette } = useTheme();
   const [modal, setModal] = useState<WorkspaceDialogName>(null);
   const [notice, setNotice] = useState("");
@@ -274,7 +260,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       const apply = () => {
         const next = readRoute(projects);
         setRoute(next);
-        setQuery("");
+        clearSearch();
         setMobileChat(!!next.id);
       };
       // Back, Forward or a typed address would leave a form with unsaved changes. The browser has already
@@ -289,7 +275,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("popstate", onPopState);
     };
-  }, [projects]);
+  }, [projects, clearSearch]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4000);
@@ -495,13 +481,13 @@ export function useWorkspace(projects: Project[], userId: string) {
     await refresh();
     // Not through the guard: the form that made this issue holds itself until it is taken away here.
     enter(routeTo(projectId, row.id, route.isFlow, over(projectId)));
-    setQuery("");
+    clearSearch();
     setMobileChat(true);
     setModal(null);
   };
   return {
     collapsed: compactSidebar || collapsed,
-    setCollapsed,
+    toggleSidebar,
     canToggleSidebar: !compactSidebar,
     mobileChat,
     setMobileChat,
@@ -550,7 +536,8 @@ export function useWorkspace(projects: Project[], userId: string) {
     query,
     setQuery,
     searchOpen,
-    setSearchOpen,
+    clearSearch,
+    toggleSearch: () => searchOpen ? clearSearch() : setQuery(""),
     filter,
     setFilter,
     theme,
@@ -576,7 +563,7 @@ export function useWorkspace(projects: Project[], userId: string) {
       const stay = here(routeTo(route.project, task?.id ?? "", true));
       const show = () => {
         if (!stay && !navigate(route.project, task?.id ?? "", true)) return;
-        setQuery("");
+        clearSearch();
         setMobileChat(false);
       };
       if (stay) show();
@@ -585,28 +572,28 @@ export function useWorkspace(projects: Project[], userId: string) {
     selectProject: (id: string, section: ProjectSection = defaultProjectSection) =>
       leaving(() => {
         if (!navigateSection(id, section)) return;
-        setQuery("");
+        clearSearch();
         setMobileChat(false);
       }),
     selectSection: (section: ProjectSection) =>
       leaving(() => {
         if (!navigateSection(route.project, section)) return;
-        setQuery("");
+        clearSearch();
         setMobileChat(false);
       }),
     /** The project's issue list, narrowed to one sprint: finished work included, as the sprint's record. */
     showSprint: (sprintId: string) =>
       leaving(() => {
         if (!navigateSection(route.project, "issues")) return;
-        setFilters((previous) => ({ ...previous, [route.project]: { ...defaultTaskFiltersForView(false), sprint: sprintId } }));
-        setQuery("");
+        setFilter({ ...defaultTaskFiltersForView(false), sprint: sprintId }, route.project);
+        clearSearch();
         setMobileChat(false);
       }),
     selectOverview: () =>
       leaving(() => {
         push("#overview");
         setRoute({ view: "overview", isFlow: false, project: route.project, section: "overview", id: "", stateId: "" });
-        setQuery("");
+        clearSearch();
         setMobileChat(false);
       }),
     copyTaskLink: () => {

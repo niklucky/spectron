@@ -72,6 +72,8 @@ const noStats = sprintStats([], () => undefined);
  * the page.
  */
 export function SprintsPage({
+  query,
+  onQueryChange,
   sprints,
   issues,
   settings,
@@ -85,6 +87,9 @@ export function SprintsPage({
   peek,
   onClosePeek,
 }: {
+  /** Quick search within issues that have no sprint. */
+  query: string;
+  onQueryChange: (value: string) => void;
   sprints: Sprint[];
   /** The project's issues that are not deleted. */
   issues: SprintIssue[];
@@ -113,7 +118,6 @@ export function SprintsPage({
   const [moves, setMoves] = useState<Record<string, string[]>>({});
   const [drag, setDrag] = useState<{ id: string; from: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
   const [unplannedShown, setUnplannedShown] = useState(UNPLANNED_STEP);
   const view = useRef<HTMLDivElement>(null);
   const [twoColumns, setTwoColumns] = useState(false);
@@ -381,9 +385,9 @@ export function SprintsPage({
             {estimateLabel(unplannedStats.estimate)}
           </span>
         )}
-        {unplanned.length > 8 && (
+        {(unplanned.length > 8 || query) && (
           <span className="ml-auto flex min-w-0">
-            <QuickSearch value={query} onChange={(value) => { setQuery(value); setUnplannedShown(UNPLANNED_STEP); }} label="Search issues in no sprint" />
+            <QuickSearch value={query} onChange={(value) => { onQueryChange(value); setUnplannedShown(UNPLANNED_STEP); }} label="Search issues in no sprint" />
           </span>
         )}
       </div>
