@@ -40,7 +40,7 @@
     "test:description": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/description-preview.test.ts",
     "test:paging": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/task-list-paging.test.ts",
     "test:save-queue": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/issue-save-queue.test.ts",
-    "test:flow-filters": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/issue-classification-filter.test.ts",
+    "test:flow-filters": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/issue-classification-filter.test.ts ../../apps/app/test/workspace-preferences.test.ts",
     "test:gantt": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/gantt-model.test.ts",
     "test:parents": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/parent-model.test.ts",
     "test:password": "pnpm --filter @spectron/api exec node --import tsx --test ../../apps/app/test/password-strength.test.ts",

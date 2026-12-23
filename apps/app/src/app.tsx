@@ -332,8 +332,8 @@ function Workspace({
     id: "act:sidebar",
     label: workspace.collapsed ? "Expand sidebar" : "Collapse sidebar",
     icon: "sidebar" as const,
-    onSelect: () => workspace.setCollapsed((value) => !value),
-  }), [workspace.collapsed, workspace.setCollapsed]);
+    onSelect: workspace.toggleSidebar,
+  }), [workspace.collapsed, workspace.toggleSidebar]);
   const sidebarControl = workspace.canToggleSidebar && (
     <IconButton
       icon={sidebarToggle.icon}
@@ -664,7 +664,7 @@ function Workspace({
     ];
   }, [settingsId]);
   const clearFilters = () => {
-    workspace.setQuery("");
+    workspace.clearSearch();
     workspace.setFilter(defaultTaskFilters);
   };
   /** The open issue. `onClose` is set when it sits over another view (the board, the Gantt chart). */
@@ -742,14 +742,8 @@ function Workspace({
         searchOpen={workspace.searchOpen}
         filter={workspace.filter}
         settings={workspace.settings}
-        onSearchToggle={() => {
-          workspace.setSearchOpen((value) => !value);
-          workspace.setQuery("");
-        }}
-        onSearchClear={() => {
-          workspace.setSearchOpen(false);
-          workspace.setQuery("");
-        }}
+        onSearchToggle={workspace.toggleSearch}
+        onSearchClear={workspace.clearSearch}
         onQueryChange={workspace.setQuery}
         onFilterChange={workspace.setFilter}
         onClearFilters={clearFilters}
@@ -881,7 +875,7 @@ function Workspace({
                   label="Search issues"
                   aria-expanded={workspace.searchOpen}
                   active={workspace.searchOpen}
-                  onClick={() => { workspace.setSearchOpen((value) => !value); workspace.setQuery(""); }}
+                  onClick={workspace.toggleSearch}
                 />
               )}
               {/* The board and the Gantt chart have their own search next to the filters. */}
@@ -962,6 +956,8 @@ function Workspace({
           ) : workspace.section === "sprints" ? (
             <SprintsPage
               key={project.id}
+              query={workspace.query}
+              onQueryChange={workspace.setQuery}
               sprints={workspace.settings[project.id]?.sprints ?? []}
               issues={projectIssues}
               settings={workspace.settings[project.id]}

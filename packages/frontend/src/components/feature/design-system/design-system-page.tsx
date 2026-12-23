@@ -727,6 +727,7 @@ const demoSprintIssues = [
 ];
 
 function SprintsDemo() {
+  const [query, setQuery] = useState("");
   const [sprints, setSprints] = useState(demoSprints);
   const [issues, setIssues] = useState(demoSprintIssues);
   const [selected, setSelected] = useState(["w49", "w50"]);
@@ -737,6 +738,8 @@ function SprintsDemo() {
     <div className="flex flex-col gap-4">
       <div className="flex h-[720px] flex-col overflow-hidden rounded-xl bg-surface hairline" data-demo="sprints">
         <SprintsPage
+          query={query}
+          onQueryChange={setQuery}
           sprints={sprints}
           issues={issues}
           settings={demoSprintSettings}
