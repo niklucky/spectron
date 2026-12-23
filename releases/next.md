@@ -10,6 +10,11 @@ Click the description in the conversation, expanded pin or details sidebar to ma
 
 Use the toolbar to apply bold or italic across several lines, or turn them into bulleted or numbered lists. Shift+Enter continues a list in a comment without sending it.
 
+## See what a sprint really delivered
+
+Open a sprint to see how many issues and how much of the estimate are done, left and in total. A closed sprint keeps the numbers it had when you closed it: done issues are listed first, and unfinished ones are dimmed at the bottom with the sprint they moved to.
+
 ## Smaller improvements
 
 - Fixed overlapping text beneath sprint burndown charts.
+- Agents and the CLI also get a sprint's estimate split into done and open.

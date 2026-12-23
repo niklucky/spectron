@@ -1,9 +1,9 @@
-import { workdayHours, type IssueSettings, type IssueSummary, type IssueTrigger, type Sprint } from "@spectron/shared";
+import { compareSprints, sprintOutcome, workdayHours, type IssueSettings, type IssueSummary, type IssueTrigger, type Sprint, type SprintResult } from "@spectron/shared";
 
 /** What the Sprints tab shows of an issue. */
 export type SprintIssue = Pick<
   IssueSummary,
-  "id" | "projectId" | "parentId" | "issueTypeId" | "key" | "number" | "title" | "stateId" | "priorityId" | "tagIds" | "sprintIds" | "assigneeId" | "assignee" | "estimateTime" | "updatedAt"
+  "id" | "projectId" | "parentId" | "issueTypeId" | "key" | "number" | "title" | "stateId" | "priorityId" | "tagIds" | "sprintIds" | "sprintResults" | "assigneeId" | "assignee" | "estimateTime" | "updatedAt"
 >;
 
 export type SprintAssignee = { id: string; name: string; image: string | null; issues: number };
@@ -14,7 +14,9 @@ export type SprintStats = {
   cancelled: number;
   /** Seconds estimated on the issues that aren't cancelled: what the sprint asks of the team. */
   estimate: number;
-  /** The part of `estimate` on issues that are still open. */
+  /** The part of `estimate` on issues that are done. */
+  estimateDone: number;
+  /** The part of `estimate` on issues that are not done. */
   estimateOpen: number;
   /** How many of the issues that aren't cancelled have no estimate, so the sum is known to be short. */
   unestimated: number;
@@ -32,22 +34,28 @@ export function triggersOf(settings: Pick<IssueSettings, "states"> | undefined) 
   return (stateId: string) => triggers.get(stateId);
 }
 
-/** Counts, estimate and people of a set of issues: one sprint's, or the unplanned ones. */
-export function sprintStats(issues: SprintIssue[], triggerOf: (stateId: string) => IssueTrigger | undefined): SprintStats {
-  const stats: SprintStats = { total: 0, done: 0, open: 0, cancelled: 0, estimate: 0, estimateOpen: 0, unestimated: 0, withoutEstimate: [], assignees: [] };
+/**
+ * How an issue counts in a sprint: as it is now, or, in a closed sprint, as it
+ * was when the sprint was closed. Work that was carried over and finished later
+ * was not done in that sprint.
+ */
+export function sprintResult(issue: SprintIssue, triggerOf: (stateId: string) => IssueTrigger | undefined, sprintId?: string): SprintResult {
+  return (sprintId && issue.sprintResults?.[sprintId]) || { outcome: sprintOutcome(triggerOf(issue.stateId)), estimate: issue.estimateTime ?? null };
+}
+
+/** Counts, estimate and people of a set of issues: one sprint's (named by `sprintId`), or the unplanned ones. */
+export function sprintStats(issues: SprintIssue[], triggerOf: (stateId: string) => IssueTrigger | undefined, sprintId?: string): SprintStats {
+  const stats: SprintStats = { total: 0, done: 0, open: 0, cancelled: 0, estimate: 0, estimateDone: 0, estimateOpen: 0, unestimated: 0, withoutEstimate: [], assignees: [] };
   const people = new Map<string, SprintAssignee>();
   for (const issue of issues) {
-    const trigger = triggerOf(issue.stateId);
+    const { outcome, estimate } = sprintResult(issue, triggerOf, sprintId);
     stats.total++;
-    if (trigger === "cancelled") {
-      stats.cancelled++;
-      continue;
-    }
-    if (trigger === "finished") stats.done++;
-    else stats.open++;
-    if (issue.estimateTime) {
-      stats.estimate += issue.estimateTime;
-      if (trigger !== "finished") stats.estimateOpen += issue.estimateTime;
+    stats[outcome]++;
+    if (outcome === "cancelled") continue;
+    if (estimate) {
+      stats.estimate += estimate;
+      if (outcome === "done") stats.estimateDone += estimate;
+      else stats.estimateOpen += estimate;
     } else {
       stats.unestimated++;
       stats.withoutEstimate.push({ id: issue.id, key: issue.key, title: issue.title });
@@ -116,6 +124,26 @@ export function sortSprintIssues<T extends SprintIssue>(issues: T[], settings: P
     const [ta, pa] = rank(a), [tb, pb] = rank(b);
     return ta - tb || pa - pb || a.number - b.number;
   });
+}
+
+/**
+ * A closed sprint's issues as its record: what was done in it, and what was
+ * not, unfinished work before cancelled. Each part keeps the order given.
+ */
+export function closedSprintIssues<T extends SprintIssue>(issues: T[], sprintId: string, triggerOf: (stateId: string) => IssueTrigger | undefined) {
+  const outcome = (issue: T) => sprintResult(issue, triggerOf, sprintId).outcome;
+  return {
+    done: issues.filter((issue) => outcome(issue) === "done"),
+    notDone: [...issues.filter((issue) => outcome(issue) === "open"), ...issues.filter((issue) => outcome(issue) === "cancelled")],
+  };
+}
+
+/** The sprint an unfinished issue went on to after a closed one: the next one closed after it, else the open one it is in now. */
+export function carriedTo(issue: SprintIssue, from: Sprint, sprints: Sprint[]): Sprint | undefined {
+  const others = sprints.filter((sprint) => sprint.id !== from.id && !sprint.deletedAt && issue.sprintIds?.includes(sprint.id));
+  const end = (sprint: Sprint) => Date.parse(sprint.completedAt ?? sprint.endAt ?? "") || 0;
+  return others.filter((sprint) => sprint.state === "closed" && end(sprint) > end(from)).sort((a, b) => end(a) - end(b))[0]
+    ?? others.filter((sprint) => sprint.state !== "closed").sort(compareSprints)[0];
 }
 
 /** Unplanned issues as a queue to plan from: by priority as the project orders them, then the latest change first. */

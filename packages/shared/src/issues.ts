@@ -130,6 +130,8 @@ export type IssueSummary = {
   tagIds?: string[];
   /** Every sprint the issue is in, closed ones it was carried over from included. */
   sprintIds?: string[];
+  /** By closed sprint, how the issue stood when that sprint was closed; only the issue list fills it in. */
+  sprintResults?: Record<string, import("./sprints").SprintResult>;
   /** Place in its board column: lower is higher up. See `compareBoardRank`. */
   boardRank?: number;
   author?: { name: string; image: string | null } | null;

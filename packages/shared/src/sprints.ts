@@ -1,3 +1,5 @@
+import type { IssueTrigger } from "./issues";
+
 export const sprintStates = ["planned", "active", "closed"] as const;
 export type SprintState = (typeof sprintStates)[number];
 export const SPRINT_NAME_MAX_LENGTH = 120;
@@ -107,6 +109,14 @@ export function parseJiraSprints(value: unknown): JiraSprint[] | null {
 
 /** How many of a sprint's issues are done, still open, or cancelled. */
 export type SprintProgress = { total: number; done: number; open: number; cancelled: number };
+/** Seconds estimated on a sprint's issues, cancelled ones left out: all of it, what is done, and what is not. */
+export type SprintEstimate = { total: number; done: number; open: number };
+
+export type SprintOutcome = "done" | "open" | "cancelled";
+/** How an issue stood in a sprint when the sprint was closed; what happens to the issue later doesn't change it. */
+export type SprintResult = { outcome: SprintOutcome; estimate: number | null };
+export const sprintOutcome = (trigger: IssueTrigger | undefined): SprintOutcome =>
+  trigger === "finished" ? "done" : trigger === "cancelled" ? "cancelled" : "open";
 
 /** What a burndown needs to know about one issue of the sprint. */
 export type SprintBurndownIssue = {

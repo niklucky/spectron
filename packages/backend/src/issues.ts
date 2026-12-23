@@ -35,7 +35,7 @@ import { findExternalIdentity } from "./external-identities";
 import { validateFieldValues } from "./fields";
 import { ProjectAccessError } from "./projects";
 import { attachInTx } from "./files";
-import { issueSprintIds, projectIssueSprints, projectSprints, setIssueSprints, validateSprintIds } from "./sprints";
+import { issueSprintIds, projectIssueSprints, projectSprintResults, projectSprints, setIssueSprints, validateSprintIds } from "./sprints";
 
 const {
   project,
@@ -536,6 +536,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
         }
         const links = await tx.select().from(issueTag).where(eq(issueTag.projectId, projectId));
         const sprintsByIssue = await projectIssueSprints(tx, projectId);
+        const resultsByIssue = await projectSprintResults(tx, projectId);
         const trackerLinks = await tx
           .select({ localId: schema.integrationEntity.localId, key: schema.integrationEntity.externalKey })
           .from(schema.integrationEntity)
@@ -604,6 +605,7 @@ export function createIssueService(db: Database, webhooks?: WebhookEmitter) {
           return {
             tagIds: links.filter(link => link.issueId === row.id).map(link => link.tagId).sort(),
             sprintIds: sprintsByIssue.get(row.id) ?? [],
+            sprintResults: resultsByIssue.get(row.id) ?? {},
             links: issueLinks.get(row.id) ?? [],
             ...summary(row, p.key),
             authorId: row.authorId ?? external.find(person => person.id === row.externalAuthorId)?.localUserId ?? row.externalAuthorId!,

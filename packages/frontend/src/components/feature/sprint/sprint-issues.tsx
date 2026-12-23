@@ -1,5 +1,5 @@
 import type { CSSProperties, DragEvent } from "react";
-import type { IssueSettings } from "@spectron/shared";
+import { sprintOutcome, type IssueSettings, type Sprint, type SprintResult } from "@spectron/shared";
 import { Avatar } from "../../ui/avatar";
 import { Icon } from "../../ui/icon";
 import { OptionMark } from "../../ui/option";
@@ -11,12 +11,22 @@ import { estimateLabel, type SprintAssignee, type SprintIssue } from "./sprint-m
 /** The drag payload: an issue's id, as on the board. */
 export const issueDragType = "application/x-spectron-issue";
 
+/** How an issue reads in a closed sprint when its status has moved on since. */
+const pastStatus = {
+  done: { trigger: "finished", label: "Done in this sprint" },
+  open: { trigger: "opened", label: "Not done in this sprint" },
+  cancelled: { trigger: "cancelled", label: "Cancelled in this sprint" },
+} as const;
+
 /**
  * Issues as a list: one line each, the way a planning list reads. Priority,
  * key and status open the line, the title takes the room, and tags, estimate
  * and assignee close it. Keys share a width so titles line up. A sub-issue
  * names its parent after the title, by type, key and title; a click on that
  * opens the parent.
+ *
+ * In a closed sprint a line shows how the issue stood when the sprint was
+ * closed (`resultOf`), and an unfinished one can name the sprint it went on to.
  *
  * A line opens its issue. With `onDragStart` it can also be dragged to another
  * list.
@@ -28,6 +38,8 @@ export function SprintIssueList({
   selectedId,
   draggingId,
   pending,
+  resultOf,
+  carriedTo,
   onOpen,
   onDragStart,
   onDragEnd,
@@ -40,6 +52,8 @@ export function SprintIssueList({
   draggingId: string | null;
   /** Issues whose move is being saved: they wait before they can move again. */
   pending: ReadonlySet<string>;
+  resultOf?: ((issue: SprintIssue) => SprintResult) | undefined;
+  carriedTo?: ((issue: SprintIssue) => Sprint | undefined) | undefined;
   onOpen: (id: string) => void;
   onDragStart?: ((issue: SprintIssue, event: DragEvent<HTMLLIElement>) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
@@ -51,7 +65,15 @@ export function SprintIssueList({
         const state = settings?.states.find((item) => item.id === issue.stateId);
         const priority = settings?.priorities.find((item) => item.id === issue.priorityId);
         const tags = (issue.tagIds ?? []).map((id) => settings?.tags?.find((tag) => tag.id === id)).filter((tag) => !!tag);
-        const closed = state?.trigger === "finished" || state?.trigger === "cancelled";
+        const result = resultOf?.(issue);
+        const now = sprintOutcome(state?.trigger);
+        // The status it has now, unless that tells another story than the closed sprint does.
+        const past = result && result.outcome !== now ? pastStatus[result.outcome] : undefined;
+        const status = past ? `${past.label}${state ? `, now ${state.name}` : ""}` : state?.name;
+        const estimate = result ? result.estimate : issue.estimateTime;
+        const next = carriedTo?.(issue);
+        // Done work steps back in a running sprint; in a closed one it is the result, and the rest steps back.
+        const quiet = result ? result.outcome !== "done" : now !== "open";
         const movable = !!onDragStart && !pending.has(issue.id);
         const parent = issue.parentId ? parents?.get(issue.parentId) : undefined;
         return (
@@ -68,6 +90,7 @@ export function SprintIssueList({
               "@max-[520px]:h-auto @max-[520px]:min-h-9 @max-[520px]:flex-wrap @max-[520px]:gap-y-0.5 @max-[520px]:py-1.5",
               "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:outline-offset-[-2px] has-[[data-row-open]:focus-visible]:outline-accent",
               selectedId === issue.id ? "bg-surface-2" : "hover:bg-[color-mix(in_srgb,var(--sp-surface-2)_70%,transparent)]",
+              result && quiet && "opacity-60 hover:opacity-100 has-[:focus-visible]:opacity-100",
               draggingId === issue.id && "opacity-40",
             )}
           >
@@ -75,15 +98,15 @@ export function SprintIssueList({
               {priority && <OptionMark kind="priority" option={priority} />}
             </span>
             <span className="mono shrink-0 text-xs text-ink-3" style={{ width: `${keyWidth}ch` }}>{issue.key}</span>
-            <span className="flex w-3.5 shrink-0 justify-center" title={state?.name}>
-              <StatusDot trigger={state?.trigger ?? "opened"} color={state?.color} size={10} />
+            <span className="flex w-3.5 shrink-0 justify-center" title={status}>
+              <StatusDot trigger={past?.trigger ?? state?.trigger ?? "opened"} color={past ? null : state?.color} size={10} />
             </span>
             <button
               type="button"
               data-row-open
               aria-current={selectedId === issue.id || undefined}
               aria-label={`${issue.key} ${issue.title}`}
-              aria-description={[parent && `Sub-issue of ${parent.key} ${parent.title}`, state?.name, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", issue.estimateTime ? `Estimate ${estimateLabel(issue.estimateTime)}` : ""].filter(Boolean).join(". ")}
+              aria-description={[parent && `Sub-issue of ${parent.key} ${parent.title}`, status, next && `Went on to ${next.name}`, priority && `Priority ${priority.name}`, issue.assignee ? `Assigned to ${issue.assignee.name}` : "Unassigned", estimate ? `Estimate ${estimateLabel(estimate)}` : ""].filter(Boolean).join(". ")}
               onClick={(event) => {
                 event.stopPropagation();
                 onOpen(issue.id);
@@ -91,7 +114,7 @@ export function SprintIssueList({
               // Its least width is left to its content (see the two measures below) down to 640px, where the tags
               // are gone and it takes what is left. On a wrapping line it starts from nothing and grows, or its
               // full width would push it to a line of its own.
-              className={cn("grid flex-initial shrink-[1000] cursor-pointer text-left focus-visible:outline-none @max-[640px]:min-w-0 @max-[520px]:flex-1", closed ? "text-ink-3" : "text-ink")}
+              className={cn("grid flex-initial shrink-[1000] cursor-pointer text-left focus-visible:outline-none @max-[640px]:min-w-0 @max-[520px]:flex-1", quiet ? "text-ink-3" : "text-ink")}
             >
               {/*
                 What the title keeps when the line is short of room is six rem, or its own width when it is
@@ -151,8 +174,14 @@ export function SprintIssueList({
                 </span>
               </span>
             )}
-            <span className="w-12 shrink-0 text-right text-xs text-ink-3 tabular-nums @max-[420px]:hidden" title={issue.estimateTime ? "Estimate" : undefined}>
-              {issue.estimateTime ? estimateLabel(issue.estimateTime) : ""}
+            {next && (
+              <span className="flex max-w-36 shrink-0 items-center gap-1 text-xs text-ink-3 @max-[640px]:hidden" title={`Went on to ${next.name}`}>
+                <Icon name="arrow-right" size={11} className="shrink-0" />
+                <span className="truncate">{next.name}</span>
+              </span>
+            )}
+            <span className="w-12 shrink-0 text-right text-xs text-ink-3 tabular-nums @max-[420px]:hidden" title={estimate ? "Estimate" : undefined}>
+              {estimate ? estimateLabel(estimate) : ""}
             </span>
             {issue.assignee ? (
               <Avatar name={issue.assignee.name} image={issue.assignee.image} size="sm" title={`Assignee: ${issue.assignee.name}`} />

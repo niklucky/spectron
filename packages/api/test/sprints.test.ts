@@ -690,3 +690,73 @@ test("Sprints for agents: managed over the API, reported in webhooks, with a bur
   ]);
   assert.deepEqual((await v1<PublicIssue>("GET", `/issues/${late.key}`)).sprints.map((sprint) => sprint.name), ["Week 50"]);
 });
+
+test("A closed sprint keeps how its issues stood when it was closed", async (t) => {
+  const { db, pool } = await testDatabase(t, "test_sprint_results");
+  await db.insert(s.user).values({ id: "owner", name: "Owner", email: "owner@example.test", emailVerified: true });
+  const p = await createProjectService(db).create("owner", { name: "Spectron", key: "SP" });
+  const issues = createIssueService(db), sprints = createSprintService(db);
+  const { states } = await issues.settings("owner", p.id);
+  const state = (trigger: string) => states.find((item) => item.trigger === trigger)!.id;
+  const scope = (id: string) => ({ projectId: p.id, id });
+  const first = await sprints.save("owner", { projectId: p.id, name: "Week 50" });
+  const second = await sprints.save("owner", { projectId: p.id, name: "Week 51" });
+  await sprints.start("owner", scope(first.id));
+  const hour = 3600;
+  const create = (title: string, hours: number | null, sprintIds = [first.id]) =>
+    issues.create("owner", { projectId: p.id, title, sprintIds, estimateTime: hours && hours * hour });
+  const listed = async (id: string) => (await issues.list("owner", p.id)).find((item) => item.id === id)!;
+  const update = async (id: string, fields: { stateId?: string; estimateTime?: number | null }) =>
+    issues.update("owner", { projectId: p.id, id, expectedUpdatedAt: (await listed(id)).updatedAt, ...fields });
+
+  const done = await create("Done in time", 1), late = await create("Finished in the next sprint", 3);
+  const reopened = await create("Reopened later", 2), dropped = await create("Dropped later", null), cancelled = await create("Cancelled", 8);
+  for (const item of [done, reopened]) await update(item.id, { stateId: state("finished") });
+  await update(cancelled.id, { stateId: state("cancelled") });
+  const running = await sprints.get("owner", scope(first.id));
+  assert.deepEqual([running.issues, running.estimate], [{ total: 5, done: 2, open: 2, cancelled: 1 }, { total: 6 * hour, done: 3 * hour, open: 3 * hour }]);
+  assert.deepEqual((await listed(done.id)).sprintResults, {}, "a running sprint has no results yet");
+  await sprints.close("owner", { ...scope(first.id), moveOpenTo: second.id });
+
+  // Life goes on: none of this changes what the closed sprint did.
+  await update(late.id, { estimateTime: 9 * hour });
+  await update(late.id, { estimateTime: 5 * hour, stateId: state("finished") });
+  await update(reopened.id, { stateId: state("in_progress") });
+  await update(dropped.id, { stateId: state("cancelled"), estimateTime: hour });
+  const closed = await sprints.get("owner", scope(first.id));
+  assert.deepEqual([closed.issues, closed.estimate], [running.issues, running.estimate]);
+  const totals = await sprints.totals("owner", p.id);
+  assert.deepEqual(totals.get(first.id), { issues: running.issues, estimate: running.estimate });
+  assert.deepEqual(totals.get(second.id), { issues: { total: 2, done: 1, open: 0, cancelled: 1 }, estimate: { total: 5 * hour, done: 5 * hour, open: 0 } });
+  const results = async (id: string) => (await listed(id)).sprintResults;
+  assert.deepEqual(await results(done.id), { [first.id]: { outcome: "done", estimate: hour } });
+  assert.deepEqual(await results(late.id), { [first.id]: { outcome: "open", estimate: 3 * hour } });
+  assert.deepEqual(await results(reopened.id), { [first.id]: { outcome: "done", estimate: 2 * hour } });
+  assert.deepEqual(await results(dropped.id), { [first.id]: { outcome: "open", estimate: null } });
+  assert.deepEqual(await results(cancelled.id), { [first.id]: { outcome: "cancelled", estimate: 8 * hour } });
+  // The chart ends with what was not done, and every time in it is a recorded one.
+  const burndown = (await sprints.burndown("owner", scope(first.id)))!;
+  assert.deepEqual([burndown.days.at(-1)!.remaining, burndown.approximate], [2, false]);
+
+  // Issues imported after their sprint was closed have no history from then.
+  const old = async (name: string, closedAt: string) => {
+    const row = await sprints.save("owner", { projectId: p.id, name, startAt: "2026-01-01T00:00:00.000Z" });
+    await pool.query("UPDATE sprints SET state = 'closed', completed_at = $2 WHERE id = $1", [row.id, closedAt]);
+    return row.id;
+  };
+  const january = await old("January", "2026-01-31T00:00:00.000Z"), february = await old("February", "2026-02-28T00:00:00.000Z");
+  // The completion time is kept by a trigger once it is set; an import brings its own.
+  await pool.query("ALTER TABLE issues DISABLE TRIGGER issue_resolved_at");
+  const imported = async (title: string, trigger: string, resolvedAt: string | null, sprintIds: string[]) => {
+    const row = await issues.create("owner", { projectId: p.id, title, sprintIds, stateId: state(trigger) });
+    await pool.query("UPDATE issues SET resolved_at = $2 WHERE id = $1", [row.id, resolvedAt]);
+    return Object.fromEntries(Object.entries((await results(row.id))!).map(([id, result]) => [id === january ? "january" : "february", result.outcome]));
+  };
+  assert.deepEqual(await imported("Dated", "finished", "2026-02-10T00:00:00.000Z", [january, february]), { january: "open", february: "done" });
+  assert.deepEqual(await imported("Undated", "finished", null, [january, february]), { january: "open", february: "done" });
+  assert.deepEqual(await imported("Dated in the first", "finished", "2026-01-10T00:00:00.000Z", [january, february]), { january: "done", february: "done" });
+  assert.deepEqual(await imported("Only in one", "finished", null, [january]), { january: "done" });
+  assert.deepEqual(await imported("Never finished", "opened", null, [january]), { january: "open" });
+  const chart = (await sprints.burndown("owner", scope(january)))!;
+  assert.deepEqual([chart.days.at(-1)!.remaining, (await sprints.get("owner", scope(january))).issues.open, chart.approximate], [3, 3, true]);
+});
