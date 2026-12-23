@@ -385,7 +385,7 @@ export function SprintsPage({
             {estimateLabel(unplannedStats.estimate)}
           </span>
         )}
-        {unplanned.length > 8 && (
+        {(unplanned.length > 8 || query) && (
           <span className="ml-auto flex min-w-0">
             <QuickSearch value={query} onChange={(value) => { onQueryChange(value); setUnplannedShown(UNPLANNED_STEP); }} label="Search issues in no sprint" />
           </span>

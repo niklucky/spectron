@@ -21,6 +21,7 @@ Object.assign(globalThis, {
   history: { state: { spectron: 0 }, pushState() {} },
 });
 const { useWorkspace } = await import("../src/hooks/use-workspace");
+const { SprintsPage } = await import("@spectron/frontend/components/feature/sprint");
 
 beforeEach(() => {
   compact = false;
@@ -82,6 +83,26 @@ test("search stays visible on reload in its own view and clears with the search 
   assert.equal(reload("#project/a/board").query, "new search");
   Object.defineProperty(globalThis, "sessionStorage", { value: storage() });
   assert.equal(reload("#project/a/board").query, "");
+});
+
+test("a restored search can still be cleared after all unplanned issues move to a sprint", () => {
+  reload("#project/a/sprints").setQuery("icon");
+  const restored = reload("#project/a/sprints");
+  const unused = async () => { throw new Error("Unexpected sprint action"); };
+  const html = renderToStaticMarkup(createElement(SprintsPage, {
+    query: restored.query,
+    onQueryChange: restored.setQuery,
+    sprints: [{
+      id: "s1", projectId: "a", name: "Sprint 1", state: "planned", goal: "",
+      startAt: null, endAt: null, completedAt: null, externalId: null, deletedAt: null,
+    }],
+    issues: [], settings: undefined, loading: false,
+    actions: { save: unused, start: unused, close: unused, remove: unused, burndown: unused },
+    onOpen: unused, onOpenIssue: unused, onMoveIssue: unused, onNotice: unused,
+  }));
+  assert.match(html, /aria-label="Search issues in no sprint"/);
+  assert.match(html, /value="icon"/);
+  assert.match(html, /aria-label="Clear search"/);
 });
 
 test("opening a sprint saves the Issues filter and clears the unplanned search", () => {
